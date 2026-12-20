@@ -72,7 +72,7 @@ class HikAssistantPanel extends HTMLElement {
       th { position:sticky; top:0; background:var(--card-background-color) }
       [hidden] { display:none !important }
       main { max-width:1400px; padding:clamp(12px,3vw,28px) }
-      .camera-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr)); gap:12px; max-width:1100px }
+      .camera-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; max-width:900px }
       .camera-tile { position:relative; display:block; width:100%; aspect-ratio:16/9; overflow:hidden;
         border:0; border-radius:12px; margin:0; padding:0; background:#222; color:white; text-align:left }
       .camera-tile img { width:100%; height:100%; object-fit:cover; display:block }
