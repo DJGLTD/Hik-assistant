@@ -85,6 +85,16 @@ def select_recording(items, event_time=None):
     return None
 
 
+def playback_start(start, end, event_time=None):
+    """Begin event playback with a short lead-in inside the requested range."""
+    if event_time is None:
+        return start
+    moment = parse_time(event_time)
+    if not start <= moment < end:
+        raise ValueError("Event time is outside the playback range")
+    return max(start, moment - timedelta(seconds=2))
+
+
 def xml_items(raw, tag):
     """Flatten matching XML items for review."""
     root = ET.fromstring(raw)
@@ -731,7 +741,8 @@ class ExplorerView(HomeAssistantView):
                     uri = select_recording(result, body.get("eventTime"))
                     if not uri:
                         raise ValueError("No recording found")
-                    source, relay = await device.async_playback_source(safe_rtsp(device, uri, start, end))
+                    playback_from = playback_start(start, end, body.get("eventTime"))
+                    source, relay = await device.async_playback_source(safe_rtsp(device, uri, playback_from, end))
                     try:
                         # Recorder search metadata can report a different codec from the RTSP track.
                         convert = bool(body.get("compatible"))

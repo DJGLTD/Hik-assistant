@@ -398,6 +398,17 @@ def test_notification_selects_recording_containing_event():
                                      "2026-01-01T12:00:30Z") is None
 
 
+def test_playback_start_uses_bounded_event_lead_in():
+    start = explorer.parse_time("2026-01-01T12:00:00Z")
+    end = explorer.parse_time("2026-01-01T12:01:00Z")
+    assert explorer.playback_start(start, end) == start
+    assert explorer.playback_start(start, end, "2026-01-01T12:00:01Z") == start
+    assert explorer.playback_start(start, end, "2026-01-01T13:00:30+01:00") == explorer.parse_time(
+        "2026-01-01T12:00:28Z")
+    with pytest.raises(ValueError):
+        explorer.playback_start(start, end, "2026-01-01T12:01:00Z")
+
+
 def plate_workbook(plates=()):
     import xlwt
 
