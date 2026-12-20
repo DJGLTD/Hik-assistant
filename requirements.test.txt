@@ -1,6 +1,7 @@
 # manifest.json
 xmltodict==0.13.0
 requests-toolbelt==1.0.0
+httpx==0.28.1
 
 # tests
 pytest
@@ -18,6 +19,5 @@ pycares==4.11.0
 
 #
 async-timeout
-httpx
 respx
 aiohttp_cors

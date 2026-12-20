@@ -6,6 +6,8 @@ Home Assistant integration for Hikvision NVRs and IP cameras, based on [Hikvisio
 
 Add this repository as a custom **Integration** repository in HACS, install Hik Assistant and restart Home Assistant. For manual installation copy `custom_components/hikvision_next` into your Home Assistant configuration directory. Remove any competing installation of Hikvision Next first. Existing config entries use the same domain.
 
+The published versions are prereleases. Enable **Show beta versions** in the HACS integration download dialog to select one.
+
 Add the integration under Settings → Devices & services. The **Hik Assistant** sidebar opens the explorer. The NVR must have ISAPI enabled and the configured account must have the relevant search, playback and live-view permissions. Device capabilities and firmware vary.
 
 ## Explorer
