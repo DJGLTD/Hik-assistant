@@ -10,7 +10,7 @@ Add the integration under Settings → Devices & services. The **Hik Assistant**
 
 ## Explorer
 
-* Select a recorder and channel, then a time range of up to 24 hours.
+* Select a recorder and channel, then a time range of up to 24 hours. **AcuSeek status** reads the recorder's consent state and advertised search limits.
 * AcuSeek submits a text task and polls its status. Select multiple permitted cameras for intelligent search. Select **Search similar** on a result to submit its image to the recorder's face, person or vehicle search API. Availability depends on the recorder's search engines. Each selected camera requires the corresponding permission.
 * ANPR searches the recorder's event index, with a channel-history fallback and incoming alerts. Review labels are saved in Home Assistant and broadcast as `hikvision_next_plate_mark` in real time. Administrators can explicitly update the recorder-wide allowlist or blocklist. The update preserves the exported list, checks for concurrent changes and verifies the import. Recorder lists can affect connected access-control rules. Incoming history retains the most recent 5,000 alerts.
 * Recordings search offers playback through Home Assistant's stream component. Live view also uses HLS with authenticated, user-bound requests.

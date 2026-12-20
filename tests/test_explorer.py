@@ -65,6 +65,34 @@ async def test_text_task_polls_and_releases(monkeypatch):
     assert request.await_args_list[-1].args[1] == "ContentMgmt/DeleteAsynSearchByTextTask"
 
 
+async def test_seek_capabilities_reads_consent_and_limits():
+    async def handler(request):
+        if "capabilities" in request.url.path:
+            return httpx.Response(200, json={"AsynSearchByTextTaskCap": {
+                "language": {"@opt": ["English"]}, "type": {"@opt": ["human"]},
+                "channelList": {"@max": 8}, "text": {"@max": 128}}})
+        return httpx.Response(200, json={"authorizeState": "authorized"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        result = await explorer.seek_capabilities(device)
+    assert result == {"consent": "authorized", "languages": ["English"], "types": ["human"],
+                      "maxChannels": 8, "maxText": 128}
+
+
+async def test_seek_model_error_is_actionable():
+    async def handler(request):
+        return httpx.Response(500, json={"subStatusCode": "deviceError", "errorCode": 805306369,
+                                         "errorMsg": "get model data err!!!"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        with pytest.raises(explorer.DeviceSearchError, match="could not load AcuSeek model data"):
+            await explorer.json_request(device, "ContentMgmt/AsynSearchByTextTask", {"text": "person"})
+
+
 async def test_text_search_collects_multiple_pages(monkeypatch):
     request = AsyncMock(side_effect=[
         {"taskID": "task"},

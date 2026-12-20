@@ -105,6 +105,15 @@ class HikAssistantPanel extends HTMLElement {
     for (const [label, action] of [["AcuSeek","seek"],["AcuSearch","search"],["ANPR","plates"],["Recordings","recordings"]]) {
       this.button(actions, label, () => this.search(action));
     }
+    this.button(actions, "AcuSeek status", async () => {
+      const status = await this.api("seek_status");
+      this.seekStatus.textContent = "Consent: " + status.consent +
+        " · Languages: " + status.languages.join(", ") +
+        " · Maximum cameras: " + status.maxChannels +
+        " · Maximum text length: " + status.maxText;
+      this.text.maxLength = status.maxText;
+    });
+    this.seekStatus = this.el("p", "", this.searchArea);
     this.button(actions, "Live view", async () => this.watch(await this.api("live")));
     if (this._hass.user?.is_admin) {
       const list = this.el("details", undefined, this.searchArea);

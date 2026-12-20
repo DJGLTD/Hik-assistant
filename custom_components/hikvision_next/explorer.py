@@ -117,12 +117,40 @@ async def json_request(device, path, payload):
         raise DeviceSearchError("Recorder search timed out. Check the recorder's AI search status.") from None
     if response.is_error:
         try:
-            code = str(response.json().get("subStatusCode", ""))
+            error = response.json()
+            code = str(error.get("subStatusCode", ""))
+            if (path == "ContentMgmt/AsynSearchByTextTask" and error.get("errorCode") == 805306369
+                    and "get model data" in str(error.get("errorMsg", "")).lower()):
+                raise DeviceSearchError(
+                    "Recorder could not load AcuSeek model data. Check its AI model and AcuSeek status in the NVR web interface."
+                )
         except ValueError:
             code = ""
         code = code if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", code) else ""
         raise DeviceSearchError(f"Recorder returned HTTP {response.status_code}" + (f" ({code})" if code else ""))
     return response.json()
+
+
+async def seek_capabilities(device):
+    """Read the recorder's AcuSeek limits and consent state without changing them."""
+    if not device._auth_method:
+        await device._detect_auth_method()
+    async def get(path):
+        response = await device._session.get(device.get_isapi_url(path + "?format=json"),
+            auth=device._auth_method, timeout=15, follow_redirects=False)
+        response.raise_for_status()
+        return response.json()
+    cap = await get("ContentMgmt/AsynSearchByTextTask/capabilities")
+    limits = cap.get("AsynSearchByTextTaskCap", {})
+    try:
+        consent = await get("System/InformedConsentMgr/AcuSeekAuthorizeParam")
+        state = consent.get("authorizeState", "unknown")
+    except (httpx.HTTPError, ValueError):
+        state = "unavailable"
+    return {"consent": state, "languages": limits.get("language", {}).get("@opt", []),
+            "types": limits.get("type", {}).get("@opt", []),
+            "maxChannels": limits.get("channelList", {}).get("@max", 32),
+            "maxText": limits.get("text", {}).get("@max", 256)}
 
 
 async def recorder_plates(device, channel, start, end):
@@ -510,11 +538,13 @@ class ExplorerView(HomeAssistantView):
             camera = device.get_camera_by_id(channel)
             if not camera:
                 raise ValueError("Unknown channel")
-            permission = {"seek": "acuseek", "search": "acusearch", "plates": "anpr",
+            permission = {"seek": "acuseek", "seek_status": "acuseek", "search": "acusearch", "plates": "anpr",
                           "mark": "mark", "nvr_mark": "mark", "marks": "anpr", "recordings": "playback",
                           "play": "playback", "live": "live"}.get(action)
             if not permitted(ex.data["policy"], user, channel, permission, request.remote, entry.entry_id):
                 raise web.HTTPForbidden()
+            if action == "seek_status":
+                return web.json_response(await seek_capabilities(device))
             channels = [channel]
             if action in ("seek", "search"):
                 requested = body.get("channels", [channel])
