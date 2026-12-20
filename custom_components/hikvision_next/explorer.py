@@ -335,6 +335,49 @@ async def indexed_events(device, channel, start, end):
     return events
 
 
+def image_search_json(response):
+    """Check both HTTP and ISAPI status, including errors returned with HTTP 200."""
+    try:
+        data = response.json()
+    except ValueError:
+        raise DeviceSearchError(f"Recorder returned an invalid search response (HTTP {response.status_code}).") from None
+    if not isinstance(data, dict):
+        raise DeviceSearchError("Recorder returned an invalid search response.")
+    if response.is_error or data.get("statusCode", 1) != 1:
+        code = str(data.get("subStatusCode", ""))
+        code = code if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", code) else ""
+        if hint := search_error_hint(code):
+            raise DeviceSearchError(hint)
+        raise DeviceSearchError(f"Recorder rejected the image search (HTTP {response.status_code}"
+                                + (f", {code}" if code else "") + ").")
+    return data
+
+
+async def human_model(device, image, image_url, rect):
+    """Build the model required by the ISAPI human picture search endpoint."""
+    # The model API uses normalized 0–1 coordinates, while the panel uses 0–1000.
+    scale = 1000 if (all(isinstance(v, int) for v in rect.values())
+                     or any(abs(float(v)) > 1 for v in rect.values())) else 1
+    normalized = {key: float(rect[key]) / scale for key in ("x", "y", "width", "height")}
+    if (min(normalized["x"], normalized["y"]) < 0 or min(normalized["width"], normalized["height"]) <= 0
+            or normalized["x"] + normalized["width"] > 1 or normalized["y"] + normalized["height"] > 1):
+        raise ValueError("Invalid target rectangle")
+    payload = {"Rect": normalized}
+    url = device.get_isapi_url("Intelligent/humanModel?format=json")
+    if image_url:
+        response = await device._session.post(url, auth=device._auth_method,
+            json={**payload, "URL": image_url}, timeout=60, follow_redirects=False)
+    else:
+        response = await device._session.post(url, auth=device._auth_method,
+            files={"humanModel": (None, json.dumps(payload), "text/json"),
+                   "human": ("picture.jpg", bytes(image), "image/jpeg")},
+            timeout=60, follow_redirects=False)
+    model = image_search_json(response).get("modelData")
+    if not isinstance(model, str) or not model:
+        raise DeviceSearchError("Recorder did not return human model data. Check its AI search support.")
+    return model
+
+
 async def picture_search(device, ref, channels, start, end):
     """Submit the recorder's URL search or multipart search for a captured frame."""
     kind = str(ref["target"]["type"]).lower()
@@ -363,32 +406,24 @@ async def picture_search(device, ref, channels, start, end):
         info = {**times, "choiceChannel": [{"channelID": str(c)} for c in channels],
                 "similarityMin": 0, "picURL": image_url, "rect": rect}
     elif kind == "human":
+        rect = ref["target"].get("rect") or {"x": 0, "y": 0, "width": 1000, "height": 1000}
+        model = await human_model(device, image, image_url, rect)
         info = {**times, "choiceChannel": [{"channelID": str(c)} for c in channels],
-                "picInfo": {"filePathType": "URL" if image_url else "multipart", "filePath": image_url},
-                "maxResults": 30, "rect": rect}
+                "modelData": model, "maxResults": 100, "similarity": 0.6}
     else:
         info = {"vehicleInfo": {**times, "Rect": rect, "channels": channels}}
         if image_url:
             info["vehicleInfo"]["URL"] = image_url
-    if image_url:
+    if image_url or kind == "human":
         response = await device._session.post(device.get_isapi_url(path + "?format=json"),
             auth=device._auth_method, json=info, timeout=60, follow_redirects=False)
     else:
         response = await device._session.post(device.get_isapi_url(path + "?format=json"),
             auth=device._auth_method, files={field: (None, json.dumps(info)),
                 image_field: ("picture.jpg", bytes(image), "image/jpeg")}, timeout=60, follow_redirects=False)
-    if response.is_error:
-        try:
-            code = str(response.json().get("subStatusCode", ""))
-        except ValueError:
-            code = ""
-        code = code if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", code) else ""
-        if hint := search_error_hint(code):
-            raise DeviceSearchError(hint)
-        raise DeviceSearchError(f"Recorder rejected the image search (HTTP {response.status_code}"
-                                + (f", {code}" if code else "") + ").")
-    response.raise_for_status()
-    task = response.json()["taskID"]
+    task = image_search_json(response).get("taskID")
+    if not isinstance(task, str) or not task:
+        raise DeviceSearchError("Recorder did not return an image search task ID.")
     query = urlencode({"format": "json", "taskID": task})
     status_path = (path + "/progress?" + query if kind != "vehicle"
                    else path + "/progress/" + quote(str(task), safe="") + "?format=json")
@@ -398,19 +433,22 @@ async def picture_search(device, ref, channels, start, end):
         for _ in range(60):
             response = await device._session.get(device.get_isapi_url(status_path),
                 auth=device._auth_method, timeout=15)
-            response.raise_for_status()
-            if response.json().get("progress", 0) >= 100:
+            progress = image_search_json(response).get("progress")
+            if not isinstance(progress, (int, float)):
+                raise DeviceSearchError("Recorder did not return image search progress.")
+            if progress >= 100:
                 break
             await asyncio.sleep(1)
         else:
             raise ValueError("Image search timed out")
         combined = None
         for position in range(0, 500, 100):
+            conditions = {"taskID": task, "searchResultPosition": position, "maxResults": 100}
+            if kind != "human":
+                conditions["similarity"] = 0.6
             response = await device._session.post(device.get_isapi_url(result_path),
-                auth=device._auth_method, json={"taskID": task, "searchResultPosition": position,
-                    "maxResults": 100, "similarity": 0.6}, timeout=30)
-            response.raise_for_status()
-            page = response.json()
+                auth=device._auth_method, json=conditions, timeout=30)
+            page = image_search_json(response)
             if combined is None:
                 combined = page
             else:

@@ -253,10 +253,16 @@ async def test_picture_search_uses_multipart_and_cleans_up():
         calls.append((request.method, request.url.path))
         if request.method == "GET" and request.url.path == "/ISAPI/image":
             return httpx.Response(200, content=b"jpeg", headers={"content-type": "image/jpeg"})
-        if request.method == "POST" and request.url.path.endswith("searchByPic"):
+        if request.method == "POST" and request.url.path.endswith("humanModel"):
             body = await request.aread()
-            assert b'name="searchByPic"' in body
-            assert b'name="picInfo"' in body
+            assert b'name="humanModel"' in body
+            assert b'name="human"' in body
+            return httpx.Response(200, json={"statusCode": 1, "modelData": "model"})
+        if request.method == "POST" and request.url.path.endswith("searchByPic"):
+            import json
+            body = json.loads(await request.aread())
+            assert body["modelData"] == "model"
+            assert body["choiceChannel"] == [{"channelID": "1"}]
             return httpx.Response(200, json={"taskID": "123"})
         if request.url.path.endswith("/progress"):
             return httpx.Response(200, json={"progress": 100})
@@ -280,6 +286,11 @@ async def test_picture_search_uses_recorder_url_for_indexed_images(kind):
 
     async def handler(request):
         assert request.method == "POST"
+        if kind == "human" and request.url.path.endswith("humanModel"):
+            payload = json.loads(await request.aread())
+            assert payload["URL"] == "http://recorder/picture?id=1"
+            assert payload["Rect"] == {"x": 0, "y": 0, "width": 1, "height": 1}
+            return httpx.Response(200, json={"modelData": "model"})
         endpoint = {
             "human": "/ISAPI/Intelligent/humanRecognition/searchByPic",
             "face": "/ISAPI/SDT/Face/searchByPic",
@@ -289,7 +300,7 @@ async def test_picture_search_uses_recorder_url_for_indexed_images(kind):
         payload = json.loads(await request.aread())
         url = "http://recorder/picture?id=1"
         if kind == "human":
-            assert payload["picInfo"] == {"filePathType": "URL", "filePath": url}
+            assert payload["modelData"] == "model"
         elif kind == "face":
             assert payload["picURL"] == url
         else:
@@ -449,7 +460,8 @@ async def test_image_search_accepts_recorded_frame_and_reports_device_error():
     async def handler(request):
         assert request.method == "POST"
         body = await request.aread()
-        assert b'name="picInfo"; filename="picture.jpg"' in body
+        assert request.url.path.endswith("humanModel")
+        assert b'name="human"; filename="picture.jpg"' in body
         assert b"recorded-jpeg" in body
         return httpx.Response(400, json={"subStatusCode": "invalidContent"})
 
@@ -461,6 +473,35 @@ async def test_image_search_accepts_recorded_frame_and_reports_device_error():
             await explorer.picture_search(device, {"image": b"recorded-jpeg",
                 "target": {"type": "human", "rect": {"x": 0, "y": 0, "width": 1000, "height": 1000}}},
                 [1], start, start.replace(minute=1))
+
+
+async def test_human_model_rejects_isapi_error_even_with_http_success():
+    async def handler(request):
+        assert request.url.path.endswith("humanModel")
+        return httpx.Response(200, json={"statusCode": 4, "subStatusCode": "notSupport"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        start = parse_time("2026-01-01T12:00:00Z")
+        with pytest.raises(explorer.DeviceSearchError, match="notSupport"):
+            await explorer.picture_search(device, {"image": b"jpeg", "target": {"type": "human"}},
+                                          [1], start, start.replace(minute=1))
+
+
+async def test_human_model_normalizes_panel_rectangle():
+    import json
+
+    async def handler(request):
+        payload = json.loads(await request.aread())
+        assert payload["Rect"] == {"x": 0.1, "y": 0.2, "width": 0.3, "height": 0.4}
+        return httpx.Response(200, json={"modelData": "model"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        assert await explorer.human_model(device, None, "http://recorder/picture",
+            {"x": 100, "y": 200, "width": 300, "height": 400}) == "model"
 
 
 async def test_stream_proxy_rejects_other_users_and_revoked_networks():
