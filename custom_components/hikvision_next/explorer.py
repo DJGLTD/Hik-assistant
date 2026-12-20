@@ -217,6 +217,36 @@ async def recorder_plates(device, channel, start, end):
     return plates
 
 
+async def indexed_events(device, channel, start, end):
+    """Return only event times and types for the selected camera."""
+    description = {"searchID": str(uuid4()), "searchResultPosition": 0, "maxResults": 100,
+        "timeSpanList": [{"startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                          "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}],
+        "type": "all", "channels": [channel], "eventType": "all"}
+    events = []
+    for _ in range(5):
+        response = await json_request(device, "ContentMgmt/eventRecordSearch",
+                                      {"EventSearchDescription": description})
+        result = response["EventSearchResult"]
+        targets = result.get("Targets") or []
+        if isinstance(targets, dict):
+            targets = [targets]
+        for target in targets:
+            if str(target.get("channel")) != str(channel):
+                continue
+            stamp = target.get("alarmStartTime") or target.get("startTime")
+            try:
+                moment = parse_time(stamp)
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if start <= moment <= end:
+                events.append({"time": moment.isoformat(), "type": target.get("eventType", "event")})
+        description["searchResultPosition"] += len(targets)
+        if not targets or description["searchResultPosition"] >= int(result.get("totalMatches", 0)):
+            break
+    return events
+
+
 async def picture_search(device, ref, channels, start, end):
     """Submit the same multipart image search used by the recorder web UI."""
     kind = str(ref["target"]["type"]).lower()
@@ -231,16 +261,18 @@ async def picture_search(device, ref, channels, start, end):
     path, field, image_field = paths[kind]
     if not device._auth_method:
         await device._detect_auth_method()
-    image = bytearray()
-    async with device._session.stream("GET", device.host + ref["path"],
-            auth=device._auth_method, timeout=20, follow_redirects=False) as response:
-        response.raise_for_status()
-        if not response.headers.get("content-type", "").startswith("image/"):
-            raise ValueError("Image unavailable")
-        async for chunk in response.aiter_bytes():
-            image.extend(chunk)
-            if len(image) > 8 * 1024 * 1024:
-                raise ValueError("Image too large")
+    image = ref.get("image")
+    if image is None:
+        image = bytearray()
+        async with device._session.stream("GET", device.host + ref["path"],
+                auth=device._auth_method, timeout=20, follow_redirects=False) as response:
+            response.raise_for_status()
+            if not response.headers.get("content-type", "").startswith("image/"):
+                raise ValueError("Image unavailable")
+            async for chunk in response.aiter_bytes():
+                image.extend(chunk)
+                if len(image) > 8 * 1024 * 1024:
+                    raise ValueError("Image too large")
     times = {"startTime": start.isoformat(timespec="seconds"), "endTime": end.isoformat(timespec="seconds")}
     rect = ref["target"].get("rect") or {"x": 0, "y": 0, "width": 0, "height": 0}
     if kind == "face":
@@ -254,9 +286,17 @@ async def picture_search(device, ref, channels, start, end):
         info = {"vehicleInfo": {**times, "Rect": rect, "channels": channels}}
     response = await device._session.post(device.get_isapi_url(path + "?format=json"),
         auth=device._auth_method, files={
-            field: (None, json.dumps(info), "application/json"),
+            field: (None, json.dumps(info)),
             image_field: ("picture.jpg", bytes(image), "image/jpeg"),
         }, timeout=60)
+    if response.is_error:
+        try:
+            code = str(response.json().get("subStatusCode", ""))
+        except ValueError:
+            code = ""
+        code = code if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", code) else ""
+        raise DeviceSearchError(f"Recorder rejected the image search (HTTP {response.status_code}"
+                                + (f", {code}" if code else "") + ").")
     response.raise_for_status()
     task = response.json()["taskID"]
     query = urlencode({"format": "json", "taskID": task})
@@ -334,6 +374,20 @@ class Explorer:
             self.snapshots.pop(next(iter(self.snapshots)))
         token = str(uuid4())
         self.snapshots[token] = {"image": image, "entry": entry, "channel": channel, "expires": now + 1800}
+        return token
+
+    def captured_image(self, image, user, entry, channel, kind):
+        """Keep a short-lived recording frame bound to its viewer."""
+        now = monotonic()
+        self.images = {k: v for k, v in self.images.items() if v["expires"] > now}
+        frames = [k for k, v in self.images.items() if "image" in v]
+        while frames and (len(frames) >= 32 or
+                sum(len(self.images[k]["image"]) for k in frames) + len(image) > 64 * 1024 * 1024):
+            self.images.pop(frames.pop(0))
+        token = str(uuid4())
+        self.images[token] = {"image": image, "user": user.id, "entry": entry, "channel": channel,
+            "permission": "acusearch", "target": {"type": kind,
+            "rect": {"x": 0, "y": 0, "width": 1000, "height": 1000}}, "expires": now + 300}
         return token
 
     async def load(self):
@@ -446,11 +500,11 @@ class Explorer:
             raise ValueError("Stream integration unavailable")
         resources = [relay] if relay else []
         if transcode:
-            from homeassistant.components.ffmpeg import get_ffmpeg_manager
             from .transcode import TranscodeRelay
 
             if not await async_setup_component(self.hass, "ffmpeg", {}):
                 raise ValueError("FFmpeg integration unavailable")
+            from homeassistant.components.ffmpeg import get_ffmpeg_manager
             converter = TranscodeRelay(get_ffmpeg_manager(self.hass).binary, source)
             source = await converter.start()
             resources.append(converter)
@@ -565,13 +619,34 @@ class ExplorerView(HomeAssistantView):
             camera = device.get_camera_by_id(channel)
             if not camera:
                 raise ValueError("Unknown channel")
-            permission = {"seek": "acuseek", "seek_status": "acuseek", "search": "acusearch", "plates": "anpr",
+            permission = {"seek": "acuseek", "seek_status": "acuseek", "search": "acusearch",
+                          "events": "acusearch", "capture": "acusearch", "plates": "anpr",
                           "mark": "mark", "nvr_mark": "mark", "marks": "anpr", "recordings": "playback",
                           "play": "playback", "live": "live"}.get(action)
             if not permitted(ex.data["policy"], user, channel, permission, request.remote, entry.entry_id):
                 raise web.HTTPForbidden()
             if action == "seek_status":
                 return web.json_response(await seek_capabilities(device, channel))
+            if action in ("events", "capture") and not permitted(
+                    ex.data["policy"], user, channel, "playback", request.remote, entry.entry_id):
+                raise web.HTTPForbidden()
+            if action == "capture":
+                from .event_frames import extract_frame
+
+                kind = body.get("kind")
+                if kind not in ("human", "vehicle", "face"):
+                    raise ValueError("Invalid target type")
+                moment = parse_time(body["eventTime"])
+                end = moment + timedelta(seconds=5)
+                raw = await device.request("POST", "ContentMgmt/search", present="xml",
+                                           data=recording_query(channel, moment, end))
+                uri = select_recording(xml_items(raw, "searchMatchItem"), moment.isoformat())
+                if not uri:
+                    raise ValueError("No recording found for this event")
+                image = await extract_frame(ex.hass, device, safe_rtsp(device, uri, moment, end))
+                token = ex.captured_image(image, user, entry.entry_id, channel, kind)
+                ex.audit(user, "capture", entry.entry_id, channel, moment.isoformat())
+                return web.json_response({"token": token})
             channels = [channel]
             if action in ("seek", "search"):
                 requested = body.get("channels", [channel])
@@ -635,7 +710,9 @@ class ExplorerView(HomeAssistantView):
                 detail = f"Image {image_ref.get('target', {}).get('imageUUID') if image_ref.get('target') else 'unknown'} · {detail}"
             for selected in channels:
                 ex.audit(user, action, entry.entry_id, selected, detail)
-            if action in ("recordings", "play"):
+            if action == "events":
+                result = await indexed_events(device, channel, start, end)
+            elif action in ("recordings", "play"):
                 raw = await device.request("POST", "ContentMgmt/search", present="xml",
                                            data=recording_query(channel, start, end))
                 result = xml_items(raw, "searchMatchItem")
@@ -714,6 +791,13 @@ class ExplorerView(HomeAssistantView):
                 if not permitted(ex.data["policy"], user, ref["channel"], ref["permission"],
                                  request.remote, ref["entry"]):
                     raise web.HTTPForbidden()
+                if "image" in ref:
+                    from .event_frames import normalized_rect
+                    if not permitted(ex.data["policy"], user, ref["channel"], "playback",
+                                     request.remote, ref["entry"]):
+                        raise web.HTTPForbidden()
+                    ref = {**ref, "target": {**ref["target"],
+                           "rect": normalized_rect(body.get("rect", ref["target"]["rect"]))}}
                 result = await picture_search(device, ref, channels, start, end)
             else:
                 raise ValueError("Unknown action")
@@ -751,6 +835,10 @@ class ExplorerImageView(HomeAssistantView):
             raise web.HTTPNotFound()
         if not permitted(ex.data["policy"], user, ref["channel"], ref["permission"], request.remote, ref["entry"]):
             raise web.HTTPForbidden()
+        if "image" in ref:
+            if not permitted(ex.data["policy"], user, ref["channel"], "playback", request.remote, ref["entry"]):
+                raise web.HTTPForbidden()
+            return web.Response(body=ref["image"], content_type="image/jpeg", headers={"Cache-Control": "no-store"})
         entry = ex.hass.config_entries.async_get_entry(ref["entry"])
         if not entry or not hasattr(entry, "runtime_data"):
             raise web.HTTPNotFound()

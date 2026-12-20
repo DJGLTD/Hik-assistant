@@ -235,6 +235,54 @@ async def test_recorder_anpr_search_uses_event_index(monkeypatch):
     assert result[0]["image"]["filePath"] == "/picture?id=1"
 
 
+async def test_indexed_events_only_returns_selected_channel_and_times(monkeypatch):
+    request = AsyncMock(return_value={"EventSearchResult": {"totalMatches": 3, "Targets": [
+        {"channel": 1, "alarmStartTime": "2026-01-01T12:00:00Z", "eventType": "peopleDetection",
+         "privateField": "not returned"},
+        {"channel": 2, "alarmStartTime": "2026-01-01T12:00:00Z", "eventType": "vehicleDetection"},
+        {"channel": 1, "alarmStartTime": "2025-01-01T12:00:00Z", "eventType": "VMD"},
+    ]}})
+    monkeypatch.setattr(explorer, "json_request", request)
+    start = parse_time("2026-01-01T11:59:00Z")
+    result = await explorer.indexed_events(object(), 1, start, start.replace(hour=12, minute=1))
+    assert result == [{"time": "2026-01-01T12:00:00+00:00", "type": "peopleDetection"}]
+    assert request.await_args.args[2]["EventSearchDescription"]["eventType"] == "all"
+
+
+def test_recorded_frame_rectangle_and_storage_are_bounded(monkeypatch):
+    from custom_components.hikvision_next.event_frames import normalized_rect
+
+    assert normalized_rect({"x": 10, "y": 20, "width": 100, "height": 200})["width"] == 100
+    with pytest.raises(ValueError):
+        normalized_rect({"x": 900, "y": 0, "width": 200, "height": 1})
+    monkeypatch.setattr(explorer, "Store", Mock())
+    ex = explorer.Explorer(None)
+    user = SimpleNamespace(id="alice")
+    for _ in range(35):
+        token = ex.captured_image(b"jpeg", user, "rec", 1, "human")
+    assert len(ex.images) == 32
+    assert ex.images[token]["user"] == "alice"
+    assert ex.images[token]["permission"] == "acusearch"
+
+
+async def test_image_search_accepts_recorded_frame_and_reports_device_error():
+    async def handler(request):
+        assert request.method == "POST"
+        body = await request.aread()
+        assert b'name="picInfo"; filename="picture.jpg"' in body
+        assert b"recorded-jpeg" in body
+        return httpx.Response(400, json={"subStatusCode": "invalidContent"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        start = parse_time("2026-01-01T12:00:00Z")
+        with pytest.raises(explorer.DeviceSearchError, match="invalidContent"):
+            await explorer.picture_search(device, {"image": b"recorded-jpeg",
+                "target": {"type": "human", "rect": {"x": 0, "y": 0, "width": 1000, "height": 1000}}},
+                [1], start, start.replace(minute=1))
+
+
 async def test_stream_proxy_rejects_other_users_and_revoked_networks():
     from aiohttp import web
     from homeassistant.components.http.const import KEY_HASS_USER

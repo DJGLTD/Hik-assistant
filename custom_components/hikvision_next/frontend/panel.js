@@ -102,7 +102,7 @@ class HikAssistantPanel extends HTMLElement {
     this.imageSelection = this.el("p", "Select Search similar on a result to use AcuSearch.", this.searchArea);
     this.plateFilter = this.field(this.searchArea, "ANPR plate filter");
     const actions = this.el("div", undefined, this.searchArea);
-    for (const [label, action] of [["AcuSeek","seek"],["AcuSearch","search"],["ANPR","plates"],["Recordings","recordings"]]) {
+    for (const [label, action] of [["AcuSeek","seek"],["AcuSearch","search"],["Event frames","events"],["ANPR","plates"],["Recordings","recordings"]]) {
       this.button(actions, label, () => this.search(action));
     }
     this.button(actions, "AcuSeek status", async () => {
@@ -129,6 +129,18 @@ class HikAssistantPanel extends HTMLElement {
     this.video = this.el("video", undefined, main);
     this.video.controls = true;
     this.video.playsInline = true;
+    this.framePanel = this.el("section", undefined, main);
+    this.framePanel.hidden = true;
+    this.el("h2", "Select target in recorded frame", this.framePanel);
+    this.el("p", "Drag a rectangle around the target, then search the selected cameras.", this.framePanel);
+    this.frameCanvas = this.el("canvas", undefined, this.framePanel);
+    this.frameCanvas.style.cssText = "width:100%;max-width:800px;touch-action:none;display:block";
+    this.setupFrameSelection();
+    this.button(this.framePanel, "Search selected target", async () => {
+      this.imageRect = this.frameRect;
+      this.imageSelection.textContent = "Recorded frame selected for AcuSearch.";
+      await this.search("search");
+    });
     this.liveAfterPlayback = this.button(main, "View camera live", async () =>
       this.watch(await this.api("live", this.viewCamera)));
     this.liveAfterPlayback.hidden = true;
@@ -202,7 +214,53 @@ class HikAssistantPanel extends HTMLElement {
   }
   range() {
     return {start: new Date(this.start.value).toISOString(), end: new Date(this.end.value).toISOString(),
-      text: this.text.value, type: this.targetType.value, imageToken: this.imageToken, plate: this.plateFilter.value};
+      text: this.text.value, type: this.targetType.value, imageToken: this.imageToken,
+      rect: this.imageRect, plate: this.plateFilter.value};
+  }
+  setupFrameSelection() {
+    const canvas = this.frameCanvas;
+    const point = event => {
+      const bounds = canvas.getBoundingClientRect();
+      const clamp = n => Math.max(0, Math.min(1000, Math.round(n)));
+      return {x:clamp((event.clientX - bounds.left) / bounds.width * 1000),
+        y:clamp((event.clientY - bounds.top) / bounds.height * 1000)};
+    };
+    canvas.onpointerdown = event => {
+      this.frameAnchor = point(event);
+      canvas.setPointerCapture(event.pointerId);
+    };
+    canvas.onpointermove = event => {
+      if (!this.frameAnchor) return;
+      const end = point(event), start = this.frameAnchor;
+      const x = Math.min(start.x, end.x, 999), y = Math.min(start.y, end.y, 999);
+      this.frameRect = {x, y, width:Math.max(1, Math.abs(end.x-start.x)),
+        height:Math.max(1, Math.abs(end.y-start.y))};
+      this.drawFrame();
+    };
+    canvas.onpointerup = canvas.onpointercancel = () => { this.frameAnchor = null; };
+  }
+  drawFrame() {
+    if (!this.frameImage) return;
+    const canvas = this.frameCanvas, ctx = canvas.getContext("2d"), rect = this.frameRect;
+    ctx.drawImage(this.frameImage, 0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = "#00ff66"; ctx.lineWidth = 3;
+    ctx.strokeRect(rect.x * canvas.width / 1000, rect.y * canvas.height / 1000,
+      rect.width * canvas.width / 1000, rect.height * canvas.height / 1000);
+  }
+  async captureEvent(event, kind) {
+    const {token} = await this.api("capture", {eventTime:event.time, kind});
+    const response = await this._hass.fetchWithAuth("/api/hikvision_next/explorer/image/" + token);
+    if (!response.ok) throw new Error("Recorded frame unavailable.");
+    this.frameImage?.close?.();
+    this.frameImage = await createImageBitmap(await response.blob());
+    this.frameCanvas.width = this.frameImage.width;
+    this.frameCanvas.height = this.frameImage.height;
+    this.frameRect = {x:0, y:0, width:1000, height:1000};
+    this.imageToken = token;
+    this.imageRect = this.frameRect;
+    this.drawFrame();
+    this.framePanel.hidden = false;
+    this.framePanel.scrollIntoView({behavior:"smooth", block:"start"});
   }
   async playFirstRecording(eventTime) {
     if (!this.recordingItems?.length) throw new Error("No recording found for this event.");
@@ -233,7 +291,17 @@ class HikAssistantPanel extends HTMLElement {
     this.results.replaceChildren();
     this.el("h2", "Results", this.results);
     const items = action === "marks" ? data.marks : data.result;
-    if (action === "recordings") {
+    if (action === "events") {
+      for (const event of items) {
+        const row = this.el("div", undefined, this.results);
+        this.el("span", event.time + " · " + event.type, row);
+        const kind = this.el("select", undefined, row);
+        for (const type of ["human", "vehicle", "face"]) this.el("option", type, kind).value = type;
+        if (event.type.toLowerCase().includes("vehicle")) kind.value = "vehicle";
+        this.button(row, "Select frame", () => this.captureEvent(event, kind.value));
+      }
+      if (!items.length) this.el("p", "No indexed events found.", this.results);
+    } else if (action === "recordings") {
       this.recordingItems = items;
       for (const item of items) {
         const row = this.el("div", undefined, this.results);
@@ -294,6 +362,8 @@ class HikAssistantPanel extends HTMLElement {
             }
             this.button(card, "Search similar", async () => {
               this.imageToken = token;
+              this.imageRect = undefined;
+              this.framePanel.hidden = true;
               this.imageSelection.textContent = "Image selected for AcuSearch.";
               await this.search("search");
             });
