@@ -43,13 +43,18 @@ def setup_presence(hass, entry, device):
             unique = f"{device.device_info.serial_no.lower()}_{camera.streams[0].id}"
             from homeassistant.util import slugify
             entity_id = er.async_get(hass).async_get_entity_id("camera", entry.domain, slugify(unique))
-        stamp = datetime.now(UTC).isoformat()
+        stamp = event.data.get("time") or datetime.now(UTC).isoformat()
         from urllib.parse import urlencode
         path = "/hik-assistant?" + urlencode({"entry": entry.entry_id, "channel": channel or 0, "time": stamp})
+        live_path = "/hik-assistant?" + urlencode({"entry": entry.entry_id, "channel": channel or 0, "view": "live"})
+        playback_path = path + "&view=playback"
         data = {"tag": f"hik-{entry.entry_id}-{channel}",
                 "url": path, "clickAction": path,
-                "actions": [{"action": "URI", "title": "Review event", "uri": path}]}
-        if entity_id:
+                "actions": [{"action": "URI", "title": "Play event", "uri": playback_path},
+                            {"action": "URI", "title": "Live view", "uri": live_path}]}
+        if event.data.get("snapshot"):
+            data["image"] = "/api/hikvision_next/explorer/snapshot/" + event.data["snapshot"]
+        elif entity_id:
             data["image"] = f"/api/camera_proxy/{entity_id}"
         try:
             await hass.services.async_call("notify", service.split(".", 1)[1],

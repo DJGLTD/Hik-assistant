@@ -6,7 +6,10 @@ from http import HTTPStatus
 import ipaddress
 import logging
 import socket
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from urllib.parse import urlparse
+from xml.etree import ElementTree as ET
 
 from aiohttp import web
 from requests_toolbelt.multipart import MultipartDecoder
@@ -50,16 +53,56 @@ class EventNotificationsView(HomeAssistantView):
 
         try:
             _LOGGER.debug("--- Incoming event notification ---")
-            xml = await self.parse_event_request(request)
+            xml, image = await self.parse_event_request(request, with_image=True)
+            if self.process_plate_event(xml, request.remote, image):
+                return web.Response(status=HTTPStatus.OK, content_type=CONTENT_TYPE_TEXT_PLAIN)
             alert = ISAPIClient.parse_event_notification(xml)
             self.device = self.get_isapi_device(request.remote, alert)
             self.update_alert_channel(alert)
-            self.trigger_sensor(alert)
+            self.trigger_sensor(alert, image)
         except Exception as ex:  # pylint: disable=broad-except
             _LOGGER.warning("Cannot process incoming event %s", ex)
 
         response = web.Response(status=HTTPStatus.OK, content_type=CONTENT_TYPE_TEXT_PLAIN)
         return response
+
+    def process_plate_event(self, xml, remote, image=None):
+        """Capture ANPR alerts even when no binary sensor is enabled."""
+        root = ET.fromstring(xml)
+        fields = {n.tag.rsplit("}", 1)[-1]: (n.text or "").strip()
+                  for n in root.iter() if len(n) == 0}
+        if fields.get("eventType", "").lower() != "anpr":
+            return False
+        plate = fields.get("licensePlate") or fields.get("plateNo")
+        channel = fields.get("channelID") or fields.get("dynChannelID")
+        if not plate or not channel or not channel.isdigit():
+            return True
+        device = self.get_isapi_device(remote, SimpleNamespace(mac=fields.get("macAddress", "")))
+        if remote != device.device_info.ip_address:
+            _LOGGER.warning("Ignoring ANPR event from an unexpected address")
+            return True
+        camera = device.get_camera_by_id(int(channel))
+        if not camera:
+            return True
+        if fields.get("eventState", "active").lower() == "inactive":
+            return True
+        stamp = fields.get("dateTime", "")
+        try:
+            moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if moment.tzinfo is None:
+                moment = datetime.now(UTC)
+        except ValueError:
+            moment = datetime.now(UTC)
+        message = {"entry_id": device.entry.entry_id, "channel_id": camera.id,
+                   "camera_name": camera.name, "event_id": "anpr",
+                   "plate": plate[:32], "time": moment.astimezone(UTC).isoformat()}
+        if image:
+            explorer = self.hass.data.get(f"{DOMAIN}_explorer")
+            if explorer:
+                message["snapshot"] = explorer.snapshot(image, device.entry.entry_id, camera.id)
+        self.hass.bus.async_fire(f"{DOMAIN}_plate_detected", message)
+        self.hass.bus.async_fire(HIKVISION_EVENT, message)
+        return True
 
     def get_isapi_device(self, device_ip, alert: AlertInfo) -> HikvisionDevice:
         """Get integration instance for device sending alert."""
@@ -111,7 +154,7 @@ class EventNotificationsView(HomeAssistantView):
 
             return resolved_hostname
 
-    async def parse_event_request(self, request: web.Request) -> str:
+    async def parse_event_request(self, request: web.Request, with_image=False):
         """Extract XML content from multipart request or from simple request."""
 
         data = await request.read()
@@ -119,6 +162,7 @@ class EventNotificationsView(HomeAssistantView):
         content_type_header = request.headers.get(CONTENT_TYPE).strip()
 
         xml = None
+        image = None
         if content_type_header in CONTENT_TYPE_XML:
             xml = data.decode("utf-8")
         else:
@@ -133,6 +177,8 @@ class EventNotificationsView(HomeAssistantView):
                 if headers.get(CONTENT_TYPE) in CONTENT_TYPE_XML:
                     xml = part.text
                 if headers.get(CONTENT_TYPE) == CONTENT_TYPE_IMAGE:
+                    if len(part.content) <= 8 * 1024 * 1024:
+                        image = part.content
                     _LOGGER.debug("image found")
                     # Use camera.snapshot service instead
                     # from datetime import datetime
@@ -145,7 +191,7 @@ class EventNotificationsView(HomeAssistantView):
 
         if not xml:
             raise ValueError(f"Unexpected event Content-Type {content_type_header}")
-        return xml
+        return (xml, image) if with_image else xml
 
     def update_alert_channel(self, alert: AlertInfo) -> AlertInfo:
         """Fix channel id for NVR/DVR alert."""
@@ -163,7 +209,7 @@ class EventNotificationsView(HomeAssistantView):
             except IndexError:
                 alert.channel_id = alert.channel_id - 32
 
-    def trigger_sensor(self, alert: AlertInfo) -> None:
+    def trigger_sensor(self, alert: AlertInfo, image=None) -> None:
         """Determine entity and set binary sensor state."""
 
 
@@ -181,11 +227,11 @@ class EventNotificationsView(HomeAssistantView):
             entity = self.hass.states.get(entity_id)
             if entity:
                 self.hass.states.async_set(entity_id, STATE_ON, entity.attributes)
-                self.fire_hass_event(alert)
+                self.fire_hass_event(alert, image)
             return
         raise ValueError(f"Entity not found {entity_id}")
 
-    def fire_hass_event(self, alert: AlertInfo):
+    def fire_hass_event(self, alert: AlertInfo, image=None):
         """Fire HASS event."""
         camera_name = ""
         if camera := self.device.get_camera_by_id(alert.channel_id):
@@ -198,6 +244,10 @@ class EventNotificationsView(HomeAssistantView):
             "camera_name": camera_name,
             "event_id": alert.event_id,
         }
+        if image:
+            explorer = self.hass.data.get(f"{DOMAIN}_explorer")
+            if explorer:
+                message["snapshot"] = explorer.snapshot(image, self.device.entry.entry_id, alert.channel_id)
         if alert.detection_target:
             message["detection_target"] = alert.detection_target
             message["region_id"] = alert.region_id

@@ -19,5 +19,5 @@
     "requests-toolbelt==1.0.0",
     "aiohikvision[isapi,crypto]==0.2.11"
   ],
-  "version": "0.2.0-beta.1"
+  "version": "0.2.0-beta.2"
 }

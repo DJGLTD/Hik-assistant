@@ -11,12 +11,12 @@ Add the integration under Settings → Devices & services. The **Hik Assistant**
 ## Explorer
 
 * Select a recorder and channel, then a time range of up to 24 hours.
-* AcuSeek submits a text task and polls its status. Results can supply an image UUID for the experimental AcuSearch adapter.
-* ANPR reviews plate results supported by the channel's traffic interface. Review labels are saved in Home Assistant and broadcast as `hikvision_next_plate_mark`. They do not modify NVR allowlists or blocklists.
+* AcuSeek submits a text task and polls its status. Select **Search similar** on a result to submit its image to the recorder's face, person or vehicle search API. Availability depends on the recorder's search engines.
+* ANPR reviews incoming recorder alerts and queries the channel's traffic history where supported. Review labels are saved in Home Assistant and broadcast as `hikvision_next_plate_mark` in real time. They do not modify NVR allowlists or blocklists. Incoming history retains the most recent 5,000 alerts.
 * Recordings search offers playback through Home Assistant's stream component. Live view also uses HLS.
 * The activity screen records explorer searches, marks and viewing sessions. It refreshes every ten seconds and retains the most recent 1,000 records.
 
-**Preview limitations** The supplied DS-7732NXI-I4/16P/VPro advertised search capabilities. The text-task submission timed out during inspection. AcuSearch picture submission, ANPR history and playback have not been validated end to end on that recorder. Firmware may require different request fields. Image previews depend on device-provided ISAPI image paths. Only the first result page is returned. Device errors appear in the panel.
+**Preview limitations** The supplied DS-7732NXI-I4/16P/VPro accepts video search requests and advertises search capabilities. Text-task submission timed out during inspection. Picture search and playback have yet to be validated end to end on that recorder. Its picture search and channel traffic-history endpoints rejected the tested requests, so ANPR history on this model depends on incoming alerts. Firmware may require different request fields. Image previews depend on device-provided ISAPI paths. Only the first search result page is returned.
 
 ## Access policy
 
@@ -44,7 +44,7 @@ Unlisted administrators retain access. Other unlisted users have no explorer acc
 
 Open the integration's Configure dialog. Select presence entities and enter a mobile notification service such as `notify.mobile_app_phone`. Notifications are sent when every selected entity is away. Unknown or unavailable presence suppresses notifications. A selected binary sensor must be off to count as away. Enable Notify Surveillance Center on the NVR for relevant events.
 
-The notification includes the camera snapshot and a Review event action opening the explorer around the event time. Mobile operating systems control long-press behavior. The explorer can play the recording or switch to live view. Notification delivery and image display depend on the mobile app and HA connectivity.
+The notification includes **Play event** and **Live view** actions. When the recorder includes a JPEG in the alert, the notification uses that event image for up to 30 minutes. Otherwise it uses the camera snapshot. Mobile operating systems control long-press behavior. Notification delivery and image display depend on the mobile app and HA connectivity.
 
 ## Encrypted streams
 

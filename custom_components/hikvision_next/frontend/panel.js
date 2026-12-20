@@ -79,7 +79,12 @@ class HikAssistantPanel extends HTMLElement {
     this.start.value = local(new Date(now - 3600000));
     this.end.value = local(now);
     this.text = this.field(this.searchArea, "AcuSeek description");
-    this.uuid = this.field(this.searchArea, "AcuSearch image UUID");
+    const typeLabel = this.el("label", "AcuSeek target", this.searchArea);
+    this.targetType = this.el("select", undefined, typeLabel);
+    for (const type of ["all", "human", "vehicle", "face"]) {
+      this.el("option", type, this.targetType).value = type;
+    }
+    this.imageSelection = this.el("p", "Select Search similar on a result to use AcuSearch.", this.searchArea);
     this.plateFilter = this.field(this.searchArea, "ANPR plate filter");
     const actions = this.el("div", undefined, this.searchArea);
     for (const [label, action] of [["AcuSeek","seek"],["AcuSearch","search"],["ANPR","plates"],["Recordings","recordings"]]) {
@@ -98,6 +103,20 @@ class HikAssistantPanel extends HTMLElement {
         if (this.showingMarks) this.search("marks").catch(() => {});
       }
     }, "hikvision_next_plate_mark").catch(() => null);
+    this.unsubscribePlates = await this._hass.connection.subscribeEvents(event => {
+      const plate = event.data;
+      if (plate.entry_id === this.entry.value && Number(plate.channel_id) === Number(this.channel.value)) {
+        this.status.textContent = "New plate detected";
+        if (this.showingPlates) {
+          const end = new Date(this.end.value).getTime();
+          if (Math.abs(Date.now() - end) < 120000) {
+            const now = new Date(Date.now() + 60000);
+            this.end.value = new Date(now.getTime() - now.getTimezoneOffset()*60000).toISOString().slice(0,16);
+          }
+          this.search("plates").catch(() => {});
+        }
+      }
+    }, "hikvision_next_plate_detected").catch(() => null);
     await this.run(async () => {
       const info = await this.api("devices");
       this.devices = info.devices;
@@ -110,12 +129,17 @@ class HikAssistantPanel extends HTMLElement {
         this.channels();
         this.channel.value = params.get("channel");
       }
+      if (params.get("view") === "live") {
+        await this.watch(await this.api("live"));
+        return;
+      }
       if (params.has("time")) {
         const t = new Date(params.get("time"));
         if (!isNaN(t)) {
           this.start.value = local(new Date(t - 15000));
           this.end.value = local(new Date(t.getTime() + 45000));
           await this.search("recordings");
+          if (params.get("view") === "playback") await this.playFirstRecording();
         }
       }
     });
@@ -127,40 +151,77 @@ class HikAssistantPanel extends HTMLElement {
   }
   range() {
     return {start: new Date(this.start.value).toISOString(), end: new Date(this.end.value).toISOString(),
-      text: this.text.value, imageUUID: this.uuid.value, plate: this.plateFilter.value};
+      text: this.text.value, type: this.targetType.value, imageToken: this.imageToken, plate: this.plateFilter.value};
+  }
+  async playFirstRecording() {
+    if (!this.recordingItems?.length) throw new Error("No recording found for this event.");
+    await this.watch(await this.api("play", this.recordingRange(this.recordingItems[0], this.range())));
+  }
+  recordingRange(item, range) {
+    const start = Math.max(Date.parse(range.start), Date.parse(item.startTime || range.start));
+    const end = Math.min(Date.parse(range.end), Date.parse(item.endTime || range.end));
+    return {start:new Date(start).toISOString(), end:new Date(end).toISOString()};
   }
   async search(action) {
     this.showingMarks = action === "marks";
+    this.showingPlates = action === "plates";
     const range = this.range();
     const data = await this.api(action, range);
     this.results.replaceChildren();
     this.el("h2", "Results", this.results);
     const items = action === "marks" ? data.marks : data.result;
     if (action === "recordings") {
+      this.recordingItems = items;
       for (const item of items) {
         const row = this.el("div", undefined, this.results);
         this.el("pre", JSON.stringify(item, null, 2), row);
         this.button(row, "Play recording", async () => {
-          const r = await this.api("play", {start:item.startTime || range.start, end:item.endTime || range.end});
+          const r = await this.api("play", this.recordingRange(item, range));
           await this.watch(r);
         });
       }
+    } else if (action === "plates") {
+      const cards = this.el("div", undefined, this.results);
+      cards.className = "cards";
+      for (const item of items) {
+        const card = this.el("article", undefined, cards);
+        const plate = item.licensePlate || item.plateNo || "Unknown plate";
+        this.el("h3", plate, card);
+        this.el("p", item.picTime || item.captureTime || "", card);
+        if (item.snapshotToken) {
+          const img = this.el("img", undefined, card);
+          img.alt = "ANPR event";
+          this.loadImage(img, item.snapshotToken, "snapshot");
+        }
+        const label = this.field(card, "Review label");
+        label.value = item.label || "";
+        this.button(card, "Save mark", async () => {
+          await this.api("mark", {plate, label:label.value});
+          await this.search("plates");
+        });
+      }
+      if (!items.length) this.el("p", "No plates found in this period.", this.results);
+      this.button(this.results, "Show review marks", () => this.search("marks"));
     } else {
       if (action === "seek" || action === "search") {
         const cards = this.el("div", undefined, this.results);
         cards.className = "cards";
         const collect = value => {
           if (!value || typeof value !== "object") return;
-          if (value.imageUUID) {
+          const token = value.image?.previewToken || value.previewToken;
+          if (token && (value.imageUUID || value.picUrl === undefined && value.previewToken)) {
             const card = this.el("article", undefined, cards);
             this.el("p", [value.time, value.targetType, value.channelID].filter(Boolean).join(" · "), card);
-            const token = value.image?.previewToken || value.previewToken;
             if (token) {
               const img = this.el("img", undefined, card);
               img.alt = "Search result";
               this.loadImage(img, token);
             }
-            this.button(card, "Search similar", async () => { this.uuid.value = value.imageUUID; });
+            this.button(card, "Search similar", async () => {
+              this.imageToken = token;
+              this.imageSelection.textContent = "Image selected for AcuSearch.";
+              await this.search("search");
+            });
             return;
           }
           Object.values(value).forEach(collect);
@@ -170,30 +231,12 @@ class HikAssistantPanel extends HTMLElement {
       const details = this.el("details", undefined, this.results);
       this.el("summary", "Device results", details);
       this.el("pre", JSON.stringify(items, null, 2), details);
-      if (action === "seek") {
-        const find = value => {
-          if (!value || typeof value !== "object") return [];
-          return [...(value.imageUUID ? [value.imageUUID] : []), ...Object.values(value).flatMap(find)];
-        };
-        for (const id of new Set(find(items))) {
-          this.button(this.results, "Use image " + id, async () => { this.uuid.value = id; });
-        }
-      }
-      if (action === "plates") {
-        const plate = this.field(this.results, "Plate");
-        const label = this.field(this.results, "Review label");
-        this.button(this.results, "Save review mark", async () => {
-          await this.api("mark", {plate:plate.value, label:label.value});
-          await this.search("marks");
-        });
-        this.button(this.results, "Show review marks", () => this.search("marks"));
-      }
     }
   }
-  async loadImage(img, token) {
+  async loadImage(img, token, kind = "image") {
     try {
-      const response = await this._hass.auth.fetchWithAuth("/api/hikvision_next/explorer/image/" + token);
-      if (!response.ok) return;
+      const response = await this._hass.auth.fetchWithAuth("/api/hikvision_next/explorer/" + kind + "/" + token);
+      if (!response.ok) { img.remove(); return; }
       const url = URL.createObjectURL(await response.blob());
       img.onload = () => URL.revokeObjectURL(url);
       img.src = url;
@@ -292,6 +335,7 @@ class HikAssistantPanel extends HTMLElement {
   }
   disconnectedCallback() {
     if (this.unsubscribe) this.unsubscribe();
+    if (this.unsubscribePlates) this.unsubscribePlates();
     clearInterval(this.activityTimer);
     this.endWatch();
     if (this.hls) this.hls.destroy();

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from xml.etree import ElementTree as ET
 
+import httpx
 import pytest
 
 from custom_components.hikvision_next import explorer
@@ -71,3 +72,62 @@ def test_encrypted_nal_round_trip():
     cipher = Cipher(algorithms.AES(cipher_key("ABCDEF")), modes.ECB()).encryptor()
     wrapped = plain[:1] + cipher.update(plain) + cipher.finalize()
     assert H264Decryptor("ABCDEF").nal(wrapped) == plain
+
+
+def test_playback_uses_recorder_and_requested_window():
+    device = SimpleNamespace(device_info=SimpleNamespace(ip_address="192.0.2.10"),
+                             rtsp_port_forced=554, username="user", password="p@ss")
+    start = parse_time("2026-01-01T12:00:00Z")
+    url = explorer.safe_rtsp(device, "rtsp://elsewhere/Streaming/tracks/101/?starttime=old",
+                             start, start.replace(minute=1))
+    assert "@192.0.2.10:554/" in url
+    assert "starttime=20260101T120000Z" in url
+    assert "endtime=20260101T120100Z" in url
+    assert "elsewhere" not in url
+
+
+async def test_picture_search_uses_multipart_and_cleans_up():
+    calls = []
+
+    async def handler(request):
+        calls.append((request.method, request.url.path))
+        if request.method == "GET" and request.url.path == "/ISAPI/image":
+            return httpx.Response(200, content=b"jpeg", headers={"content-type": "image/jpeg"})
+        if request.method == "POST" and request.url.path.endswith("searchByPic"):
+            body = await request.aread()
+            assert b'name="searchByPic"' in body
+            assert b'name="picInfo"' in body
+            return httpx.Response(200, json={"taskID": "123"})
+        if request.url.path.endswith("/progress"):
+            return httpx.Response(200, json={"progress": 100})
+        if request.url.path.endswith("/result"):
+            return httpx.Response(200, json={"targetInfo": []})
+        return httpx.Response(200, json={})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(host="http://recorder", _session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        start = parse_time("2026-01-01T12:00:00Z")
+        result = await explorer.picture_search(device, {"path": "/ISAPI/image",
+            "target": {"type": "human", "rect": None}}, 1, start, start.replace(minute=1))
+    assert result == {"targetInfo": []}
+    assert calls[-1][0] == "DELETE"
+
+
+def test_anpr_alert_is_forwarded_without_a_sensor():
+    from custom_components.hikvision_next.notifications import EventNotificationsView
+
+    fired = []
+    camera = SimpleNamespace(id=1, name="Entrance")
+    device = SimpleNamespace(device_info=SimpleNamespace(ip_address="192.0.2.1"),
+        entry=SimpleNamespace(entry_id="rec"), get_camera_by_id=lambda _: camera)
+    view = SimpleNamespace(get_isapi_device=lambda *_: device,
+        hass=SimpleNamespace(bus=SimpleNamespace(async_fire=lambda *args: fired.append(args))))
+    xml = ("<EventNotificationAlert><eventType>ANPR</eventType><channelID>1</channelID>"
+           "<ANPR><licensePlate>TEST123</licensePlate></ANPR></EventNotificationAlert>")
+    assert EventNotificationsView.process_plate_event(view, xml, "192.0.2.1")
+    assert len(fired) == 2
+    assert fired[0][1]["plate"] == "TEST123"
+    fired.clear()
+    assert EventNotificationsView.process_plate_event(view, xml, "192.0.2.2")
+    assert not fired

@@ -4,9 +4,10 @@ import asyncio
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 import ipaddress
+import json
 import logging
 from time import monotonic
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 
@@ -14,6 +15,7 @@ from aiohttp import web
 from homeassistant.components import panel_custom
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 from homeassistant.components.http.const import KEY_HASS_USER
+from homeassistant.core import callback
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
@@ -49,14 +51,15 @@ def parse_time(value):
 
 def recording_query(channel, start, end):
     """Build a bounded recording search."""
-    root = ET.Element("CMSearchDescription", version="1.0", xmlns=NAMESPACE)
+    root = ET.Element("CMSearchDescription", version="2.0", xmlns=NAMESPACE)
     ET.SubElement(root, "searchID").text = str(uuid4())
-    ET.SubElement(ET.SubElement(root, "trackList"), "trackID").text = str(channel * 100 + 1)
+    ET.SubElement(ET.SubElement(root, "trackIDList"), "trackID").text = str(channel * 100 + 1)
     span = ET.SubElement(ET.SubElement(root, "timeSpanList"), "timeSpan")
     ET.SubElement(span, "startTime").text = start.isoformat().replace("+00:00", "Z")
     ET.SubElement(span, "endTime").text = end.isoformat().replace("+00:00", "Z")
     ET.SubElement(root, "maxResults").text = "100"
     ET.SubElement(root, "searchResultPostion").text = "0"
+    ET.SubElement(ET.SubElement(root, "contentTypeList"), "contentType").text = "video"
     ET.SubElement(ET.SubElement(root, "metadataList"), "metadataDescriptor").text = "recordType.meta.hikvision.com/CMR"
     return ET.tostring(root, encoding="unicode")
 
@@ -81,7 +84,75 @@ async def json_request(device, path, payload):
     return response.json()
 
 
-def safe_rtsp(device, uri):
+async def picture_search(device, ref, channel, start, end):
+    """Submit the same multipart image search used by the recorder web UI."""
+    kind = str(ref["target"]["type"]).lower()
+    kind = {"person": "human", "car": "vehicle"}.get(kind, kind)
+    paths = {
+        "face": ("SDT/Face/searchByPic", "faceInfo", "faceImage"),
+        "human": ("Intelligent/humanRecognition/searchByPic", "searchByPic", "picInfo"),
+        "vehicle": ("Intelligent/vehicleRecognition/searchByPic/async", "vehicleInfo", "vehicleImage"),
+    }
+    if kind not in paths:
+        raise ValueError("Unsupported image type")
+    path, field, image_field = paths[kind]
+    if not device._auth_method:
+        await device._detect_auth_method()
+    image = bytearray()
+    async with device._session.stream("GET", device.host + ref["path"],
+            auth=device._auth_method, timeout=20, follow_redirects=False) as response:
+        response.raise_for_status()
+        if not response.headers.get("content-type", "").startswith("image/"):
+            raise ValueError("Image unavailable")
+        async for chunk in response.aiter_bytes():
+            image.extend(chunk)
+            if len(image) > 8 * 1024 * 1024:
+                raise ValueError("Image too large")
+    times = {"startTime": start.isoformat(), "endTime": end.isoformat()}
+    rect = ref["target"].get("rect") or {"x": 0, "y": 0, "width": 0, "height": 0}
+    if kind == "face":
+        info = {**times, "choiceChannel": [{"channelID": str(channel)}],
+                "similarityMin": 0, "picURL": "", "rect": rect}
+    elif kind == "human":
+        info = {**times, "choiceChannel": [{"channelID": str(channel)}],
+                "picInfo": {"filePathType": "multipart", "filePath": ""},
+                "maxResults": 30, "rect": rect}
+    else:
+        info = {"vehicleInfo": {**times, "Rect": rect, "channels": [channel]}}
+    response = await device._session.post(device.get_isapi_url(path + "?format=json"),
+        auth=device._auth_method, files={
+            field: (None, json.dumps(info), "application/json"),
+            image_field: ("picture.jpg", bytes(image), "image/jpeg"),
+        }, timeout=60)
+    response.raise_for_status()
+    task = response.json()["taskID"]
+    query = urlencode({"format": "json", "taskID": task})
+    status_path = (path + "/progress?" + query if kind != "vehicle"
+                   else path + "/progress/" + quote(str(task), safe="") + "?format=json")
+    result_path = (path + "/result?" + query if kind != "vehicle"
+                   else path + "/result/" + quote(str(task), safe="") + "?format=json")
+    try:
+        for _ in range(60):
+            response = await device._session.get(device.get_isapi_url(status_path),
+                auth=device._auth_method, timeout=15)
+            response.raise_for_status()
+            if response.json().get("progress", 0) >= 100:
+                break
+            await asyncio.sleep(1)
+        else:
+            raise ValueError("Image search timed out")
+        response = await device._session.post(device.get_isapi_url(result_path),
+            auth=device._auth_method, json={"taskID": task, "searchResultPosition": 0,
+                "maxResults": 100, "similarity": 0.6}, timeout=30)
+        response.raise_for_status()
+        return response.json()
+    finally:
+        with suppress(Exception):
+            await device._session.delete(device.get_isapi_url(path + "?" + query),
+                auth=device._auth_method, timeout=10)
+
+
+def safe_rtsp(device, uri, start=None, end=None):
     """Restrict the RTSP destination to the configured recorder."""
     parsed = urlsplit(uri)
     host = device.device_info.ip_address
@@ -90,7 +161,11 @@ def safe_rtsp(device, uri):
     port = device.rtsp_port_forced or device.protocols.rtsp_port
     user = quote(device.username, safe="")
     password = quote(device.password, safe="")
-    return urlunsplit(("rtsp", f"{user}:{password}@{host}:{port}", parsed.path, parsed.query, ""))
+    query = dict(parse_qsl(parsed.query))
+    if start and end:
+        query["starttime"] = start.strftime("%Y%m%dT%H%M%SZ")
+        query["endtime"] = end.strftime("%Y%m%dT%H%M%SZ")
+    return urlunsplit(("rtsp", f"{user}:{password}@{host}:{port}", parsed.path, urlencode(query), ""))
 
 
 class Explorer:
@@ -103,9 +178,28 @@ class Explorer:
         self.streams = set()
         self.active = {}
         self.images = {}
+        self.snapshots = {}
+
+    def snapshot(self, image, entry, channel):
+        """Keep recent event JPEGs briefly for authenticated mobile notifications."""
+        now = monotonic()
+        self.snapshots = {k: v for k, v in self.snapshots.items() if v["expires"] > now}
+        while self.snapshots and sum(len(v["image"]) for v in self.snapshots.values()) + len(image) > 64 * 1024 * 1024:
+            self.snapshots.pop(next(iter(self.snapshots)))
+        token = str(uuid4())
+        self.snapshots[token] = {"image": image, "entry": entry, "channel": channel, "expires": now + 1800}
+        return token
 
     async def load(self):
         self.data = await self.store.async_load() or {"policy": {}, "marks": {}, "audit": []}
+        self.data.setdefault("plates", [])
+
+    @callback
+    def record_plate(self, event):
+        """Keep a bounded history of recorder ANPR alerts."""
+        self.data["plates"].append(dict(event.data))
+        self.data["plates"] = self.data["plates"][-5000:]
+        self.save()
 
     def save(self):
         self.store.async_delay_save(lambda: self.data, 1)
@@ -133,26 +227,31 @@ class Explorer:
         self.audit(user, "watch_start", entry, channel, kind)
         return token
 
-    def attach_images(self, value, user, entry, channel, permission):
+    def attach_images(self, value, user, entry, channel, permission, target=None):
         """Replace device image paths with short-lived, user-bound references."""
         now = monotonic()
         self.images = {k: v for k, v in self.images.items() if v["expires"] > now}
-        def visit(node):
+        def visit(node, target=None):
             if isinstance(node, list):
                 for item in node:
-                    visit(item)
+                    visit(item, target)
             elif isinstance(node, dict):
+                if node.get("targetType"):
+                    target = {"type": node["targetType"], "rect": node.get("targetRect"),
+                              "imageUUID": node.get("imageUUID")}
                 for key, item in list(node.items()):
-                    if key == "filePath" and isinstance(item, str):
-                        path = urlsplit(item).path
+                    if key in ("filePath", "picUrl") and isinstance(item, str):
+                        parsed = urlsplit(item)
+                        path = parsed.path + ("?" + parsed.query if parsed.query else "")
                         node.pop(key)
-                        if path.startswith("/ISAPI/"):
+                        if parsed.path.startswith("/ISAPI/") and not parsed.path.startswith("//"):
                             token = str(uuid4())
                             self.images[token] = {"user": user.id, "entry": entry, "channel": channel,
-                                "permission": permission, "path": path, "expires": now + 300}
+                                "permission": permission, "path": path, "target": target,
+                                "expires": now + 300}
                             node["previewToken"] = token
                     else:
-                        visit(item)
+                        visit(item, target)
         visit(value)
 
     async def play(self, source):
@@ -291,8 +390,11 @@ class ExplorerView(HomeAssistantView):
             start, end = parse_time(body["start"]), parse_time(body["end"])
             if end <= start or end - start > timedelta(days=1):
                 raise ValueError("Choose a time range of up to 24 hours")
-            ex.audit(user, action, entry.entry_id, channel,
-                     str(body.get("text", body.get("imageUUID", ""))) if action in ("seek", "search") else start.isoformat())
+            detail = str(body.get("text", "")) if action == "seek" else f"{start.isoformat()} – {end.isoformat()}"
+            if action == "search":
+                image_ref = ex.images.get(body.get("imageToken"), {})
+                detail = f"Image {image_ref.get('target', {}).get('imageUUID') if image_ref.get('target') else 'unknown'} · {detail}"
+            ex.audit(user, action, entry.entry_id, channel, detail)
             if action in ("recordings", "play"):
                 raw = await device.request("POST", "ContentMgmt/search", present="xml",
                                            data=recording_query(channel, start, end))
@@ -301,17 +403,27 @@ class ExplorerView(HomeAssistantView):
                     uri = next((item["playbackURI"] for item in result if item.get("playbackURI")), None)
                     if not uri:
                         raise ValueError("No recording found")
-                    url = await ex.play(safe_rtsp(device, uri))
+                    url = await ex.play(safe_rtsp(device, uri, start, end))
                     return web.json_response({"url": url, "token": ex.watch(user, entry.entry_id, channel, "playback")})
                 for item in result:
                     item.pop("playbackURI", None)
             elif action == "plates":
+                plate_filter = str(body.get("plate", "")).strip().casefold()[:32]
+                result = [{"licensePlate": p["plate"], "picTime": p["time"],
+                           "label": ex.data["marks"].get(key, {}).get(p["plate"], ""),
+                           "snapshotToken": p.get("snapshot")}
+                          for p in reversed(ex.data["plates"])
+                          if p.get("entry_id") == entry.entry_id and p.get("channel_id") == channel
+                          and start <= parse_time(p["time"]) <= end
+                          and plate_filter in p["plate"].casefold()]
                 root = ET.Element("AfterTime", version="2.0", xmlns=NAMESPACE)
                 ET.SubElement(root, "picTime").text = start.isoformat().replace("+00:00", "Z")
-                raw = await device.request("POST", f"Traffic/channels/{channel}/vehicleDetect/plates",
-                                           present="xml", data=ET.tostring(root, encoding="unicode"))
-                result = xml_items(raw, "Plate")
-                plate_filter = str(body.get("plate", "")).strip().casefold()[:32]
+                try:
+                    raw = await device.request("POST", f"Traffic/channels/{channel}/vehicleDetect/plates",
+                                               present="xml", data=ET.tostring(root, encoding="unicode"))
+                    result.extend(xml_items(raw, "Plate"))
+                except Exception as err:
+                    _LOGGER.debug("Channel ANPR history unavailable (%s)", type(err).__name__)
                 if plate_filter:
                     result = [item for item in result if plate_filter in
                               str(item.get("licensePlate", item.get("plateNo", ""))).casefold()]
@@ -326,26 +438,32 @@ class ExplorerView(HomeAssistantView):
                 result = [item for item in result if in_range(item)]
                 for item in result:
                     item.pop("picURL", None)
+                    plate = item.get("licensePlate") or item.get("plateNo")
+                    if plate:
+                        item["label"] = ex.data["marks"].get(key, {}).get(plate, "")
             elif action == "seek":
                 detail = str(body.get("text", ""))[:128]
                 if not detail:
                     raise ValueError("Search text required")
                 payload = {"channelList": [channel], "startTime": start.isoformat(),
-                           "endTime": end.isoformat(), "text": detail, "language": "English",
-                           "type": [body.get("type", "all")], "similarity": 60}
+                           "endTime": end.isoformat(), "text": detail, "similarity": 60}
+                if body.get("type") in ("human", "vehicle", "face"):
+                    payload["type"] = [body["type"]]
                 result = await text_search(device, payload)
             elif action == "search":
-                # Picture search varies by firmware. Preserve the selected image identifier.
-                detail = str(body["imageUUID"])[:128]
-                if not detail:
-                    raise ValueError("Image UUID required")
-                result = await json_request(device, "SDT/Management/Task/Picture/sync",
-                    {"imageUUID": detail, "channelList": [channel],
-                     "startTime": start.isoformat(), "endTime": end.isoformat()})
+                ref = ex.images.get(body.get("imageToken"))
+                if (not ref or ref["user"] != user.id or ref["entry"] != entry.entry_id
+                        or ref["expires"] < monotonic() or not ref.get("target")):
+                    raise ValueError("Select a recent search result")
+                if not permitted(ex.data["policy"], user, ref["channel"], ref["permission"],
+                                 request.remote, ref["entry"]):
+                    raise web.HTTPForbidden()
+                result = await picture_search(device, ref, channel, start, end)
             else:
                 raise ValueError("Unknown action")
             if action in ("seek", "search"):
-                ex.attach_images(result, user, entry.entry_id, channel, permission)
+                target = ref.get("target") if action == "search" else None
+                ex.attach_images(result, user, entry.entry_id, channel, permission, target)
             return web.json_response({"result": result})
         except web.HTTPException:
             raise
@@ -398,6 +516,30 @@ class ExplorerImageView(HomeAssistantView):
             raise web.HTTPBadGateway() from None
 
 
+class ExplorerSnapshotView(HomeAssistantView):
+    """Serve short-lived event images under the explorer access policy."""
+
+    url = "/api/hikvision_next/explorer/snapshot/{token}"
+    name = "api:hikvision_next:explorer:snapshot"
+    requires_auth = True
+
+    def __init__(self, explorer):
+        self.explorer = explorer
+
+    async def get(self, request, token):
+        ex = self.explorer
+        ref = ex.snapshots.get(token)
+        if not ref or ref["expires"] < monotonic():
+            ex.snapshots.pop(token, None)
+            raise web.HTTPNotFound()
+        user = request[KEY_HASS_USER]
+        if not any(permitted(ex.data["policy"], user, ref["channel"], p, request.remote, ref["entry"])
+                   for p in ("live", "playback", "anpr")):
+            raise web.HTTPForbidden()
+        ex.audit(user, "snapshot_view", ref["entry"], ref["channel"])
+        return web.Response(body=ref["image"], content_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 async def text_search(device, payload):
     """Poll an AcuSeek task and release it after collecting the first page."""
     task = await json_request(device, "ContentMgmt/AsynSearchByTextTask", payload)
@@ -424,9 +566,11 @@ async def setup_explorer(hass):
         raise RuntimeError("Custom panel support unavailable")
     ex = Explorer(hass)
     await ex.load()
+    hass.bus.async_listen(f"{DOMAIN}_plate_detected", ex.record_plate)
     hass.data[f"{DOMAIN}_explorer"] = ex
     hass.http.register_view(ExplorerView(ex))
     hass.http.register_view(ExplorerImageView(ex))
+    hass.http.register_view(ExplorerSnapshotView(ex))
     await hass.http.async_register_static_paths([
         StaticPathConfig("/hik-assistant-static", hass.config.path("custom_components", DOMAIN, "frontend"), False)
     ])
