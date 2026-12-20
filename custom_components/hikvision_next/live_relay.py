@@ -1,4 +1,4 @@
-"""Loopback RTSP relay for Hikvision-encrypted H.264 video over TCP.
+"""Loopback RTSP relay for authenticated and encrypted Hikvision video.
 
 Adapted from Hikvision Bridge by yannik2480 under Apache-2.0.
 Logging and imports were adjusted for Hik Assistant. See LICENSE-relay.txt.
@@ -7,11 +7,14 @@ Only marked NAL units are decrypted. RTP timestamps and sequence numbers are kep
 Home Assistant's normal stream worker handles playback, without transcoding here.
 Protocol references (MIT): dsameendra/sentinel-eye tools/NOTES.md and
 matthewdeaves/homebridge-hikvision-dvr lib/hikcrypt.js. No vendor SDK is loaded.
+HEVC framing follows the MIT-licensed sentinel-eye protocol findings.
+See LICENSE-hevc-reference.txt.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -38,6 +41,18 @@ class LiveError(Exception):
 
 class LiveRejected(LiveError):
     """The code, the login or its scheme cannot work; retrying would only risk a lockout."""
+
+
+@dataclass
+class BasicSigner:
+    """Forward Basic authentication for clear streams that require it."""
+
+    username: str
+    password: str
+
+    def authorization(self, method, target):
+        token = base64.b64encode(f"{self.username}:{self.password}".encode()).decode()
+        return f"Basic {token}"
 
 
 @dataclass
@@ -197,6 +212,91 @@ class H264Decryptor:
         return frame[:2] + len(packet).to_bytes(2, "big") + packet
 
 
+class H265Decryptor(H264Decryptor):
+    """Decrypt Hikvision HEVC NAL bodies while preserving RTP packet boundaries."""
+
+    def nal(self, data: bytes) -> bytes:
+        count = min(4096, max(0, (len(data) - 2) // 16 * 16))
+        if not count:
+            return data
+        return data[:2] + self.cipher.decryptor().update(data[2:2 + count]) + data[2 + count:]
+
+    def feed(self, frame: bytes) -> list[bytes]:
+        packet = frame[4:]
+        if len(packet) < 14 or packet[0] >> 6 != 2:
+            raise LiveError("Invalid HEVC RTP packet")
+        offset = 12 + (packet[0] & 15) * 4
+        flagged = False
+        if packet[0] & 16:
+            if offset + 4 > len(packet):
+                raise LiveError("Invalid HEVC RTP extension")
+            flagged = packet[offset:offset + 2] == b"\x40\x00"
+            offset += 4 + int.from_bytes(packet[offset + 2:offset + 4], "big") * 4
+        end = len(packet)
+        if packet[0] & 32:
+            padding = packet[-1]
+            if not padding or padding > end - offset:
+                raise LiveError("Invalid HEVC RTP padding")
+            end -= padding
+        if offset + 2 > end:
+            raise LiveError("Truncated HEVC RTP payload")
+        payload = packet[offset:end]
+        kind = (payload[0] >> 1) & 63
+        if kind != 49:
+            self.parts.clear()
+            if not flagged:
+                return [frame]
+            if kind < 48:
+                payload = self.nal(payload)
+            elif kind == 48:
+                result = bytearray(payload[:2])
+                at = 2
+                while at < len(payload):
+                    if at + 2 > len(payload):
+                        raise LiveError("Truncated HEVC aggregation")
+                    size = int.from_bytes(payload[at:at + 2], "big")
+                    at += 2
+                    if size < 2 or at + size > len(payload):
+                        raise LiveError("Invalid HEVC aggregation")
+                    result += size.to_bytes(2, "big") + self.nal(payload[at:at + size])
+                    at += size
+                payload = bytes(result)
+            else:
+                raise LiveError("Unsupported encrypted HEVC packetization")
+            return [self._frame(frame, offset, end, payload)]
+        if len(payload) < 4:
+            raise LiveError("Truncated HEVC fragment")
+        start, finish = payload[2] & 128, payload[2] & 64
+        sequence = int.from_bytes(packet[2:4], "big")
+        identity = packet[4:12]
+        if start:
+            self.parts.clear()
+            self.header = bytes([(payload[0] & 0x81) | ((payload[2] & 63) << 1), payload[1]])
+            self.encrypted, self.identity, self.size = flagged, identity, 2
+        elif not self.parts or identity != self.identity or sequence != (self.sequence + 1) % 65536:
+            self.parts.clear()
+            return []
+        self.sequence = sequence
+        self.parts.append((frame, offset, end))
+        self.size += len(payload) - 3
+        if self.size > MAX_NAL or len(self.parts) > 8192:
+            self.parts.clear()
+            raise LiveError("HEVC unit exceeds limit")
+        if not finish:
+            return []
+        parts, self.parts = self.parts, []
+        if not self.encrypted:
+            return [part[0] for part in parts]
+        body = b"".join(f[4 + at + 3:4 + stop] for f, at, stop in parts)
+        plain = self.nal(self.header + body)[2:]
+        result, at = [], 0
+        for f, offset, end in parts:
+            size = end - offset - 3
+            result.append(self._frame(f, offset, end, f[4 + offset:4 + offset + 3] + plain[at:at + size]))
+            at += size
+        return result
+
+
 class LiveRelay:
     """One fixed upstream stream, reachable only on loopback with a random path token."""
 
@@ -207,12 +307,12 @@ class LiveRelay:
         stream_id: str,
         username: str,
         password: str,
-        code: str,
+        code: str | None,
         *,
         resource_path: str | None = None,
         on_failure: Callable[[], None] | None = None,
     ) -> None:
-        self.host, self.port = host, port
+        self.host, self.port = host, int(port)
         address = f"[{host}]" if ":" in host else host
         resource = (
             resource_path if resource_path is not None else f"/Streaming/Channels/{stream_id}"
@@ -252,7 +352,7 @@ class LiveRelay:
 
     async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
-        if self.closing or self.failure or len(self.tasks) >= 2:
+        if self.closing or self.failure or len(self.tasks) >= 16:
             writer.close()
             return
         self.tasks.add(task)
@@ -279,11 +379,11 @@ class LiveRelay:
             # login is not retried into a lockout. The callback raises a repair issue.
             first_failure = self.failure is None
             self.failure = str(err)
-            _LOGGER.warning("Encrypted live stream stopped: %s", err)
+            _LOGGER.warning("Recorder stream stopped: %s", err)
             if first_failure and self.on_failure is not None:
                 self.on_failure()
         except LiveError as err:
-            _LOGGER.warning("Encrypted live stream stopped: %s", err)
+            _LOGGER.warning("Recorder stream stopped: %s", err)
         except (
             OSError,
             TimeoutError,
@@ -293,7 +393,7 @@ class LiveRelay:
             ValueError,
             IndexError,
         ):
-            _LOGGER.debug("Encrypted live stream connection closed")
+            _LOGGER.debug("Recorder stream connection closed")
         finally:
             for pump in pumps:
                 pump.cancel()
@@ -341,7 +441,7 @@ class _Session:
         remote: asyncio.StreamWriter,
     ) -> None:
         self.relay, self.local, self.remote = relay, local, remote
-        self.signer: Signer | None = None
+        self.signer: Signer | BasicSigner | None = None
         self.pending: dict[str, tuple[Message, bool, bool]] = {}
         self.video_channel: int | None = None
         self.decryptor: H264Decryptor | None = None
@@ -415,6 +515,10 @@ class _Session:
                     )
                 if challenge is None or request is None:
                     raise LiveError("Unsupported RTSP authentication challenge")
+                if challenge.scheme == "basic" and not self.relay.code:
+                    self.signer = BasicSigner(self.relay.username, self.relay.password)
+                    await self.request(request, stale_retry=signed)
+                    continue
                 if challenge.scheme != "digest":
                     # RTSP is plain text: Basic would send the password readable on the network.
                     raise LiveRejected("DVR offered only Basic authentication over plain RTSP")
@@ -431,11 +535,14 @@ class _Session:
                 video = next((t for t in tracks if t.startswith("video ")), None)
                 if video is None:
                     raise LiveError("No live video track")
-                if "H264/90000" in video.upper():
-                    self.decryptor = H264Decryptor(self.relay.code)
+                if self.relay.code and ("H264/90000" in video.upper() or "H265/90000" in video.upper()
+                                        or "HEVC/90000" in video.upper()):
+                    self.decryptor = (H264Decryptor if "H264/90000" in video.upper() else H265Decryptor)(self.relay.code)
                     # Encrypted audio is outside this implementation.
                     msg.body = (session + "m=" + video).encode()
                 else:
+                    if self.relay.code:
+                        raise LiveError("Unsupported encrypted video codec")
                     self.decryptor = None
             if request and request.line.startswith("SETUP ") and status == "200":
                 match = re.search(r"interleaved=(\d+)-(\d+)", msg.get("Transport"))

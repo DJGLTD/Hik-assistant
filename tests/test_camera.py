@@ -3,11 +3,13 @@
 import pytest
 import respx
 import httpx
+from unittest.mock import AsyncMock
 from homeassistant.core import HomeAssistant
 from homeassistant.const import STATE_IDLE
 from homeassistant.components.camera.helper import get_camera_from_entity_id
 from homeassistant.components.camera import DOMAIN as CAMERA_DOMAIN
 from custom_components.hikvision_next.hikvision_device import HikvisionDevice
+from custom_components.hikvision_next.live_relay import LiveRelay
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from tests.conftest import load_fixture
 from tests.conftest import TEST_HOST
@@ -15,7 +17,7 @@ import homeassistant.helpers.entity_registry as er
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
-async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
+async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, monkeypatch) -> None:
     """Test camera initialization."""
 
     assert len(hass.states.async_entity_ids(CAMERA_DOMAIN)) == 3
@@ -27,8 +29,11 @@ async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry) ->
     assert camera_entity.state == STATE_IDLE
     assert camera_entity.name == "garden"
 
+    monkeypatch.setattr(LiveRelay, "start", AsyncMock(return_value="rtsp://127.0.0.1:12345/test"))
     stream_url = await camera_entity.stream_source()
-    assert stream_url == "rtsp://u1:%2A%2A%2A@1.0.0.255:10554/Streaming/channels/101"
+    assert stream_url == "rtsp://127.0.0.1:12345/test"
+    relay = camera_entity.device.live_relays[camera_entity.stream_info.id]
+    assert relay.host == "1.0.0.255" and relay.port == 10554
 
     entity_registry = er.async_get(hass)
     entity_id = "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_102"
@@ -111,7 +116,7 @@ device_data = {
 }
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2", "DS-7616NI-Q2"], indirect=True)
-async def test_camera_stream_info(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
+async def test_camera_stream_info(hass: HomeAssistant, init_integration: MockConfigEntry, monkeypatch) -> None:
     """Test camera snapshot with alternate url."""
 
     data = device_data[init_integration.title]
@@ -122,8 +127,11 @@ async def test_camera_stream_info(hass: HomeAssistant, init_integration: MockCon
     assert camera_entity.stream_info.width == data["width"]
     assert camera_entity.stream_info.height == data["height"]
 
+    monkeypatch.setattr(LiveRelay, "start", AsyncMock(return_value="rtsp://127.0.0.1:12345/test"))
     stream_url = await camera_entity.stream_source()
-    assert stream_url == f"rtsp://u1:%2A%2A%2A@1.0.0.255:{data['rtsp_port']}/Streaming/channels/101"
+    assert stream_url == "rtsp://127.0.0.1:12345/test"
+    relay = camera_entity.device.live_relays[camera_entity.stream_info.id]
+    assert relay.host == "1.0.0.255" and relay.port == data["rtsp_port"]
 
 @pytest.mark.parametrize("init_integration", ["DS-2TD1228-2-QA"], indirect=True)
 async def test_camera_multichannel(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:

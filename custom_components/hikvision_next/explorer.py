@@ -214,6 +214,7 @@ class Explorer:
         self.store = Store(hass, 1, f"{DOMAIN}.explorer")
         self.data = {}
         self.streams = set()
+        self.stream_relays = {}
         self.active = {}
         self.images = {}
         self.snapshots = {}
@@ -266,6 +267,8 @@ class Explorer:
             from homeassistant.components.stream.const import ATTR_STREAMS
             worker.dynamic_stream_settings.preload_stream = False
             await worker.stop()
+            if relay := self.stream_relays.pop(worker, None):
+                await relay.close()
             self.streams.discard(worker)
             registered = self.hass.data.get("stream", {}).get(ATTR_STREAMS, [])
             if worker in registered:
@@ -325,7 +328,7 @@ class Explorer:
                         visit(item, target)
         visit(value)
 
-    async def play(self, source):
+    async def play(self, source, relay=None):
         from homeassistant.components import stream
         from homeassistant.components.camera import get_dynamic_camera_stream_settings
         from homeassistant.setup import async_setup_component
@@ -333,6 +336,8 @@ class Explorer:
             raise ValueError("Stream integration unavailable")
         settings = await get_dynamic_camera_stream_settings(self.hass, "camera.hik_assistant")
         worker = stream.create_stream(self.hass, source, options={}, dynamic_stream_settings=settings)
+        if relay:
+            self.stream_relays[worker] = relay
         worker.add_provider("hls")
         self.streams.add(worker)
         try:
@@ -495,7 +500,12 @@ class ExplorerView(HomeAssistantView):
                     uri = next((item["playbackURI"] for item in result if item.get("playbackURI")), None)
                     if not uri:
                         raise ValueError("No recording found")
-                    worker = await ex.play(safe_rtsp(device, uri, start, end))
+                    source, relay = await device.async_playback_source(safe_rtsp(device, uri, start, end))
+                    try:
+                        worker = await ex.play(source, relay)
+                    except Exception:
+                        await relay.close()
+                        raise
                     token = ex.watch(user, entry.entry_id, channel, "playback", worker)
                     return web.json_response({"url": ex.stream_url(token), "token": token})
                 for item in result:

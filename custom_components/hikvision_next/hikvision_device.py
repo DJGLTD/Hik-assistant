@@ -69,14 +69,12 @@ class HikvisionDevice(ISAPIClient):
         self.live_relays = {}
 
     async def async_stream_source(self, stream):
-        """Return a direct stream or an explicitly configured H.264 relay."""
+        """Return a loopback RTSP relay for authenticated or encrypted streams."""
         code = self.entry.options.get("verification_code") if self.entry else None
-        if not code:
-            return self.get_stream_source(stream)
         from .live_relay import LiveRelay
 
-        if stream.codec.lower() not in ("h264", "h.264", "avc"):
-            raise ValueError("Encrypted streaming currently requires H.264")
+        if code and stream.codec.lower() not in ("h264", "h.264", "avc", "h265", "h.265", "hevc"):
+            raise ValueError("Encrypted streaming requires H.264 or H.265")
         relay = self.live_relays.get(stream.id)
         if relay is None:
             relay = self.live_relays[stream.id] = LiveRelay(
@@ -84,6 +82,20 @@ class HikvisionDevice(ISAPIClient):
                 str(stream.id), self.username, self.password, code,
             )
         return await relay.start()
+
+    async def async_playback_source(self, uri):
+        """Start a temporary relay for a single recording session."""
+        from urllib.parse import urlsplit
+        from .live_relay import LiveRelay
+
+        parsed = urlsplit(uri)
+        path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+        if not parsed.path.lower().startswith("/streaming/tracks/"):
+            raise ValueError("Unsupported recording path")
+        code = self.entry.options.get("verification_code") if self.entry else None
+        relay = LiveRelay(self.device_info.ip_address, self.rtsp_port_forced or self.protocols.rtsp_port,
+                          "", self.username, self.password, code, resource_path=path)
+        return await relay.start(), relay
 
     async def async_close_relays(self):
         """Close local stream listeners on unload."""

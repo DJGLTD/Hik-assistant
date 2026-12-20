@@ -16,7 +16,7 @@ Add the integration under Settings → Devices & services. The **Hik Assistant**
 * Recordings search offers playback through Home Assistant's stream component. Live view also uses HLS with authenticated, user-bound requests.
 * The activity screen records explorer searches, marks and viewing sessions. It refreshes every ten seconds and retains the most recent 1,000 records.
 
-**Preview limitations** The supplied DS-7732NXI-I4/16P/VPro accepts video and ANPR event searches. A 24-hour ANPR query returned no matches. Its exported XLS template was tested in memory, and the write path was tested against a simulated recorder. A live list import has yet to be verified. Text-task submission timed out during inspection. Picture search and playback have yet to be validated end to end on that recorder. Firmware may require different request fields. Image previews depend on device-provided paths. AcuSeek and AcuSearch return the first result page, and ANPR searches examine up to 500 recorder events.
+**Preview limitations** The supplied DS-7732NXI-I4/16P/VPro accepts video and ANPR event searches. A 24-hour ANPR query returned no matches. Its exported XLS template was tested in memory, and the write path was tested against a simulated recorder. A live list import has yet to be verified. Text-task submission timed out during inspection. Clear HEVC live and recorded video decoded through the relay on this recorder. Intelligent searches and encrypted video still need validation with real matching events and the stream verification code. Image previews depend on device-provided paths. AcuSeek and AcuSearch return the first result page, and ANPR searches examine up to 500 recorder events.
 
 ## Access policy
 
@@ -48,7 +48,7 @@ The notification includes **Play event** and **Live view** actions. When the rec
 
 ## Encrypted streams
 
-In Configure, enter the NVR's stream verification code to enable a loopback H.264 RTSP decryption relay. Set the relevant stream to H.264. The code is stored in the Home Assistant config entry. Encrypted audio and H.265 decryption are unsupported. Clear streams can continue using the default direct source. The relay is based on the Apache-2.0 licensed implementation in [Hikvision Bridge](https://github.com/yannik2480/hikvision_bridge), with its license included in `LICENSE-relay.txt`. The bundled HLS player license is in `frontend/hls.js.LICENSE.txt`.
+The loopback RTSP relay handles recorder authentication for live and recorded streams. In Configure, enter the NVR's stream verification code to decrypt H.264 or H.265 video. The code is stored in the Home Assistant config entry. Encrypted audio is unsupported. The relay is based on the Apache-2.0 licensed implementation in [Hikvision Bridge](https://github.com/yannik2480/hikvision_bridge), with its license included in `LICENSE-relay.txt`. HEVC protocol findings come from [Sentinel Eye](https://github.com/dsameendra/sentinel-eye), whose MIT license is in `LICENSE-hevc-reference.txt`. The bundled HLS player license is in `frontend/hls.js.LICENSE.txt`.
 
 ## Development
 

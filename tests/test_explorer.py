@@ -76,6 +76,32 @@ def test_encrypted_nal_round_trip():
     assert H264Decryptor("ABCDEF").nal(wrapped) == plain
 
 
+def test_encrypted_hevc_fragment_round_trip():
+    from aiohikvision.services.crypto import cipher_key
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from custom_components.hikvision_next.live_relay import H265Decryptor
+
+    header = bytes([19 << 1, 1])
+    body = bytes(range(35))
+    cipher = Cipher(algorithms.AES(cipher_key("ABCDEF")), modes.ECB()).encryptor()
+    encrypted = cipher.update(body[:32]) + cipher.finalize() + body[32:]
+    def packet(sequence, fragment, extension=False):
+        rtp = bytes([0x90 if extension else 0x80, 96]) + sequence.to_bytes(2, "big") + b"12345678"
+        if extension:
+            rtp += b"\x40\x00\x00\x01abcd"
+        rtp += bytes([49 << 1, 1]) + fragment
+        return b"$\x00" + len(rtp).to_bytes(2, "big") + rtp
+    decryptor = H265Decryptor("ABCDEF")
+    first = packet(1, bytes([0x80 | 19]) + encrypted[:16], True)
+    last = packet(2, bytes([0x40 | 19]) + encrypted[16:])
+    assert decryptor.feed(first) == []
+    frames = decryptor.feed(last)
+    assert frames[0][-16:] + frames[1][-19:] == body
+    cipher = Cipher(algorithms.AES(cipher_key("ABCDEF")), modes.ECB()).encryptor()
+    wrapped = header + cipher.update(body[:32]) + cipher.finalize() + body[32:]
+    assert decryptor.nal(wrapped) == header + body
+
+
 def test_playback_uses_recorder_and_requested_window():
     device = SimpleNamespace(device_info=SimpleNamespace(ip_address="192.0.2.10"),
                              rtsp_port_forced=554, username="user", password="p@ss")
