@@ -35,7 +35,11 @@
         seek:{result:{matchResults:[]}}, plates:{result:[]}, recordings:{result:[]},
         seek_status:{consent:"authorized",languages:["English"],maxChannels:32,maxText:256,
           engines:[{mode:"openSearch",state:"analyzing"}]},
-        settings:{policy:{},audit:[],active:[],cameras:[{key:"recorder:1",name:"Entrance"}]}
+        settings:{policy:{},active:[{user:"Tester",entry:"recorder",channel:1,playing:true,
+          started:"2026-01-01T12:00:00Z",viewing:"live · Monitoring · 12s viewed"}],
+          cameras:[{key:"recorder:1",name:"Entrance"}]},
+        audit_page:{total:1,records:[{time:"2026-01-01T12:00:00Z",name:"Tester",entry:"recorder",
+          channel:1,action:"watch_start",detail:"live · Monitoring"}]}, audit_export:{audit:[]}
       };
       return new Response(JSON.stringify(results[body.action] || {ok:true}), {
         status:200,headers:{"Content-Type":"application/json"}});

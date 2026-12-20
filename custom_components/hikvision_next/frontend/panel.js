@@ -66,6 +66,10 @@ class HikAssistantPanel extends HTMLElement {
       article { border:1px solid var(--divider-color); border-radius:8px; padding:12px; overflow-wrap:anywhere }
       article img { width:100%; border-radius:6px }
       .muted { color:var(--secondary-text-color) }
+      .table-wrap { overflow:auto; max-height:55vh }
+      table { border-collapse:collapse; width:100%; text-align:left; font-size:14px }
+      th,td { padding:8px; border-bottom:1px solid var(--divider-color); vertical-align:top; overflow-wrap:anywhere }
+      th { position:sticky; top:0; background:var(--card-background-color) }
     `;
     const main = this.el("main", undefined, root);
     this.el("h1", "Hik Assistant", main);
@@ -132,6 +136,8 @@ class HikAssistantPanel extends HTMLElement {
     this.video = this.el("video", undefined, main);
     this.video.controls = true;
     this.video.playsInline = true;
+    this.stopViewing = this.button(main, "Stop viewing", () => this.endWatch());
+    this.stopViewing.hidden = true;
     this.framePanel = this.el("section", undefined, main);
     this.framePanel.hidden = true;
     this.el("h2", "Select target in recorded frame", this.framePanel);
@@ -401,26 +407,47 @@ class HikAssistantPanel extends HTMLElement {
   }
   async endWatch() {
     clearInterval(this.heartbeat);
+    if (this.video) {
+      this.video.onplaying = this.video.onpause = this.video.onended = null;
+      this.video.pause();
+    }
+    if (this.hls) { this.hls.destroy(); this.hls = null; }
+    if (this.stopViewing) this.stopViewing.hidden = true;
+    if (this.liveAfterPlayback) this.liveAfterPlayback.hidden = true;
     if (this.token) {
       const token = this.token;
       this.token = null;
+      await this.playbackReports?.catch(() => {});
       await this.api("watch_end", {token}).catch(() => {});
     }
+  }
+  reportPlayback(token, playing) {
+    this.playbackReports = (this.playbackReports || Promise.resolve()).catch(() => {}).then(() => {
+      if (this.token !== token) return;
+      return this.api("heartbeat", {token, playing});
+    }).catch(() => {
+      if (this.token === token) this.endWatch();
+    });
   }
   async watch({url, token}, kind = "live") {
     await this.endWatch();
     this.viewCamera = {entry: this.entry.value, channel: Number(this.channel.value)};
     this.liveAfterPlayback.hidden = kind !== "playback";
     this.token = token;
-    this.heartbeat = setInterval(() => this.api("heartbeat", {token}).catch(() => this.endWatch()), 10000);
+    this.stopViewing.hidden = false;
+    this.video.onplaying = () => this.reportPlayback(token, true);
+    this.video.onpause = () => this.reportPlayback(token, false);
+    this.heartbeat = setInterval(() => this.reportPlayback(token, !this.video.paused), 10000);
     this.video.onended = () => this.endWatch();
     if (this.hls) this.hls.destroy();
     if (!window.Hls) {
-      await new Promise((resolve, reject) => {
-        const script = document.createElement("script");
-        script.src = "/hik-assistant-static/hls.light.min.js";
-        script.onload = resolve; script.onerror = reject; document.head.append(script);
-      });
+      try {
+        await new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src = "/hik-assistant-static/hls.light.min.js";
+          script.onload = resolve; script.onerror = reject; document.head.append(script);
+        });
+      } catch (error) { await this.endWatch(); throw error; }
     }
     if (!window.Hls.isSupported()) {
       await this.endWatch();
@@ -461,6 +488,14 @@ class HikAssistantPanel extends HTMLElement {
       const networks = this.field(form, "Local networks (CIDR, comma separated)");
       networks.value = (data.policy.local_networks || []).join(", ");
       const enforce = this.field(form, "Restrict native camera entities to the Hik Assistant panel", "checkbox");
+      const retention = this.field(form, "Retained activity records", "number");
+      retention.min = 1000; retention.max = 100000;
+      retention.value = data.policy.audit_limit || 10000;
+      retention.onchange = () => {
+        const p = JSON.parse(editor.value);
+        p.audit_limit = Number(retention.value);
+        editor.value = JSON.stringify(p, null, 2);
+      };
       enforce.checked = data.policy.enforce_panel_only ?? true;
       const setEnforcement = () => {
         const p = JSON.parse(editor.value);
@@ -506,16 +541,67 @@ class HikAssistantPanel extends HTMLElement {
         editor.value = JSON.stringify(p, null, 2);
       };
       render();
-      audit.textContent = JSON.stringify({active:data.active, audit:data.audit}, null, 2);
+      this.activityCameras = data.cameras;
+      this.renderActive(data.active);
+      this.auditOffset = 0;
+      await this.loadActivity();
       clearInterval(this.activityTimer);
       this.activityTimer = setInterval(async () => {
         if (!this.isConnected) return clearInterval(this.activityTimer);
         const update = await this.api("settings").catch(() => null);
-        if (update) audit.textContent = JSON.stringify({active:update.active, audit:update.audit}, null, 2);
+        if (update) {
+          this.activityCameras = update.cameras;
+          this.renderActive(update.active);
+          if (!this.auditOffset) await this.loadActivity().catch(() => {});
+        }
       }, 10000);
     });
     this.button(section, "Save access policy", () => this.api("save_policy", {policy:JSON.parse(editor.value)}));
-    const audit = this.el("pre", "", section);
+    this.el("h3", "Current viewers", section);
+    this.activeViewers = this.el("div", "Load settings to view activity.", section);
+    this.el("h3", "Activity history", section);
+    this.auditQuery = this.field(section, "Filter activity");
+    this.auditQuery.onchange = () => this.run(async () => { this.auditOffset = 0; await this.loadActivity(); });
+    this.auditOffset = 0;
+    this.button(section, "Previous page", async () => {
+      this.auditOffset = Math.max(0, this.auditOffset - 100); await this.loadActivity();
+    });
+    this.button(section, "Next page", async () => {
+      if (this.auditOffset + 100 < (this.auditTotal || 0)) this.auditOffset += 100;
+      await this.loadActivity();
+    });
+    this.button(section, "Export retained activity", async () => {
+      const data = await this.api("audit_export");
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data.audit, null, 2)], {type:"application/json"}));
+      const link = this.el("a"); link.href = url; link.download = "hik-assistant-activity.json";
+      link.click(); URL.revokeObjectURL(url);
+    });
+    this.auditSummary = this.el("p", "", section);
+    const wrap = this.el("div", undefined, section); wrap.className = "table-wrap";
+    this.auditTable = this.el("table", undefined, wrap);
+  }
+  cameraName(entry, channel) {
+    return this.activityCameras?.find(c => c.key === `${entry}:${channel}`)?.name || `${entry} / ${channel}`;
+  }
+  renderActive(active) {
+    this.activeViewers.replaceChildren();
+    if (!active.length) this.el("p", "No active viewing sessions.", this.activeViewers);
+    for (const s of active) this.el("p", [s.user, this.cameraName(s.entry, s.channel),
+      s.playing ? "Playing" : "Paused or loading", s.started, s.viewing].join(" · "), this.activeViewers);
+  }
+  async loadActivity() {
+    const data = await this.api("audit_page", {offset:this.auditOffset, limit:100, query:this.auditQuery.value});
+    this.auditTotal = data.total;
+    this.auditSummary.textContent = data.total ? `${this.auditOffset + 1}–${this.auditOffset + data.records.length} of ${data.total}` : "No matching activity.";
+    this.auditTable.replaceChildren();
+    const head = this.el("tr", undefined, this.el("thead", undefined, this.auditTable));
+    for (const title of ["Time", "User", "Camera", "Action", "Details"]) this.el("th", title, head);
+    const body = this.el("tbody", undefined, this.auditTable);
+    for (const r of data.records) {
+      const row = this.el("tr", undefined, body);
+      for (const value of [r.time, r.name || r.user, this.cameraName(r.entry, r.channel), r.action, r.detail])
+        this.el("td", value || "", row);
+    }
   }
   disconnectedCallback() {
     if (this.unsubscribe) this.unsubscribe();

@@ -333,6 +333,56 @@ def test_watch_activity_records_purpose_and_start_time(monkeypatch):
     assert ex.audit.call_args.args[-1] == "playback · Incident review"
 
 
+def test_watch_activity_excludes_paused_time(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(explorer, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(explorer, "Store", Mock())
+    monkeypatch.setattr("homeassistant.helpers.event.async_call_later", Mock())
+    ex = explorer.Explorer(None)
+    ex.audit = Mock()
+    user = SimpleNamespace(id="alice", name="Alice")
+    token = ex.watch(user, "rec", 1, "playback", object(), "Incident review")
+    session = ex.active[token]
+    ex.watch_activity(session, True)
+    clock[0] = 110
+    ex.watch_activity(session, False)
+    clock[0] = 170
+    ex.watch_activity(session, True)
+    clock[0] = 175
+    assert explorer.Explorer.watch_detail(session).endswith("15s viewed")
+    ex.watch_activity(session, False)
+    ex.watch_activity(session, False)
+    assert [call.args[1] for call in ex.audit.call_args_list] == [
+        "watch_start", "watch_resume", "watch_pause", "watch_resume", "watch_pause"]
+
+
+def test_recording_activity_identifies_media_range(monkeypatch):
+    monkeypatch.setattr(explorer, "Store", Mock())
+    monkeypatch.setattr("homeassistant.helpers.event.async_call_later", Mock())
+    ex = explorer.Explorer(None)
+    ex.audit = Mock()
+    token = ex.watch(SimpleNamespace(id="alice"), "rec", 1, "playback", object(),
+                     "Incident review", "12:00–12:01")
+    assert "12:00–12:01" in ex.audit.call_args.args[-1]
+    assert "12:00–12:01" in ex.watch_detail(ex.active[token])
+
+
+def test_activity_history_search_pagination_and_retention(monkeypatch):
+    monkeypatch.setattr(explorer, "Store", Mock())
+    ex = explorer.Explorer(None)
+    ex.save = Mock()
+    ex.data = {"policy": {"audit_limit": 1000}, "audit": [
+        {"name": "Alice" if i % 2 else "Bob", "detail": str(i)} for i in range(1000)]}
+    ex.audit(SimpleNamespace(id="alice", name="Alice"), "seek", "rec", 1, "gate")
+    assert len(ex.data["audit"]) == 1000
+    assert ex.data["audit"][-1]["action"] == "seek"
+    page = ex.audit_page("alice", 100, 100)
+    assert page["total"] == 501
+    assert len(page["records"]) == 100
+    assert all(r["name"] == "Alice" for r in page["records"])
+    assert ex.audit_page("gate", 0, 10)["total"] == 1
+
+
 async def test_image_search_accepts_recorded_frame_and_reports_device_error():
     async def handler(request):
         assert request.method == "POST"

@@ -24,6 +24,8 @@ from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 PERMISSIONS = {"live", "playback", "anpr", "acusearch", "acuseek", "mark"}
+DEFAULT_AUDIT_LIMIT = 10000
+MAX_AUDIT_LIMIT = 100000
 NAMESPACE = "http://www.isapi.org/ver20/XMLSchema"
 
 
@@ -420,8 +422,18 @@ class Explorer:
             "name": user.name, "action": action, "entry": entry,
             "channel": channel, "detail": str(detail)[:256],
         })
-        self.data["audit"] = self.data["audit"][-1000:]
+        limit = self.data.get("policy", {}).get("audit_limit", DEFAULT_AUDIT_LIMIT)
+        self.data["audit"] = self.data["audit"][-limit:]
         self.save()
+
+    def audit_page(self, query, offset, limit):
+        """Search the retained audit history, newest first."""
+        query = str(query).strip().casefold()[:128]
+        records = reversed(self.data["audit"])
+        if query:
+            records = (r for r in records if query in " ".join(str(v) for v in r.values()).casefold())
+        records = list(records)
+        return {"records": records[offset:offset + limit], "total": len(records)}
 
     def prune(self):
         """Expire activity when a browser stops reporting."""
@@ -435,7 +447,22 @@ class Explorer:
     @staticmethod
     def watch_detail(session):
         """Describe a viewing session in the activity history."""
-        return f'{session["kind"]} · {session["purpose"]} · {int(monotonic() - session["started"])}s'
+        seconds = session.get("played_seconds", 0)
+        if session.get("playing_since") is not None:
+            seconds += monotonic() - session["playing_since"]
+        media = f' · {session["media"]}' if session.get("media") else ""
+        return f'{session["kind"]} · {session["purpose"]}{media} · {int(seconds)}s viewed'
+
+    def watch_activity(self, session, playing):
+        """Record playback transitions and exclude paused time from viewing duration."""
+        since = session.get("playing_since")
+        if playing and since is None:
+            session["playing_since"] = monotonic()
+            self.audit(session["user"], "watch_resume", session["entry"], session["channel"], self.watch_detail(session))
+        elif not playing and since is not None:
+            session["played_seconds"] += monotonic() - since
+            session["playing_since"] = None
+            self.audit(session["user"], "watch_pause", session["entry"], session["channel"], self.watch_detail(session))
 
     def close_stream(self, worker):
         """Stop a stream once its authenticated viewing session ends."""
@@ -459,13 +486,15 @@ class Explorer:
                 self.close_stream(session["worker"])
                 self.audit(session["user"], "watch_end", entry, session["channel"], self.watch_detail(session))
 
-    def watch(self, user, entry, channel, kind, worker, purpose=""):
+    def watch(self, user, entry, channel, kind, worker, purpose="", media=""):
         token = str(uuid4())
         purpose = str(purpose or "").strip()[:128] or ("Live monitoring" if kind == "live" else "Recording review")
         self.active[token] = {"user": user, "entry": entry, "channel": channel,
                               "kind": kind, "seen": monotonic(), "started": monotonic(),
-                              "started_at": datetime.now(UTC).isoformat(), "purpose": purpose, "worker": worker}
-        self.audit(user, "watch_start", entry, channel, f"{kind} · {purpose}")
+                              "playing_since": None, "played_seconds": 0,
+                              "started_at": datetime.now(UTC).isoformat(), "purpose": purpose,
+                              "media": str(media)[:100], "worker": worker}
+        self.audit(user, "watch_start", entry, channel, f"{kind} · {purpose}" + (f" · {media}" if media else ""))
         from homeassistant.helpers.event import async_call_later
 
         @callback
@@ -567,7 +596,8 @@ class ExplorerView(HomeAssistantView):
                     raise web.HTTPForbidden()
                 ex.prune()
                 active = [{"user": s["user"].name, "entry": s["entry"], "channel": s["channel"],
-                           "kind": s["kind"], "purpose": s["purpose"], "started": s["started_at"]}
+                           "kind": s["kind"], "purpose": s["purpose"], "started": s["started_at"],
+                           "playing": s.get("playing_since") is not None, "viewing": ex.watch_detail(s)}
                           for s in ex.active.values()]
                 cameras = []
                 for entry in ex.hass.config_entries.async_entries(DOMAIN):
@@ -575,8 +605,17 @@ class ExplorerView(HomeAssistantView):
                     for camera in getattr(device, "cameras", []):
                         cameras.append({"key": f"{entry.entry_id}:{camera.id}",
                                         "name": f"{entry.title} · {camera.name}"})
-                return web.json_response({"policy": ex.data["policy"], "audit": ex.data["audit"],
+                return web.json_response({"policy": ex.data["policy"],
                                           "active": active, "cameras": cameras})
+            if action in ("audit_page", "audit_export"):
+                if not user.is_admin:
+                    raise web.HTTPForbidden()
+                if action == "audit_export":
+                    return web.json_response({"audit": ex.data["audit"]})
+                offset, limit = int(body.get("offset", 0)), int(body.get("limit", 100))
+                if offset < 0 or not 1 <= limit <= 200:
+                    raise ValueError("Invalid audit page")
+                return web.json_response(ex.audit_page(body.get("query", ""), offset, limit))
             if action in ("heartbeat", "watch_end"):
                 ex.prune()
                 token = body["token"]
@@ -593,6 +632,8 @@ class ExplorerView(HomeAssistantView):
                                      request.remote, session["entry"]):
                         raise web.HTTPForbidden()
                     session["seen"] = monotonic()
+                    if isinstance(body.get("playing"), bool):
+                        ex.watch_activity(session, body["playing"])
                 return web.json_response({"ok": True})
             if action == "save_policy":
                 if not user.is_admin:
@@ -602,6 +643,9 @@ class ExplorerView(HomeAssistantView):
                     raise ValueError("Invalid policy")
                 if "enforce_panel_only" in policy and not isinstance(policy["enforce_panel_only"], bool):
                     raise ValueError("Invalid camera access setting")
+                limit = policy.get("audit_limit", DEFAULT_AUDIT_LIMIT)
+                if type(limit) is not int or not 1000 <= limit <= MAX_AUDIT_LIMIT:
+                    raise ValueError("Audit retention must be between 1000 and 100000 records")
                 for network in policy.get("local_networks", []):
                     ipaddress.ip_network(network, strict=False)
                 for channels in policy.get("users", {}).values():
@@ -723,7 +767,11 @@ class ExplorerView(HomeAssistantView):
             start, end = parse_time(body["start"]), parse_time(body["end"])
             if end <= start or end - start > timedelta(days=1):
                 raise ValueError("Choose a time range of up to 24 hours")
-            detail = str(body.get("text", "")) if action == "seek" else f"{start.isoformat()} – {end.isoformat()}"
+            detail = f"{start.isoformat()} – {end.isoformat()}"
+            if action == "seek":
+                detail += f' · {str(body.get("type", "all"))[:32]} · {str(body.get("text", ""))[:128]}'
+            elif action == "plates" and body.get("plate"):
+                detail += f' · Plate filter {str(body["plate"])[:32]}'
             if action == "search":
                 image_ref = ex.images.get(body.get("imageToken"), {})
                 detail = f"Image {image_ref.get('target', {}).get('imageUUID') if image_ref.get('target') else 'unknown'} · {detail}"
@@ -750,7 +798,8 @@ class ExplorerView(HomeAssistantView):
                     except Exception:
                         await relay.close()
                         raise
-                    token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"))
+                    media = f"{playback_from.isoformat()} – {end.isoformat()}"
+                    token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"), media)
                     return web.json_response({"url": ex.stream_url(token), "token": token})
                 for item in result:
                     item.pop("playbackURI", None)
