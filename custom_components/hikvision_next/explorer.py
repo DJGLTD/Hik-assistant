@@ -994,8 +994,9 @@ class ExplorerView(HomeAssistantView):
                 token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"))
                 return web.json_response({"url": ex.stream_url(token), "token": token})
             start, end = parse_time(body["start"]), parse_time(body["end"])
-            if end <= start or end - start > timedelta(days=1):
-                raise ValueError("Choose a time range of up to 24 hours")
+            max_days = 7 if action in ("seek", "search", "plates", "events") else 1
+            if end <= start or end - start > timedelta(days=max_days):
+                raise ValueError(f"Choose a time range of up to {max_days} day(s)")
             detail = f"{start.isoformat()} – {end.isoformat()}"
             if action == "seek":
                 detail += f' · {str(body.get("type", "all"))[:32]} · {str(body.get("text", ""))[:128]}'

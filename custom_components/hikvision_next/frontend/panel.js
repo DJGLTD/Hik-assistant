@@ -208,6 +208,16 @@ class HikAssistantPanel extends HTMLElement {
     this.start.step = this.end.step = "1";
     this.start.value = local(new Date(now - 3600000));
     this.end.value = local(now);
+    const ranges = this.el("div", undefined, this.searchArea);
+    for (const [label, days] of [["Today", 0], ["3 Days", 3], ["7 Days", 7]]) {
+      this.button(ranges, label, () => {
+        const until = new Date(), from = new Date(until);
+        if (days === 0) from.setHours(0, 0, 0, 0);
+        else from.setTime(until.getTime() - days * 86400000);
+        this.start.value = local(from); this.end.value = local(until);
+      });
+    }
+    this.el("p", "Intelligent, event and ANPR searches support up to 7 days. Recording playback searches support 24 hours.", this.searchArea);
     this.text = this.field(this.searchArea, "AcuSeek description");
     const languageLabel = this.el("label", "AcuSeek language", this.searchArea);
     this.seekLanguage = this.el("select", undefined, languageLabel);
