@@ -38,7 +38,7 @@ class HikAssistantPanel extends HTMLElement {
     try {
       this.status.textContent = "Working…";
       await fn();
-      this.status.textContent = "Ready";
+      if (this.status.textContent === "Working…") this.status.textContent = "";
     } catch (e) {
       this.status.textContent = e.message || "Request failed. Check device support and permissions.";
     }
@@ -72,7 +72,7 @@ class HikAssistantPanel extends HTMLElement {
       th { position:sticky; top:0; background:var(--card-background-color) }
       [hidden] { display:none !important }
       main { max-width:1400px; padding:clamp(12px,3vw,28px) }
-      .camera-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr)); gap:12px }
+      .camera-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr)); gap:12px; max-width:1100px }
       .camera-tile { position:relative; display:block; width:100%; aspect-ratio:16/9; overflow:hidden;
         border:0; border-radius:12px; margin:0; padding:0; background:#222; color:white; text-align:left }
       .camera-tile img { width:100%; height:100%; object-fit:cover; display:block }
@@ -90,7 +90,7 @@ class HikAssistantPanel extends HTMLElement {
       .viewer { padding:12px }
       .viewer-head,.toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:5px }
       .viewer-head h2 { margin:0; flex:1; font-size:1.25rem }
-      .stage { position:relative; width:100%; aspect-ratio:16/9; overflow:hidden; background:#111; border-radius:10px }
+      .stage { position:relative; width:min(100%,97.78vh); margin:auto; aspect-ratio:16/9; overflow:hidden; background:#111; border-radius:10px }
       .stage video { position:absolute; width:100%; height:100%; max-height:none; object-fit:contain; top:50%; left:50%;
         transform:translate(-50%,-50%); background:#111 }
       .stage.rotated { aspect-ratio:9/16; width:min(100%,40vh); margin:auto }
@@ -106,7 +106,10 @@ class HikAssistantPanel extends HTMLElement {
       .time-slider { width:100%; padding:0; box-sizing:border-box }
       .badge { position:absolute; top:10px; left:10px; color:white; background:#0009; padding:5px 9px;
         border-radius:16px; font-size:12px; pointer-events:none }
-      .toolbar { padding:8px 0 }
+      .toolbar { padding:10px 0; justify-content:center }
+      .toolbar button { border-radius:24px; padding:9px 15px }
+      .panel-status:empty { display:none }
+      .event-icon { color:var(--error-color,#e65a5a); font-size:18px; margin-right:8px }
       .ptz-pad { display:grid; grid-template-columns:repeat(3,44px); gap:3px }
       .ptz-pad button { margin:0; padding:8px 0 }
       .viewer-events { display:grid; gap:6px }
@@ -138,8 +141,15 @@ class HikAssistantPanel extends HTMLElement {
     this.button(this.toolbar, "Rotate", () => this.stage.classList.toggle("rotated"));
     this.button(this.toolbar, "Fullscreen", async () => {
       if (this.shadowRoot.fullscreenElement) await document.exitFullscreen();
-      else if (this.viewer.requestFullscreen) await this.viewer.requestFullscreen();
+      else if (this.viewer.requestFullscreen) {
+        await this.viewer.requestFullscreen();
+        try { await screen.orientation?.lock?.("landscape"); } catch (_) {}
+      }
     });
+    this.onFullscreenChange = () => {
+      if (!document.fullscreenElement) { try { screen.orientation?.unlock?.(); } catch (_) {} }
+    };
+    document.addEventListener("fullscreenchange", this.onFullscreenChange);
     this.button(this.toolbar, "Stream format", async () => {
       this.compatible.checked = !this.compatible.checked;
       if (this.viewerKind === "live") await this.watch(await this.api("live"));
@@ -186,6 +196,7 @@ class HikAssistantPanel extends HTMLElement {
     const media = window.MediaSource || window.ManagedMediaSource;
     this.compatible.checked = !media?.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"');
     this.status = this.el("p", "", main);
+    this.status.className = "panel-status"; this.status.setAttribute("role", "status");
     main.insertBefore(this.status, this.grid);
     this.entry.onchange = () => this.channels();
     this.searchArea = this.el("section", undefined, this.tools);
@@ -458,7 +469,12 @@ class HikAssistantPanel extends HTMLElement {
     if (!events.length) this.el("p", "No events in the last 24 hours.", this.eventList);
     for (const event of events) {
       const row = this.el("div", undefined, this.eventList); row.className = "viewer-event";
-      this.button(row, `${event.type} · ${new Date(event.time).toLocaleString()}`, () => this.reviewPlate(event.time, entry, channel));
+      const names = {peopleDetection:"Person detection", vehicleDetection:"Vehicle detection", faceDetection:"Face detection",
+        VMD:"Motion detection", lineDetection:"Line crossing detection", fieldDetection:"Intrusion detection",
+        linedetection:"Line crossing detection"};
+      const label = this.el("span", undefined, row);
+      this.el("span", "●", label).className = "event-icon";
+      this.button(label, `${names[event.type] || event.type} · ${new Date(event.time).toLocaleString()}`, () => this.reviewPlate(event.time, entry, channel));
       if (event.image?.previewToken) {
         const img = this.el("img", undefined, row); img.alt = "Event preview";
         this.loadImage(img, event.image.previewToken);
@@ -946,6 +962,7 @@ class HikAssistantPanel extends HTMLElement {
     if (this.unsubscribePlates) this.unsubscribePlates();
     clearInterval(this.activityTimer);
     clearInterval(this.previewTimer);
+    if (this.onFullscreenChange) document.removeEventListener("fullscreenchange", this.onFullscreenChange);
     for (const tile of this.tiles || []) if (tile.url) URL.revokeObjectURL(tile.url);
     this.endWatch();
     if (this.hls) this.hls.destroy();
