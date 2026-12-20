@@ -21,6 +21,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
+from .hikvision_device import recording_channel
 
 _LOGGER = logging.getLogger(__name__)
 PERMISSIONS = {"live", "playback", "anpr", "acusearch", "acuseek", "mark"}
@@ -781,7 +782,9 @@ class ExplorerView(HomeAssistantView):
                 end = moment + timedelta(seconds=5)
                 raw = await device.request("POST", "ContentMgmt/search", present="xml",
                                            data=recording_query(channel, moment, end))
-                uri = select_recording(xml_items(raw, "searchMatchItem"), moment.isoformat())
+                rows = [item for item in xml_items(raw, "searchMatchItem")
+                        if recording_channel(item.get("playbackURI")) == channel]
+                uri = select_recording(rows, moment.isoformat())
                 if not uri:
                     raise ValueError("No recording found for this event")
                 image = await extract_frame(ex.hass, device, safe_rtsp(device, uri, moment, end), channel)
@@ -864,7 +867,8 @@ class ExplorerView(HomeAssistantView):
             elif action in ("recordings", "play"):
                 raw = await device.request("POST", "ContentMgmt/search", present="xml",
                                            data=recording_query(channel, start, end))
-                result = xml_items(raw, "searchMatchItem")
+                result = [item for item in xml_items(raw, "searchMatchItem")
+                          if recording_channel(item.get("playbackURI")) == channel]
                 if action == "play":
                     uri = select_recording(result, body.get("eventTime"))
                     if not uri:

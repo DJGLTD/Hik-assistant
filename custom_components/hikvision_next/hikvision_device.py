@@ -2,7 +2,9 @@
 
 import asyncio
 import logging
+import re
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -41,6 +43,18 @@ def verification_code_for_channel(options, channel):
     """Use the channel override when present, including an explicit clear stream."""
     overrides = options.get("camera_verification_codes", {})
     return overrides.get(str(channel), options.get("verification_code")) or None
+
+
+def recording_channel(uri):
+    """Identify the channel from a Hikvision recording track URI."""
+    if not isinstance(uri, str):
+        return None
+    try:
+        path = urlsplit(uri).path
+    except (TypeError, ValueError):
+        return None
+    match = re.match(r"^/streaming/tracks/(\d+)(?:/|$)", path, re.IGNORECASE)
+    return int(match.group(1)) // 100 if match else None
 
 
 class HikvisionDevice(ISAPIClient):
@@ -101,6 +115,8 @@ class HikvisionDevice(ISAPIClient):
         path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
         if not parsed.path.lower().startswith("/streaming/tracks/"):
             raise ValueError("Unsupported recording path")
+        if channel is not None and recording_channel(uri) != int(channel):
+            raise ValueError("Recording channel mismatch")
         code = verification_code_for_channel(self.entry.options if self.entry else {}, channel)
         relay = LiveRelay(self.device_info.ip_address, self.rtsp_port_forced or self.protocols.rtsp_port,
                           "", self.username, self.password, code, resource_path=path)

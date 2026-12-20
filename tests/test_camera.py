@@ -29,6 +29,8 @@ async def test_channel_codes_reach_live_and_playback_relays(hass, init_integrati
     assert device.live_relays[stream.id].code == "camera"
     _, relay = await device.async_playback_source("rtsp://recorder/Streaming/tracks/201", 2)
     assert relay.code is None
+    with pytest.raises(ValueError, match="channel mismatch"):
+        await device.async_playback_source("rtsp://recorder/Streaming/tracks/201", 1)
 
 
 @pytest.fixture

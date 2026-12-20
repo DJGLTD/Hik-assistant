@@ -43,6 +43,19 @@ def test_channel_verification_code_fallback():
     assert verification_code_for_channel(options, 3) == "recorder"
 
 
+@pytest.mark.parametrize(("uri", "channel"), [
+    ("rtsp://recorder/Streaming/tracks/101/?starttime=20260101T000000Z", 1),
+    ("/Streaming/tracks/1202", 12),
+    ("/Streaming/Channels/101", None),
+    ("/Streaming/tracks/1010extra", None),
+    (None, None),
+])
+def test_recording_channel(uri, channel):
+    from custom_components.hikvision_next.hikvision_device import recording_channel
+
+    assert recording_channel(uri) == channel
+
+
 @pytest.mark.parametrize("mock_isapi_device", ["DS-7608NXI-I2"], indirect=True)
 async def test_successful_config_flow_for_nvr(hass, mock_isapi_device):
     """Test a successful config flow."""
