@@ -12,6 +12,37 @@ from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+async def test_camera_verification_code_options(hass, init_integration):
+    """Configure a channel override without losing other options."""
+    entry = init_integration
+    hass.config_entries.async_update_entry(entry, options={
+        "verification_code": "recorder", "camera_verification_codes": {"2": "other"},
+    })
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"verification_code": "recorder", "configure_camera_codes": True}
+    )
+    assert result["step_id"] == "camera"
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"channel": "1"})
+    assert result["step_id"] == "camera_code"
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"mode": "set", "code": ""})
+    assert result["errors"] == {"code": "code_required"}
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"mode": "set", "code": "camera"})
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert result["data"]["camera_verification_codes"] == {"1": "camera", "2": "other"}
+
+
+def test_channel_verification_code_fallback():
+    """A clear override must suppress the recorder code."""
+    from custom_components.hikvision_next.hikvision_device import verification_code_for_channel
+
+    options = {"verification_code": "recorder", "camera_verification_codes": {"1": "camera", "2": ""}}
+    assert verification_code_for_channel(options, 1) == "camera"
+    assert verification_code_for_channel(options, 2) is None
+    assert verification_code_for_channel(options, 3) == "recorder"
+
+
 @pytest.mark.parametrize("mock_isapi_device", ["DS-7608NXI-I2"], indirect=True)
 async def test_successful_config_flow_for_nvr(hass, mock_isapi_device):
     """Test a successful config flow."""

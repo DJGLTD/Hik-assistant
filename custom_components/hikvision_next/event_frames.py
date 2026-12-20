@@ -15,14 +15,14 @@ def normalized_rect(value):
     return rect
 
 
-async def extract_frame(hass, device, uri):
+async def extract_frame(hass, device, uri, channel=None):
     """Decode one frame through the authenticated local playback relay."""
     from homeassistant.setup import async_setup_component
 
     if not await async_setup_component(hass, "ffmpeg", {}):
         raise ValueError("FFmpeg unavailable")
     from homeassistant.components.ffmpeg import get_ffmpeg_manager
-    source, relay = await device.async_playback_source(uri)
+    source, relay = await device.async_playback_source(uri, channel)
     process = None
     try:
         process = await asyncio.create_subprocess_exec(

@@ -125,8 +125,18 @@ class HikOptionsFlow(OptionsFlow):
     """Configure encrypted streams and presence notifications."""
 
     async def async_step_init(self, user_input=None):
+        errors = {}
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            configure = user_input.pop("configure_camera_codes", False)
+            if configure:
+                device = getattr(self.config_entry, "runtime_data", None)
+                if not getattr(device, "cameras", None):
+                    errors["base"] = "no_cameras"
+                else:
+                    self._pending_options = {**self.config_entry.options, **user_input}
+                    return await self.async_step_camera()
+            if not errors:
+                return self.async_create_entry(title="", data={**self.config_entry.options, **user_input})
         options = self.config_entry.options
         schema = vol.Schema({
             vol.Optional("verification_code", default=options.get("verification_code", "")):
@@ -135,5 +145,41 @@ class HikOptionsFlow(OptionsFlow):
                 selector.EntitySelector(selector.EntitySelectorConfig(
                     domain=["person", "device_tracker", "binary_sensor"], multiple=True)),
             vol.Optional("notify_service", default=options.get("notify_service", "")): str,
+            vol.Optional("configure_camera_codes", default=False): bool,
         })
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
+
+    async def async_step_camera(self, user_input=None):
+        """Choose the camera whose stream code should be changed."""
+        if user_input is not None:
+            self._channel = user_input["channel"]
+            return await self.async_step_camera_code()
+        cameras = self.config_entry.runtime_data.cameras
+        choices = [{"value": str(camera.id), "label": camera.name} for camera in cameras]
+        schema = vol.Schema({vol.Required("channel"): selector.SelectSelector(
+            selector.SelectSelectorConfig(options=choices))})
+        return self.async_show_form(step_id="camera", data_schema=schema)
+
+    async def async_step_camera_code(self, user_input=None):
+        """Set a code, use clear video, or inherit the recorder code."""
+        errors = {}
+        if user_input is not None:
+            mode = user_input["mode"]
+            code = user_input.get("code", "").strip()
+            if mode == "set" and not code:
+                errors["code"] = "code_required"
+            else:
+                overrides = dict(self._pending_options.get("camera_verification_codes", {}))
+                if mode == "inherit":
+                    overrides.pop(self._channel, None)
+                else:
+                    overrides[self._channel] = code if mode == "set" else ""
+                self._pending_options["camera_verification_codes"] = overrides
+                return self.async_create_entry(title="", data=self._pending_options)
+        schema = vol.Schema({
+            vol.Required("mode", default="set"): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=["set", "clear", "inherit"])),
+            vol.Optional("code"): selector.TextSelector(
+                selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+        })
+        return self.async_show_form(step_id="camera_code", data_schema=schema, errors=errors)

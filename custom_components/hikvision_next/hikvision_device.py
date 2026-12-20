@@ -37,6 +37,12 @@ from .isapi.const import EVENT_IO
 _LOGGER = logging.getLogger(__name__)
 
 
+def verification_code_for_channel(options, channel):
+    """Use the channel override when present, including an explicit clear stream."""
+    overrides = options.get("camera_verification_codes", {})
+    return overrides.get(str(channel), options.get("verification_code")) or None
+
+
 class HikvisionDevice(ISAPIClient):
     """Hikvision device for Home Assistant integration."""
 
@@ -69,9 +75,9 @@ class HikvisionDevice(ISAPIClient):
         self.live_relays = {}
         self.registry_device_id = None
 
-    async def async_stream_source(self, stream):
+    async def async_stream_source(self, stream, channel=None):
         """Return a loopback RTSP relay for authenticated or encrypted streams."""
-        code = self.entry.options.get("verification_code") if self.entry else None
+        code = verification_code_for_channel(self.entry.options if self.entry else {}, channel)
         from .live_relay import LiveRelay
 
         if code and stream.codec.lower() not in (
@@ -86,7 +92,7 @@ class HikvisionDevice(ISAPIClient):
             )
         return await relay.start()
 
-    async def async_playback_source(self, uri):
+    async def async_playback_source(self, uri, channel=None):
         """Start a temporary relay for a single recording session."""
         from urllib.parse import urlsplit
         from .live_relay import LiveRelay
@@ -95,7 +101,7 @@ class HikvisionDevice(ISAPIClient):
         path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
         if not parsed.path.lower().startswith("/streaming/tracks/"):
             raise ValueError("Unsupported recording path")
-        code = self.entry.options.get("verification_code") if self.entry else None
+        code = verification_code_for_channel(self.entry.options if self.entry else {}, channel)
         relay = LiveRelay(self.device_info.ip_address, self.rtsp_port_forced or self.protocols.rtsp_port,
                           "", self.username, self.password, code, resource_path=path)
         return await relay.start(), relay

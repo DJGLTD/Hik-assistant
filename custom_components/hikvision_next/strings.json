@@ -21,9 +21,23 @@
         "data": {
           "verification_code": "Stream verification code",
           "presence_entities": "Presence entities",
-          "notify_service": "Mobile notification service"
+          "notify_service": "Mobile notification service",
+          "configure_camera_codes": "Configure a camera verification code"
         }
+      },
+      "camera": {
+        "title": "Choose a camera",
+        "data": {"channel": "Camera"}
+      },
+      "camera_code": {
+        "title": "Camera stream verification",
+        "description": "Set a camera code, use clear video, or inherit the recorder code.",
+        "data": {"mode": "Code mode", "code": "Verification code"}
       }
+    },
+    "error": {
+      "no_cameras": "No cameras are available.",
+      "code_required": "Enter a verification code."
     }
   }
 }

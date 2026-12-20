@@ -16,6 +16,21 @@ from tests.conftest import TEST_HOST
 import homeassistant.helpers.entity_registry as er
 
 
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+async def test_channel_codes_reach_live_and_playback_relays(hass, init_integration, monkeypatch):
+    """Use the selected channel code for both relay types."""
+    device = init_integration.runtime_data
+    monkeypatch.setattr(LiveRelay, "start", AsyncMock(return_value="rtsp://127.0.0.1/test"))
+    hass.config_entries.async_update_entry(init_integration, options={
+        "verification_code": "recorder", "camera_verification_codes": {"1": "camera", "2": ""},
+    })
+    stream = device.get_camera_by_id(1).streams[0]
+    await device.async_stream_source(stream, 1)
+    assert device.live_relays[stream.id].code == "camera"
+    _, relay = await device.async_playback_source("rtsp://recorder/Streaming/tracks/201", 2)
+    assert relay.code is None
+
+
 @pytest.fixture
 def native_camera_access(hass, init_integration):
     """Exercise the explicitly enabled native camera compatibility mode."""

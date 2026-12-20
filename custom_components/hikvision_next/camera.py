@@ -55,12 +55,13 @@ class HikvisionCamera(Camera):
         self.entity_id = f"camera.{self.unique_id}"
         self.device = device
         self.stream_info = stream_info
+        self.channel_id = camera.id
 
     async def stream_source(self) -> str | None:
         """Return the source of the stream."""
         if self.panel_only():
             return None
-        return await self.device.async_stream_source(self.stream_info)
+        return await self.device.async_stream_source(self.stream_info, self.channel_id)
 
     def panel_only(self):
         """Prevent native camera endpoints from bypassing explorer permissions."""

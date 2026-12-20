@@ -784,7 +784,7 @@ class ExplorerView(HomeAssistantView):
                 uri = select_recording(xml_items(raw, "searchMatchItem"), moment.isoformat())
                 if not uri:
                     raise ValueError("No recording found for this event")
-                image = await extract_frame(ex.hass, device, safe_rtsp(device, uri, moment, end))
+                image = await extract_frame(ex.hass, device, safe_rtsp(device, uri, moment, end), channel)
                 token = ex.captured_image(image, user, entry.entry_id, channel, kind)
                 ex.audit(user, "capture", entry.entry_id, channel,
                          f'{moment.isoformat()} · {str(body.get("purpose") or "Event review")[:128]}')
@@ -836,7 +836,7 @@ class ExplorerView(HomeAssistantView):
             if action == "live":
                 if not camera.streams:
                     raise ValueError("No stream")
-                source = await device.async_stream_source(camera.streams[0])
+                source = await device.async_stream_source(camera.streams[0], channel)
                 codec = str(camera.streams[0].codec).lower()
                 convert = bool(body.get("compatible")) and codec in ("h265", "h.265", "hevc", "h265+", "h.265+")
                 worker = await ex.play(source, transcode=convert)
@@ -870,7 +870,7 @@ class ExplorerView(HomeAssistantView):
                     if not uri:
                         raise ValueError("No recording found")
                     playback_from = playback_start(start, end, body.get("eventTime"))
-                    source, relay = await device.async_playback_source(safe_rtsp(device, uri, playback_from, end))
+                    source, relay = await device.async_playback_source(safe_rtsp(device, uri, playback_from, end), channel)
                     try:
                         # Recorder search metadata can report a different codec from the RTSP track.
                         convert = bool(body.get("compatible"))
