@@ -46,7 +46,7 @@ Unlisted administrators retain access. Other unlisted users have no explorer acc
 
 Open the integration's Configure dialog. Select presence entities and enter a mobile notification service such as `notify.mobile_app_phone`. Notifications are sent when every selected entity is away. Unknown or unavailable presence suppresses notifications. A selected binary sensor must be off to count as away. Enable Notify Surveillance Center on the NVR for relevant events.
 
-The notification includes **Play event** and **Live view** actions. When the recorder includes a JPEG in the alert, the notification uses that event image for up to 30 minutes. Otherwise it uses the camera snapshot. Mobile operating systems control long-press behavior. Notification delivery and image display depend on the mobile app and HA connectivity.
+The notification includes **Play event** and **Live view** actions. Event links use the recorder's timestamp, and incoming alerts are forwarded even when the matching binary sensor is disabled. When the recorder includes a JPEG in the alert, the notification uses that event image for up to 30 minutes. Otherwise it uses the camera snapshot. Alerts are checked against the configured recorder address. Mobile operating systems control long-press behavior. Notification delivery and image display depend on the mobile app and HA connectivity.
 
 ## Encrypted streams
 

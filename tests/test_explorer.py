@@ -54,6 +54,34 @@ def test_presence_fails_closed():
     assert all_away(hass, ["person.a", "person.b"])
 
 
+async def test_presence_notification_links_to_event_and_live_view():
+    from urllib.parse import parse_qs, urlsplit
+    from custom_components.hikvision_next.presence import setup_presence
+
+    states = {"person.alice": SimpleNamespace(state="home")}
+    listeners = []
+    notify = AsyncMock()
+    hass = SimpleNamespace(states=SimpleNamespace(get=states.get),
+        bus=SimpleNamespace(async_listen=lambda name, fn: listeners.append(fn)),
+        services=SimpleNamespace(async_call=notify))
+    entry = SimpleNamespace(entry_id="rec", domain="hikvision_next",
+        options={"presence_entities": ["person.alice"], "notify_service": "notify.mobile_app_phone"},
+        async_on_unload=lambda _: None)
+    device = SimpleNamespace(get_camera_by_id=lambda _: None)
+    setup_presence(hass, entry, device)
+    event = SimpleNamespace(data={"entry_id": "rec", "channel_id": 1, "camera_name": "Entrance",
+        "event_id": "fielddetection", "time": "2026-01-01T12:00:00+00:00", "snapshot": "image-token"})
+    await listeners[0](event)
+    notify.assert_not_awaited()
+    states["person.alice"].state = "not_home"
+    await listeners[0](event)
+    payload = notify.await_args.args[2]["data"]
+    assert payload["image"].endswith("/snapshot/image-token")
+    playback, live = payload["actions"]
+    assert parse_qs(urlsplit(playback["uri"]).query)["time"] == [event.data["time"]]
+    assert parse_qs(urlsplit(live["uri"]).query)["view"] == ["live"]
+
+
 async def test_text_task_polls_and_releases(monkeypatch):
     request = AsyncMock(side_effect=[
         {"taskID": "task"}, {"runStatus": "completed", "progress": 100}, {"statusCode": 1}
@@ -416,20 +444,21 @@ async def test_recorder_plate_update_rejects_concurrent_changes():
             await explorer.update_recorder_plate(hass, device, "TEST3", 1)
 
 
-def test_anpr_alert_is_forwarded_without_a_sensor():
+async def test_anpr_alert_is_forwarded_without_a_sensor():
     from custom_components.hikvision_next.notifications import EventNotificationsView
 
     fired = []
     camera = SimpleNamespace(id=1, name="Entrance")
     device = SimpleNamespace(device_info=SimpleNamespace(ip_address="192.0.2.1"),
         entry=SimpleNamespace(entry_id="rec"), get_camera_by_id=lambda _: camera)
-    view = SimpleNamespace(get_isapi_device=lambda *_: device,
-        hass=SimpleNamespace(bus=SimpleNamespace(async_fire=lambda *args: fired.append(args))))
+    view = EventNotificationsView(SimpleNamespace(
+        bus=SimpleNamespace(async_fire=lambda *args: fired.append(args))))
+    view.get_isapi_device = lambda *_: device
     xml = ("<EventNotificationAlert><eventType>ANPR</eventType><channelID>1</channelID>"
            "<ANPR><licensePlate>TEST123</licensePlate></ANPR></EventNotificationAlert>")
-    assert EventNotificationsView.process_plate_event(view, xml, "192.0.2.1")
+    assert await view.process_plate_event(xml, "192.0.2.1")
     assert len(fired) == 2
     assert fired[0][1]["plate"] == "TEST123"
     fired.clear()
-    assert EventNotificationsView.process_plate_event(view, xml, "192.0.2.2")
+    assert await view.process_plate_event(xml, "192.0.2.2")
     assert not fired

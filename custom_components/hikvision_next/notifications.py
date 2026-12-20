@@ -54,19 +54,46 @@ class EventNotificationsView(HomeAssistantView):
         try:
             _LOGGER.debug("--- Incoming event notification ---")
             xml, image = await self.parse_event_request(request, with_image=True)
-            if self.process_plate_event(xml, request.remote, image):
+            if await self.process_plate_event(xml, request.remote, image):
                 return web.Response(status=HTTPStatus.OK, content_type=CONTENT_TYPE_TEXT_PLAIN)
+            fields = {node.tag.rsplit("}", 1)[-1]: (node.text or "").strip()
+                      for node in ET.fromstring(xml).iter() if len(node) == 0}
+            if fields.get("eventState", "active").lower() == "inactive":
+                return web.Response(status=HTTPStatus.OK, content_type=CONTENT_TYPE_TEXT_PLAIN)
+            try:
+                event_time = datetime.fromisoformat(fields.get("dateTime", "").replace("Z", "+00:00"))
+                if event_time.tzinfo is None:
+                    event_time = datetime.now(UTC)
+            except ValueError:
+                event_time = datetime.now(UTC)
             alert = ISAPIClient.parse_event_notification(xml)
             self.device = self.get_isapi_device(request.remote, alert)
+            if not await self.source_matches(self.device, request.remote):
+                _LOGGER.warning("Ignoring CCTV event from an unexpected address")
+                return web.Response(status=HTTPStatus.FORBIDDEN)
             self.update_alert_channel(alert)
-            self.trigger_sensor(alert, image)
+            self.trigger_sensor(alert, image, event_time.astimezone(UTC).isoformat())
         except Exception as ex:  # pylint: disable=broad-except
             _LOGGER.warning("Cannot process incoming event %s", ex)
 
         response = web.Response(status=HTTPStatus.OK, content_type=CONTENT_TYPE_TEXT_PLAIN)
         return response
 
-    def process_plate_event(self, xml, remote, image=None):
+    async def source_matches(self, device, remote):
+        """Only accept alerts from the configured recorder address."""
+        host = device.device_info.ip_address
+        if host == remote:
+            return True
+        try:
+            return ipaddress.ip_address(host) == ipaddress.ip_address(remote)
+        except ValueError:
+            pass
+        try:
+            return await self.hass.async_add_executor_job(self.get_ip, host) == remote
+        except (OSError, ValueError):
+            return False
+
+    async def process_plate_event(self, xml, remote, image=None):
         """Capture ANPR alerts even when no binary sensor is enabled."""
         root = ET.fromstring(xml)
         fields = {n.tag.rsplit("}", 1)[-1]: (n.text or "").strip()
@@ -78,7 +105,7 @@ class EventNotificationsView(HomeAssistantView):
         if not plate or not channel or not channel.isdigit():
             return True
         device = self.get_isapi_device(remote, SimpleNamespace(mac=fields.get("macAddress", "")))
-        if remote != device.device_info.ip_address:
+        if not await self.source_matches(device, remote):
             _LOGGER.warning("Ignoring ANPR event from an unexpected address")
             return True
         camera = device.get_camera_by_id(int(channel))
@@ -209,8 +236,8 @@ class EventNotificationsView(HomeAssistantView):
             except IndexError:
                 alert.channel_id = alert.channel_id - 32
 
-    def trigger_sensor(self, alert: AlertInfo, image=None) -> None:
-        """Determine entity and set binary sensor state."""
+    def trigger_sensor(self, alert: AlertInfo, image=None, event_time=None) -> None:
+        """Update an enabled sensor and forward the event independently."""
 
 
         serial_no = self.device.device_info.serial_no.lower()
@@ -227,11 +254,10 @@ class EventNotificationsView(HomeAssistantView):
             entity = self.hass.states.get(entity_id)
             if entity:
                 self.hass.states.async_set(entity_id, STATE_ON, entity.attributes)
-                self.fire_hass_event(alert, image)
-            return
-        raise ValueError(f"Entity not found {entity_id}")
+        if self.device.get_camera_by_id(alert.channel_id) or alert.io_port_id:
+            self.fire_hass_event(alert, image, event_time)
 
-    def fire_hass_event(self, alert: AlertInfo, image=None):
+    def fire_hass_event(self, alert: AlertInfo, image=None, event_time=None):
         """Fire HASS event."""
         camera_name = ""
         if camera := self.device.get_camera_by_id(alert.channel_id):
@@ -244,6 +270,8 @@ class EventNotificationsView(HomeAssistantView):
             "camera_name": camera_name,
             "event_id": alert.event_id,
         }
+        if event_time:
+            message["time"] = event_time
         if image:
             explorer = self.hass.data.get(f"{DOMAIN}_explorer")
             if explorer:

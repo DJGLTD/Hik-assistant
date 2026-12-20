@@ -60,6 +60,37 @@ async def test_nvr_intrusion_detection_alert(
     assert data["camera_name"] == "home"
 
 
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+async def test_alert_forwarded_without_enabled_sensor(hass, init_integration, monkeypatch):
+    """Notifications still work when the matching binary sensor is disabled."""
+    from types import SimpleNamespace
+    from custom_components.hikvision_next import notifications
+
+    monkeypatch.setattr(notifications, "async_get", lambda _: SimpleNamespace(
+        async_get_entity_id=lambda *args: None))
+    events = []
+    hass.bus.async_listen(HIKVISION_EVENT, lambda event: events.append(event.data))
+    view = EventNotificationsView(hass)
+    response = await view.post(mock_event_notification("nvr_2_fielddetection"))
+    await hass.async_block_till_done()
+    assert response.status == HTTPStatus.OK
+    assert len(events) == 1
+    assert events[0]["channel_id"] == 2
+    assert "time" in events[0]
+
+
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+async def test_alert_rejects_unexpected_source(hass, init_integration):
+    request = mock_event_notification("nvr_2_fielddetection")
+    request.remote = "192.0.2.20"
+    events = []
+    hass.bus.async_listen(HIKVISION_EVENT, lambda event: events.append(event))
+    response = await EventNotificationsView(hass).post(request)
+    await hass.async_block_till_done()
+    assert response.status == HTTPStatus.FORBIDDEN
+    assert not events
+
+
 @pytest.mark.parametrize("init_integration", ["DS-2CD2386G2-IU"], indirect=True)
 async def test_ipc_intrusion_detection_alert(
     hass: HomeAssistant, init_integration: MockConfigEntry,
@@ -159,9 +190,11 @@ async def test_field_detection_alert(
 async def test_nvr_and_cam_notification_alert(
     hass: HomeAssistant,
     init_multi_device_integration: list[MockConfigEntry],
+    monkeypatch,
 ) -> None:
     """Test incoming multiple notifications with 1 NVR in the same network et 3 cameras outside."""
 
+    monkeypatch.setattr(EventNotificationsView, "get_ip", lambda self, host: TEST_HOST_IP)
     """A NVR IN THE SAME NETWORK without macAddress in notification"""
     entity_nvr_1_id = "binary_sensor.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_2_fielddetection"
 
