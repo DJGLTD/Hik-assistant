@@ -15,7 +15,7 @@ class HikAssistantPanel extends HTMLElement {
   async api(action, extra = {}) {
     const response = await this._hass.fetchWithAuth("/api/hikvision_next/explorer", {
       method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({
-      action, entry: this.entry?.value, channel: Number(this.channel?.value),
+      action, entry: this.entry?.value, channel: Number(this.channel?.value), purpose: this.purpose?.value || "",
       compatible: this.compatible?.checked ?? true, ...extra
       })
     });
@@ -75,6 +75,9 @@ class HikAssistantPanel extends HTMLElement {
     this.entry = this.el("select", undefined, controls);
     this.channel = this.el("select", undefined, controls);
     this.compatible = this.field(controls, "Browser-compatible H.264 (uses CPU)", "checkbox");
+    this.purpose = this.field(controls, "Purpose of access");
+    this.purpose.placeholder = "e.g. incident review";
+    this.purpose.maxLength = 128;
     const media = window.MediaSource || window.ManagedMediaSource;
     this.compatible.checked = !media?.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"');
     this.status = this.el("p", "", controls);
@@ -175,6 +178,7 @@ class HikAssistantPanel extends HTMLElement {
       for (const d of this.devices) this.el("option", d.name, this.entry).value = d.id;
       this.channels();
       const params = new URLSearchParams(location.search);
+      if (params.has("view")) this.purpose.value = "CCTV alert review";
       if (params.has("entry")) {
         this.entry.value = params.get("entry");
         this.channels();
@@ -247,8 +251,9 @@ class HikAssistantPanel extends HTMLElement {
     ctx.strokeRect(rect.x * canvas.width / 1000, rect.y * canvas.height / 1000,
       rect.width * canvas.width / 1000, rect.height * canvas.height / 1000);
   }
-  async captureEvent(event, kind) {
-    const {token} = await this.api("capture", {eventTime:event.time, kind});
+  async captureEvent(event, kind, entry, channel) {
+    if (entry !== this.entry.value) throw new Error("Select events from the current recorder first.");
+    const {token} = await this.api("capture", {eventTime:event.time, kind, entry, channel});
     const response = await this._hass.fetchWithAuth("/api/hikvision_next/explorer/image/" + token);
     if (!response.ok) throw new Error("Recorded frame unavailable.");
     this.frameImage?.close?.();
@@ -277,6 +282,7 @@ class HikAssistantPanel extends HTMLElement {
     return {start:new Date(start).toISOString(), end:new Date(end).toISOString()};
   }
   async search(action) {
+    const selectedEntry = this.entry.value, selectedChannel = Number(this.channel.value);
     this.showingMarks = action === "marks";
     this.showingPlates = action === "plates";
     const range = this.range();
@@ -298,7 +304,7 @@ class HikAssistantPanel extends HTMLElement {
         const kind = this.el("select", undefined, row);
         for (const type of ["human", "vehicle", "face"]) this.el("option", type, kind).value = type;
         if (event.type.toLowerCase().includes("vehicle")) kind.value = "vehicle";
-        this.button(row, "Select frame", () => this.captureEvent(event, kind.value));
+        this.button(row, "Select frame", () => this.captureEvent(event, kind.value, selectedEntry, selectedChannel));
       }
       if (!items.length) this.el("p", "No indexed events found.", this.results);
     } else if (action === "recordings") {

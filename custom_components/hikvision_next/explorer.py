@@ -419,7 +419,13 @@ class Explorer:
             if monotonic() - session["seen"] > 30:
                 del self.active[token]
                 self.close_stream(session["worker"])
-                self.audit(session["user"], "watch_end", session["entry"], session["channel"])
+                self.audit(session["user"], "watch_end", session["entry"], session["channel"],
+                           self.watch_detail(session))
+
+    @staticmethod
+    def watch_detail(session):
+        """Describe a viewing session in the activity history."""
+        return f'{session["kind"]} · {session["purpose"]} · {int(monotonic() - session["started"])}s'
 
     def close_stream(self, worker):
         """Stop a stream once its authenticated viewing session ends."""
@@ -441,14 +447,15 @@ class Explorer:
             if session["entry"] == entry:
                 del self.active[token]
                 self.close_stream(session["worker"])
-                self.audit(session["user"], "watch_end", entry, session["channel"])
+                self.audit(session["user"], "watch_end", entry, session["channel"], self.watch_detail(session))
 
-    def watch(self, user, entry, channel, kind, worker):
+    def watch(self, user, entry, channel, kind, worker, purpose=""):
         token = str(uuid4())
+        purpose = str(purpose or "").strip()[:128] or ("Live monitoring" if kind == "live" else "Recording review")
         self.active[token] = {"user": user, "entry": entry, "channel": channel,
                               "kind": kind, "seen": monotonic(), "started": monotonic(),
-                              "worker": worker}
-        self.audit(user, "watch_start", entry, channel, kind)
+                              "started_at": datetime.now(UTC).isoformat(), "purpose": purpose, "worker": worker}
+        self.audit(user, "watch_start", entry, channel, f"{kind} · {purpose}")
         from homeassistant.helpers.event import async_call_later
 
         @callback
@@ -550,7 +557,8 @@ class ExplorerView(HomeAssistantView):
                     raise web.HTTPForbidden()
                 ex.prune()
                 active = [{"user": s["user"].name, "entry": s["entry"], "channel": s["channel"],
-                           "kind": s["kind"]} for s in ex.active.values()]
+                           "kind": s["kind"], "purpose": s["purpose"], "started": s["started_at"]}
+                          for s in ex.active.values()]
                 cameras = []
                 for entry in ex.hass.config_entries.async_entries(DOMAIN):
                     device = getattr(entry, "runtime_data", None)
@@ -568,7 +576,7 @@ class ExplorerView(HomeAssistantView):
                 if action == "watch_end":
                     del ex.active[token]
                     ex.close_stream(session["worker"])
-                    ex.audit(user, "watch_end", session["entry"], session["channel"])
+                    ex.audit(user, "watch_end", session["entry"], session["channel"], ex.watch_detail(session))
                 else:
                     permission = "live" if session["kind"] == "live" else "playback"
                     if not permitted(ex.data["policy"], user, session["channel"], permission,
@@ -645,7 +653,8 @@ class ExplorerView(HomeAssistantView):
                     raise ValueError("No recording found for this event")
                 image = await extract_frame(ex.hass, device, safe_rtsp(device, uri, moment, end))
                 token = ex.captured_image(image, user, entry.entry_id, channel, kind)
-                ex.audit(user, "capture", entry.entry_id, channel, moment.isoformat())
+                ex.audit(user, "capture", entry.entry_id, channel,
+                         f'{moment.isoformat()} · {str(body.get("purpose") or "Event review")[:128]}')
                 return web.json_response({"token": token})
             channels = [channel]
             if action in ("seek", "search"):
@@ -699,7 +708,7 @@ class ExplorerView(HomeAssistantView):
                 convert = bool(body.get("compatible")) and codec in ("h265", "h.265", "hevc", "h265+", "h.265+")
                 worker = await ex.play(source, transcode=convert)
                 ex.audit(user, action, entry.entry_id, channel)
-                token = ex.watch(user, entry.entry_id, channel, "live", worker)
+                token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"))
                 return web.json_response({"url": ex.stream_url(token), "token": token})
             start, end = parse_time(body["start"]), parse_time(body["end"])
             if end <= start or end - start > timedelta(days=1):
@@ -708,6 +717,8 @@ class ExplorerView(HomeAssistantView):
             if action == "search":
                 image_ref = ex.images.get(body.get("imageToken"), {})
                 detail = f"Image {image_ref.get('target', {}).get('imageUUID') if image_ref.get('target') else 'unknown'} · {detail}"
+            if purpose := str(body.get("purpose") or "").strip()[:128]:
+                detail = f"{detail} · {purpose}"
             for selected in channels:
                 ex.audit(user, action, entry.entry_id, selected, detail)
             if action == "events":
@@ -728,7 +739,7 @@ class ExplorerView(HomeAssistantView):
                     except Exception:
                         await relay.close()
                         raise
-                    token = ex.watch(user, entry.entry_id, channel, "playback", worker)
+                    token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"))
                     return web.json_response({"url": ex.stream_url(token), "token": token})
                 for item in result:
                     item.pop("playbackURI", None)

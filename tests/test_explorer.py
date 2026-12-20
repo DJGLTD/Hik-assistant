@@ -293,6 +293,20 @@ def test_recorded_frame_rectangle_and_storage_are_bounded(monkeypatch):
     assert ex.images[token]["permission"] == "acusearch"
 
 
+def test_watch_activity_records_purpose_and_start_time(monkeypatch):
+    monkeypatch.setattr(explorer, "Store", Mock())
+    monkeypatch.setattr("homeassistant.helpers.event.async_call_later", Mock())
+    ex = explorer.Explorer(None)
+    ex.audit = Mock()
+    user = SimpleNamespace(id="alice", name="Alice")
+    token = ex.watch(user, "rec", 1, "playback", object(), "Incident review")
+    session = ex.active[token]
+    assert session["purpose"] == "Incident review"
+    assert parse_time(session["started_at"]).tzinfo is not None
+    assert "Incident review" in explorer.Explorer.watch_detail(session)
+    assert ex.audit.call_args.args[-1] == "playback · Incident review"
+
+
 async def test_image_search_accepts_recorded_frame_and_reports_device_error():
     async def handler(request):
         assert request.method == "POST"
