@@ -62,8 +62,9 @@ class AlarmServerSensor(CoordinatorEntity, SensorEntity):
     @property
     def native_value(self) -> str | None:
         """Return the state of the sensor."""
-        host = self.coordinator.data.get(CONF_ALARM_SERVER_HOST)
-        return host.get(self.key)
+        data = self.coordinator.data or {}
+        host = data.get(CONF_ALARM_SERVER_HOST)
+        return host.get(self.key) if isinstance(host, dict) else None
 
 
 class StorageSensor(CoordinatorEntity, SensorEntity):

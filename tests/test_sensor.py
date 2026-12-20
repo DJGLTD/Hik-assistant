@@ -1,9 +1,23 @@
 """Tests for sensor platform."""
 
 import pytest
+from types import SimpleNamespace
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 import homeassistant.helpers.entity_registry as er
+
+
+@pytest.mark.parametrize("data", [None, {}, {"alarm_server": None}, {"alarm_server": ""}])
+def test_alarm_server_sensor_handles_missing_response(data):
+    from custom_components.hikvision_next.const import CONF_ALARM_SERVER_HOST
+    from custom_components.hikvision_next.sensor import AlarmServerSensor
+
+    sensor = AlarmServerSensor.__new__(AlarmServerSensor)
+    sensor.coordinator = SimpleNamespace(data=data)
+    sensor.key = "address"
+    assert sensor.native_value is None
+    sensor.coordinator.data = {CONF_ALARM_SERVER_HOST: {"address": "example"}}
+    assert sensor.native_value == "example"
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
