@@ -163,6 +163,17 @@ async def test_text_search_collects_multiple_pages(monkeypatch):
     assert request.await_args_list[2].args[2]["searchResultPosition"] == 101
 
 
+async def test_text_search_forwards_similarity_to_each_page(monkeypatch):
+    """Use the selected similarity consistently while polling and paging."""
+    request = AsyncMock(side_effect=[{"taskID": "task"},
+        {"runStatus": "completed", "totalMatches": 101, "matchResults": []},
+        {"matchResults": []}, {}])
+    monkeypatch.setattr(explorer, "json_request", request)
+    await explorer.text_search(object(), {"text": "vehicle"}, 85)
+    assert request.await_args_list[1].args[2]["similarity"] == 85
+    assert request.await_args_list[2].args[2]["similarity"] == 85
+
+
 def test_search_results_respect_selected_channels():
     result = {"matchResults": [{"channelID": "1"}, {"channelID": 2}, {"channelID": 3}]}
     assert explorer.restrict_search_results(result, {1, 3}) == {

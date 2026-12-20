@@ -45,7 +45,6 @@ class EventNotificationsView(HomeAssistantView):
         self.requires_auth = False
         self.url = ALARM_SERVER_PATH
         self.name = DOMAIN
-        self.device: HikvisionDevice
         self.hass = hass
 
     async def post(self, request: web.Request):
@@ -67,12 +66,12 @@ class EventNotificationsView(HomeAssistantView):
             except ValueError:
                 event_time = datetime.now(UTC)
             alert = ISAPIClient.parse_event_notification(xml)
-            self.device = self.get_isapi_device(request.remote, alert)
-            if not await self.source_matches(self.device, request.remote):
+            device = await self.get_isapi_device(request.remote, alert)
+            if not await self.source_matches(device, request.remote):
                 _LOGGER.warning("Ignoring CCTV event from an unexpected address")
                 return web.Response(status=HTTPStatus.FORBIDDEN)
-            self.update_alert_channel(alert)
-            self.trigger_sensor(alert, image, event_time.astimezone(UTC).isoformat())
+            self.update_alert_channel(device, alert)
+            self.trigger_sensor(device, alert, image, event_time.astimezone(UTC).isoformat())
         except Exception as ex:  # pylint: disable=broad-except
             _LOGGER.warning("Cannot process incoming event %s", ex)
 
@@ -104,7 +103,7 @@ class EventNotificationsView(HomeAssistantView):
         channel = fields.get("channelID") or fields.get("dynChannelID")
         if not plate or not channel or not channel.isdigit():
             return True
-        device = self.get_isapi_device(remote, SimpleNamespace(mac=fields.get("macAddress", "")))
+        device = await self.get_isapi_device(remote, SimpleNamespace(mac=fields.get("macAddress", "")))
         if not await self.source_matches(device, remote):
             _LOGGER.warning("Ignoring ANPR event from an unexpected address")
             return True
@@ -139,7 +138,7 @@ class EventNotificationsView(HomeAssistantView):
         })
         return True
 
-    def get_isapi_device(self, device_ip, alert: AlertInfo) -> HikvisionDevice:
+    async def get_isapi_device(self, device_ip, alert: AlertInfo) -> HikvisionDevice:
         """Get integration instance for device sending alert."""
         integration_entries = self.hass.config_entries.async_entries(DOMAIN)
         instance_identifiers = []
@@ -155,7 +154,7 @@ class EventNotificationsView(HomeAssistantView):
                 item_mac_address = item.runtime_data.device_info.mac_address
                 instance_identifiers.append(item_mac_address)
 
-                if item_mac_address == alert.mac:
+                if alert.mac and item_mac_address and item_mac_address.casefold() == alert.mac.casefold():
                     entry = item
                     break
 
@@ -168,7 +167,11 @@ class EventNotificationsView(HomeAssistantView):
                     url = item.runtime_data.host
                     instance_identifiers.append(url)
 
-                    if self.get_ip(urlparse(url).hostname) == device_ip:
+                    try:
+                        address = await self.hass.async_add_executor_job(self.get_ip, urlparse(url).hostname)
+                    except (OSError, ValueError):
+                        continue
+                    if address == device_ip:
                         entry = item
                         break
 
@@ -228,7 +231,7 @@ class EventNotificationsView(HomeAssistantView):
             raise ValueError(f"Unexpected event Content-Type {content_type_header}")
         return (xml, image) if with_image else xml
 
-    def update_alert_channel(self, alert: AlertInfo) -> AlertInfo:
+    def update_alert_channel(self, device: HikvisionDevice, alert: AlertInfo) -> None:
         """Fix channel id for NVR/DVR alert."""
 
         if alert.channel_id > 32:
@@ -238,17 +241,17 @@ class EventNotificationsView(HomeAssistantView):
             try:
                 alert.channel_id = [
                     camera.id
-                    for camera in self.device.cameras
+                    for camera in device.cameras
                     if isinstance(camera, IPCamera) and camera.input_port == alert.channel_id - 32
                 ][0]
             except IndexError:
                 alert.channel_id = alert.channel_id - 32
 
-    def trigger_sensor(self, alert: AlertInfo, image=None, event_time=None) -> None:
+    def trigger_sensor(self, device: HikvisionDevice, alert: AlertInfo, image=None, event_time=None) -> None:
         """Update an enabled sensor and forward the event independently."""
 
 
-        serial_no = self.device.device_info.serial_no.lower()
+        serial_no = device.device_info.serial_no.lower()
 
         device_id_param = f"_{alert.channel_id}" if alert.channel_id != 0 and alert.event_id != EVENT_IO else ""
         io_port_id_param = f"_{alert.io_port_id}" if alert.io_port_id != 0 else ""
@@ -262,17 +265,17 @@ class EventNotificationsView(HomeAssistantView):
             entity = self.hass.states.get(entity_id)
             if entity:
                 self.hass.states.async_set(entity_id, STATE_ON, entity.attributes)
-        if self.device.get_camera_by_id(alert.channel_id) or alert.io_port_id:
-            self.fire_hass_event(alert, image, event_time)
+        if device.get_camera_by_id(alert.channel_id) or alert.io_port_id:
+            self.fire_hass_event(device, alert, image, event_time)
 
-    def fire_hass_event(self, alert: AlertInfo, image=None, event_time=None):
+    def fire_hass_event(self, device: HikvisionDevice, alert: AlertInfo, image=None, event_time=None):
         """Fire HASS event."""
         camera_name = ""
-        if camera := self.device.get_camera_by_id(alert.channel_id):
+        if camera := device.get_camera_by_id(alert.channel_id):
             camera_name = camera.name
 
         message = {
-            "entry_id": self.device.entry.entry_id,
+            "entry_id": device.entry.entry_id,
             "channel_id": alert.channel_id,
             "io_port_id": alert.io_port_id,
             "camera_name": camera_name,
@@ -283,7 +286,7 @@ class EventNotificationsView(HomeAssistantView):
         if image:
             explorer = self.hass.data.get(f"{DOMAIN}_explorer")
             if explorer:
-                message["snapshot"] = explorer.snapshot(image, self.device.entry.entry_id, alert.channel_id)
+                message["snapshot"] = explorer.snapshot(image, device.entry.entry_id, alert.channel_id)
         if alert.detection_target:
             message["detection_target"] = alert.detection_target
             message["region_id"] = alert.region_id

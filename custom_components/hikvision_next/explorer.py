@@ -415,7 +415,7 @@ async def human_model(device, image, image_url, rect):
     return model
 
 
-async def picture_search(device, ref, channels, start, end):
+async def picture_search(device, ref, channels, start, end, similarity=60):
     """Submit the recorder's URL search or multipart search for a captured frame."""
     kind = str(ref["target"]["type"]).lower()
     kind = {"person": "human", "car": "vehicle"}.get(kind, kind)
@@ -441,12 +441,12 @@ async def picture_search(device, ref, channels, start, end):
     rect = ref["target"].get("rect") or {"x": 0, "y": 0, "width": 0, "height": 0}
     if kind == "face":
         info = {**times, "choiceChannel": [{"channelID": str(c)} for c in channels],
-                "similarityMin": 0, "picURL": image_url, "rect": rect}
+                "similarityMin": similarity, "picURL": image_url, "rect": rect}
     elif kind == "human":
         rect = ref["target"].get("rect") or {"x": 0, "y": 0, "width": 1000, "height": 1000}
         model = await human_model(device, image, image_url, rect)
         info = {**times, "choiceChannel": [{"channelID": str(c)} for c in channels],
-                "modelData": model, "maxResults": 100, "similarity": 0.6}
+                "modelData": model, "maxResults": 100, "similarity": similarity / 100}
     else:
         info = {"vehicleInfo": {**times, "Rect": rect, "channels": channels}}
         if image_url:
@@ -482,7 +482,7 @@ async def picture_search(device, ref, channels, start, end):
         for position in range(0, 500, 100):
             conditions = {"taskID": task, "searchResultPosition": position, "maxResults": 100}
             if kind != "human":
-                conditions["similarity"] = 0.6
+                conditions["similarity"] = similarity / 100
             response = await device._session.post(device.get_isapi_url(result_path),
                 auth=device._auth_method, json=conditions, timeout=30)
             page = image_search_json(response)
@@ -938,6 +938,9 @@ class ExplorerView(HomeAssistantView):
                 return web.json_response({"token": token})
             channels = [channel]
             if action in ("seek", "search"):
+                similarity = body.get("similarity", 60)
+                if type(similarity) is not int or not 0 <= similarity <= 100:
+                    raise ValueError("Invalid similarity threshold")
                 requested = body.get("channels", [channel])
                 if not isinstance(requested, list) or not 1 <= len(requested) <= 32:
                     raise ValueError("Invalid channel selection")
@@ -1074,14 +1077,17 @@ class ExplorerView(HomeAssistantView):
                     if plate:
                         item["label"] = ex.data["marks"].get(key, {}).get(plate, "")
             elif action == "seek":
-                detail = str(body.get("text", ""))[:128]
-                if not detail:
+                detail = str(body.get("text", "")).strip()
+                language = body.get("language", "English")
+                if not detail or len(detail) > 256:
                     raise ValueError("Search text required")
+                if not isinstance(language, str) or not re.fullmatch(r"[A-Za-z][A-Za-z _-]{0,39}", language):
+                    raise ValueError("Invalid search language")
                 payload = {"channelList": channels, "startTime": start.isoformat(timespec="seconds"),
-                           "endTime": end.isoformat(timespec="seconds"), "text": detail, "language": "English", "similarity": 60}
+                           "endTime": end.isoformat(timespec="seconds"), "text": detail, "language": language, "similarity": similarity}
                 if body.get("type") in ("human", "vehicle", "nonmotorVehicle", "item", "animal"):
                     payload["type"] = [body["type"]]
-                result = await text_search(device, payload)
+                result = await text_search(device, payload, similarity)
             elif action == "search":
                 ref = ex.images.get(body.get("imageToken"))
                 if (not ref or ref["user"] != user.id or ref["entry"] != entry.entry_id
@@ -1098,7 +1104,7 @@ class ExplorerView(HomeAssistantView):
                     from .event_frames import normalized_rect
                     ref = {**ref, "target": {**ref["target"],
                            "rect": normalized_rect(body.get("rect", ref["target"]["rect"]))}}
-                result = await picture_search(device, ref, channels, start, end)
+                result = await picture_search(device, ref, channels, start, end, similarity)
             else:
                 raise ValueError("Unknown action")
             if action in ("seek", "search"):
@@ -1303,8 +1309,8 @@ async def update_recorder_plate(hass, device, plate, group):
         raise web.HTTPBadGateway(reason="Recorder update could not be verified.")
 
 
-async def text_search(device, payload):
-    """Poll an AcuSeek task and release it after collecting the first page."""
+async def text_search(device, payload, similarity=60):
+    """Poll an AcuSeek task and release it after collecting its results."""
     task = await json_request(device, "ContentMgmt/AsynSearchByTextTask", payload)
     if "taskID" not in task:
         raise DeviceSearchError("Recorder did not start the AcuSeek task.")
@@ -1312,13 +1318,13 @@ async def text_search(device, payload):
     try:
         for _ in range(60):
             result = await json_request(device, "ContentMgmt/SearchTextTaskStatus",
-                {"taskID": task_id, "searchResultPosition": 1, "maxResults": 100, "similarity": 60})
+                {"taskID": task_id, "searchResultPosition": 1, "maxResults": 100, "similarity": similarity})
             if result.get("runStatus") == "idleModeling":
                 raise DeviceSearchError("Recorder is building its search models. Try again when modeling finishes.")
             if result.get("runStatus") == "completed" or result.get("progress") == 100:
                 for position in range(101, min(int(result.get("totalMatches", 0)), 500) + 1, 100):
                     page = await json_request(device, "ContentMgmt/SearchTextTaskStatus",
-                        {"taskID": task_id, "searchResultPosition": position, "maxResults": 100, "similarity": 60})
+                        {"taskID": task_id, "searchResultPosition": position, "maxResults": 100, "similarity": similarity})
                     result.setdefault("matchResults", []).extend(page.get("matchResults") or [])
                 return result
             await asyncio.sleep(1)

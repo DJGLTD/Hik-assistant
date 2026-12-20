@@ -14,6 +14,42 @@ from homeassistant.const import (
 )
 
 
+async def test_concurrent_alerts_keep_their_own_device(monkeypatch):
+    """Interleaved source checks must not route one recorder's event to another."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    view = EventNotificationsView(Mock())
+    devices = {address: SimpleNamespace(address=address) for address in ("a", "b")}
+    ready = asyncio.Event()
+    entered = []
+
+    async def source_matches(device, address):
+        entered.append(address)
+        if len(entered) == 2:
+            ready.set()
+        await ready.wait()
+        return device is devices[address]
+
+    async def get_device(address, alert):
+        return devices[address]
+
+    monkeypatch.setattr(view, "get_isapi_device", get_device)
+    monkeypatch.setattr(view, "source_matches", source_matches)
+    monkeypatch.setattr(view, "parse_event_request", AsyncMock(return_value=("<event />", None)))
+    monkeypatch.setattr(view, "process_plate_event", AsyncMock(return_value=False))
+    monkeypatch.setattr("custom_components.hikvision_next.notifications.ISAPIClient.parse_event_notification",
+                        lambda _: SimpleNamespace())
+    update, trigger = Mock(), Mock()
+    monkeypatch.setattr(view, "update_alert_channel", update)
+    monkeypatch.setattr(view, "trigger_sensor", trigger)
+    responses = await asyncio.gather(*(view.post(SimpleNamespace(remote=a)) for a in devices))
+    assert all(r.status == HTTPStatus.OK for r in responses)
+    assert {call.args[0].address for call in trigger.call_args_list} == {"a", "b"}
+    assert {call.args[0].address for call in update.call_args_list} == {"a", "b"}
+
+
 def mock_event_notification(file) -> MagicMock:
     """Mock incoming event notification request."""
 

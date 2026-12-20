@@ -209,11 +209,16 @@ class HikAssistantPanel extends HTMLElement {
     this.start.value = local(new Date(now - 3600000));
     this.end.value = local(now);
     this.text = this.field(this.searchArea, "AcuSeek description");
+    const languageLabel = this.el("label", "AcuSeek language", this.searchArea);
+    this.seekLanguage = this.el("select", undefined, languageLabel);
+    this.el("option", "English", this.seekLanguage).value = "English";
     const typeLabel = this.el("label", "AcuSeek target", this.searchArea);
     this.targetType = this.el("select", undefined, typeLabel);
     for (const type of ["all", "human", "vehicle", "nonmotorVehicle", "item", "animal"]) {
       this.el("option", type, this.targetType).value = type;
     }
+    this.similarity = this.field(this.searchArea, "Minimum similarity (%)", "number");
+    this.similarity.min = 0; this.similarity.max = 100; this.similarity.step = 1; this.similarity.value = 60;
     const channelLabel = this.el("label", "Intelligent search cameras", this.searchArea);
     this.searchChannels = this.el("select", undefined, channelLabel);
     this.searchChannels.multiple = true;
@@ -234,6 +239,12 @@ class HikAssistantPanel extends HTMLElement {
         " · Camera engines: " + (status.engines === null ? "unavailable" :
           status.engines.map(e => e.mode + " (" + e.state + ")").join(", ") || "none assigned");
       this.text.maxLength = status.maxText;
+      if (status.languages.length) {
+        const selected = this.seekLanguage.value;
+        this.seekLanguage.replaceChildren();
+        for (const language of status.languages) this.el("option", language, this.seekLanguage).value = language;
+        if (status.languages.includes(selected)) this.seekLanguage.value = selected;
+      }
     });
     this.seekStatus = this.el("p", "", this.searchArea);
     this.button(actions, "Live view", async () => this.watch(await this.api("live")));
@@ -512,7 +523,8 @@ class HikAssistantPanel extends HTMLElement {
   range() {
     return {start: new Date(this.start.value).toISOString(), end: new Date(this.end.value).toISOString(),
       text: this.text.value, type: this.targetType.value, imageToken: this.imageToken,
-      rect: this.imageRect, plate: this.plateFilter.value};
+      rect: this.imageRect, plate: this.plateFilter.value, similarity: Number(this.similarity.value),
+      language: this.seekLanguage.value};
   }
   setupFrameSelection() {
     const canvas = this.frameCanvas;
@@ -588,7 +600,7 @@ class HikAssistantPanel extends HTMLElement {
     const data = await this.api("recordings", {...range, entry, channel});
     const recording = data.result.find(r => Date.parse(r.startTime) <= moment.getTime() &&
       Date.parse(r.endTime) >= moment.getTime());
-    if (!recording) throw new Error("No recording contains this plate detection.");
+    if (!recording) throw new Error("No recording contains this event.");
     const stream = await this.api("play", {...this.recordingRange(recording, range),
       entry, channel, eventTime:moment.toISOString()});
     await this.watch(stream, "playback");
@@ -709,21 +721,36 @@ class HikAssistantPanel extends HTMLElement {
         const collect = value => {
           if (!value || typeof value !== "object") return;
           const token = value.image?.previewToken || value.previewToken;
-          if (token && (value.imageUUID || value.picUrl === undefined && value.previewToken)) {
+          const stamp = value.time || value.startTime || value.picTime || value.captureTime;
+          if (!Array.isArray(value) && value.channelID != null && (token || stamp)) {
             const card = this.el("article", undefined, cards);
-            this.el("p", [value.time, value.targetType, value.channelID].filter(Boolean).join(" · "), card);
+            const channel = Number(value.channelID || value.channel || selectedChannel);
+            this.el("p", [stamp, value.targetType, `Camera ${channel}`,
+              value.similarity != null ? `Similarity ${value.similarity}` : ""].filter(Boolean).join(" · "), card);
             if (token) {
               const img = this.el("img", undefined, card);
               img.alt = "Search result";
               this.loadImage(img, token);
             }
-            this.button(card, "Search similar", async () => {
-              this.imageToken = token;
-              this.imageRect = undefined;
-              this.framePanel.hidden = true;
-              this.imageSelection.textContent = "Image selected for AcuSearch.";
-              await this.search("search");
-            });
+            const camera = this.devices.find(d => d.id === selectedEntry)?.cameras.find(c => Number(c.id) === channel);
+            if (stamp && !isNaN(Date.parse(stamp)) && camera?.permissions.includes("playback")) {
+              this.button(card, "Play event", () => this.reviewPlate(stamp, selectedEntry, channel));
+            }
+            if (camera?.permissions.includes("live")) {
+              this.button(card, "Live view", async () => {
+                this.selectCamera(selectedEntry, channel);
+                await this.watch(await this.api("live", {entry:selectedEntry, channel}));
+              });
+            }
+            if (token && (value.targetType || value.imageUUID)) {
+              this.button(card, "Search similar", async () => {
+                this.imageToken = token;
+                this.imageRect = undefined;
+                this.framePanel.hidden = true;
+                this.imageSelection.textContent = "Image selected for AcuSearch.";
+                await this.search("search");
+              });
+            }
             return;
           }
           Object.values(value).forEach(collect);
