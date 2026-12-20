@@ -32,6 +32,21 @@ def test_unknown_user_defaults_to_admin_only():
     assert permitted({}, SimpleNamespace(id="a", is_admin=True), 1, "live", "127.0.0.1")
 
 
+@pytest.mark.parametrize(("code", "message"), [
+    ("lowPrivilege", "account lacks permission"),
+    ("analysisEnginesAbnormaError", "abnormal analysis engine"),
+])
+async def test_recorder_search_errors_explain_device_failure(code, message):
+    async def handler(request):
+        return httpx.Response(403, json={"subStatusCode": code})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        with pytest.raises(explorer.DeviceSearchError, match=message):
+            await explorer.json_request(device, "ContentMgmt/AsynSearchByTextTask", {})
+
+
 def test_recording_search_and_xml_results():
     start = parse_time("2026-01-01T00:00:00Z")
     root = ET.fromstring(recording_query(2, start, start.replace(hour=1)))

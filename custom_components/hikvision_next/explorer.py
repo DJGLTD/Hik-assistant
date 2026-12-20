@@ -33,6 +33,14 @@ class DeviceSearchError(Exception):
     """A device search failure safe to display in the panel."""
 
 
+def search_error_hint(code):
+    """Explain known recorder failures without exposing its response body."""
+    return {
+        "lowPrivilege": "The configured recorder account lacks permission for this search. Check its search and channel permissions on the recorder.",
+        "analysisEnginesAbnormaError": "The recorder reported an abnormal analysis engine. Check its AI engine status on the recorder.",
+    }.get(code)
+
+
 def permitted(policy, user, channel, permission, address, entry=""):
     """Evaluate a channel permission using the request peer address."""
     if permission not in PERMISSIONS:
@@ -169,6 +177,8 @@ async def json_request(device, path, payload):
         except ValueError:
             code = ""
         code = code if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", code) else ""
+        if hint := search_error_hint(code):
+            raise DeviceSearchError(hint)
         raise DeviceSearchError(f"Recorder returned HTTP {response.status_code}" + (f" ({code})" if code else ""))
     return response.json()
 
@@ -372,6 +382,8 @@ async def picture_search(device, ref, channels, start, end):
         except ValueError:
             code = ""
         code = code if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", code) else ""
+        if hint := search_error_hint(code):
+            raise DeviceSearchError(hint)
         raise DeviceSearchError(f"Recorder rejected the image search (HTTP {response.status_code}"
                                 + (f", {code}" if code else "") + ").")
     response.raise_for_status()
