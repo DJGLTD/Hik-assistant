@@ -290,6 +290,18 @@ async def test_recorder_anpr_search_uses_event_index(monkeypatch):
     assert result[0]["image"]["filePath"] == "/picture?id=1"
 
 
+def test_plate_events_merge_alert_and_recorder_images():
+    events = explorer.merge_plate_events([
+        {"licensePlate": " Ab123 ", "picTime": "2026-01-01T12:00:00Z", "snapshotToken": "token"},
+        {"plateNo": "AB123", "captureTime": "2026-01-01T13:00:00+01:00", "image": {"filePath": "/picture"}},
+        {"plateNo": "AB123", "captureTime": "2026-01-01T12:00:01Z"},
+        {"plateNo": "AB123"}, {"plateNo": "AB123"},
+    ])
+    assert len(events) == 4
+    assert events[0]["snapshotToken"] == "token"
+    assert events[0]["image"]["filePath"] == "/picture"
+
+
 async def test_indexed_events_only_returns_selected_channel_and_times(monkeypatch):
     request = AsyncMock(return_value={"EventSearchResult": {"totalMatches": 3, "Targets": [
         {"channel": 1, "alarmStartTime": "2026-01-01T12:00:00Z", "eventType": "peopleDetection",

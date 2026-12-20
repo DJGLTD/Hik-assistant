@@ -297,6 +297,30 @@ class HikAssistantPanel extends HTMLElement {
     await this.watch(await this.api("play", {...this.recordingRange(item, this.range()),
       eventTime: eventTime.toISOString()}), "playback");
   }
+  selectCamera(entry, channel) {
+    const device = this.devices?.find(d => d.id === entry);
+    const camera = device?.cameras.find(c => String(c.id) === String(channel));
+    if (!camera) throw new Error("This camera is unavailable or you do not have access.");
+    this.entry.value = entry;
+    this.channels();
+    this.channel.value = String(channel);
+    this.searchCameraOptions();
+    return camera;
+  }
+  async reviewPlate(time, entry, channel) {
+    const moment = new Date(time);
+    if (isNaN(moment)) throw new Error("The detection has no valid timestamp.");
+    this.selectCamera(entry, channel);
+    const range = {start:new Date(moment.getTime() - 15000).toISOString(),
+      end:new Date(moment.getTime() + 45000).toISOString()};
+    const data = await this.api("recordings", {...range, entry, channel});
+    const recording = data.result.find(r => Date.parse(r.startTime) <= moment.getTime() &&
+      Date.parse(r.endTime) >= moment.getTime());
+    if (!recording) throw new Error("No recording contains this plate detection.");
+    const stream = await this.api("play", {...this.recordingRange(recording, range),
+      entry, channel, eventTime:moment.toISOString()});
+    await this.watch(stream, "playback");
+  }
   recordingRange(item, range) {
     const start = Math.max(Date.parse(range.start), Date.parse(item.startTime || range.start));
     const end = Math.min(Date.parse(range.end), Date.parse(item.endTime || range.end));
@@ -344,8 +368,20 @@ class HikAssistantPanel extends HTMLElement {
       for (const item of items) {
         const card = this.el("article", undefined, cards);
         const plate = item.licensePlate || item.plateNo || "Unknown plate";
+        const stamp = item.picTime || item.captureTime;
         this.el("h3", plate, card);
-        this.el("p", item.picTime || item.captureTime || "", card);
+        this.el("p", stamp || "", card);
+        const permissions = this.devices.find(d => d.id === selectedEntry)?.cameras
+          .find(c => Number(c.id) === selectedChannel)?.permissions || [];
+        if (stamp && !isNaN(Date.parse(stamp)) && permissions.includes("playback")) {
+          this.button(card, "Play detection", () => this.reviewPlate(stamp, selectedEntry, selectedChannel));
+        }
+        if (permissions.includes("live")) {
+          this.button(card, "View camera live", async () => {
+            this.selectCamera(selectedEntry, selectedChannel);
+            await this.watch(await this.api("live", {entry:selectedEntry, channel:selectedChannel}));
+          });
+        }
         if (item.snapshotToken) {
           const img = this.el("img", undefined, card);
           img.alt = "ANPR event";
@@ -355,17 +391,21 @@ class HikAssistantPanel extends HTMLElement {
           img.alt = "ANPR event";
           this.loadImage(img, item.previewToken);
         }
-        const label = this.field(card, "Review label");
-        label.value = item.label || "";
-        this.button(card, "Save mark", async () => {
-          await this.api("mark", {plate, label:label.value});
-          await this.search("plates");
-        });
-        if (this._hass.user?.is_admin) {
+        if (permissions.includes("mark")) {
+          const label = this.field(card, "Review label");
+          label.value = item.label || "";
+          this.button(card, "Save mark", async () => {
+            this.selectCamera(selectedEntry, selectedChannel);
+            await this.api("mark", {plate, label:label.value});
+            await this.search("plates");
+          });
+        } else if (item.label) this.el("p", "Review label: " + item.label, card);
+        if (this._hass.user?.is_admin && permissions.includes("mark")) {
           const group = this.el("select", undefined, card);
           this.el("option", "NVR allowlist", group).value = "1";
           this.el("option", "NVR blocklist", group).value = "0";
           this.button(card, "Update NVR list", async () => {
+            this.selectCamera(selectedEntry, selectedChannel);
             if (await this.updateNvrList(plate, Number(group.value))) await this.search("plates");
           });
         }

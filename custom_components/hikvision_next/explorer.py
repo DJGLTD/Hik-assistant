@@ -229,6 +229,29 @@ async def recorder_plates(device, channel, start, end):
     return plates
 
 
+def merge_plate_events(items):
+    """Merge the same plate and timestamp from alerts and recorder history."""
+    merged, seen = [], {}
+    for item in items:
+        plate = str(item.get("licensePlate") or item.get("plateNo") or "").strip().casefold()
+        stamp = item.get("picTime") or item.get("captureTime")
+        try:
+            key = (plate, parse_time(stamp).replace(microsecond=0)) if plate and stamp else None
+        except (AttributeError, TypeError, ValueError):
+            key = None
+        if key and key in seen:
+            existing = seen[key]
+            for name, value in item.items():
+                if value and not existing.get(name):
+                    existing[name] = value
+        else:
+            current = dict(item)
+            merged.append(current)
+            if key:
+                seen[key] = current
+    return merged
+
+
 async def indexed_events(device, channel, start, end):
     """Return only event times and types for the selected camera."""
     description = {"searchID": str(uuid4()), "searchResultPosition": 0, "maxResults": 100,
@@ -835,7 +858,7 @@ class ExplorerView(HomeAssistantView):
                         return start <= parse_time(stamp) <= end
                     except ValueError:
                         return True
-                result = [item for item in result if in_range(item)]
+                result = merge_plate_events([item for item in result if in_range(item)])
                 ex.attach_images(result, user, entry.entry_id, channel, permission)
                 for item in result:
                     if item.get("image", {}).get("previewToken"):
