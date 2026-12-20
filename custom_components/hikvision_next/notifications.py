@@ -127,8 +127,16 @@ class EventNotificationsView(HomeAssistantView):
             explorer = self.hass.data.get(f"{DOMAIN}_explorer")
             if explorer:
                 message["snapshot"] = explorer.snapshot(image, device.entry.entry_id, camera.id)
-        self.hass.bus.async_fire(f"{DOMAIN}_plate_detected", message)
-        self.hass.bus.async_fire(HIKVISION_EVENT, message)
+        explorer = self.hass.data.get(f"{DOMAIN}_explorer")
+        if explorer:
+            explorer.record_plate(message)
+        # Public events are visible outside the explorer's permission checks.
+        self.hass.bus.async_fire(f"{DOMAIN}_plate_detected", {
+            "entry_id": device.entry.entry_id, "channel_id": camera.id,
+        })
+        self.hass.bus.async_fire(HIKVISION_EVENT, {
+            key: value for key, value in message.items() if key != "plate"
+        })
         return True
 
     def get_isapi_device(self, device_ip, alert: AlertInfo) -> HikvisionDevice:

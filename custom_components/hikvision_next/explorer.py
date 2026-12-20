@@ -484,9 +484,9 @@ class Explorer:
         self.data.setdefault("plates", [])
 
     @callback
-    def record_plate(self, event):
+    def record_plate(self, message):
         """Keep a bounded history of recorder ANPR alerts."""
-        self.data["plates"].append(dict(event.data))
+        self.data["plates"].append(dict(message))
         self.data["plates"] = self.data["plates"][-5000:]
         self.save()
 
@@ -1159,7 +1159,6 @@ async def setup_explorer(hass):
         raise RuntimeError("Custom panel support unavailable")
     ex = Explorer(hass)
     await ex.load()
-    hass.bus.async_listen(f"{DOMAIN}_plate_detected", ex.record_plate)
     hass.data[f"{DOMAIN}_explorer"] = ex
     hass.http.register_view(ExplorerView(ex))
     hass.http.register_view(ExplorerImageView(ex))

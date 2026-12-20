@@ -611,17 +611,21 @@ async def test_anpr_alert_is_forwarded_without_a_sensor():
     from custom_components.hikvision_next.notifications import EventNotificationsView
 
     fired = []
+    recorded = []
     camera = SimpleNamespace(id=1, name="Entrance")
     device = SimpleNamespace(device_info=SimpleNamespace(ip_address="192.0.2.1"),
         entry=SimpleNamespace(entry_id="rec"), get_camera_by_id=lambda _: camera)
     view = EventNotificationsView(SimpleNamespace(
+        data={"hikvision_next_explorer": SimpleNamespace(record_plate=recorded.append)},
         bus=SimpleNamespace(async_fire=lambda *args: fired.append(args))))
     view.get_isapi_device = lambda *_: device
     xml = ("<EventNotificationAlert><eventType>ANPR</eventType><channelID>1</channelID>"
            "<ANPR><licensePlate>TEST123</licensePlate></ANPR></EventNotificationAlert>")
     assert await view.process_plate_event(xml, "192.0.2.1")
     assert len(fired) == 2
-    assert fired[0][1]["plate"] == "TEST123"
+    assert recorded[0]["plate"] == "TEST123"
+    assert all("plate" not in payload for _, payload in fired)
     fired.clear()
     assert await view.process_plate_event(xml, "192.0.2.2")
     assert not fired
+    assert len(recorded) == 1
