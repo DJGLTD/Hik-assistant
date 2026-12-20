@@ -332,6 +332,24 @@ async def test_indexed_events_only_returns_selected_channel_and_times(monkeypatc
     assert request.await_args.args[2]["EventSearchDescription"]["eventType"] == "all"
 
 
+async def test_indexed_event_images_become_scoped_search_references(monkeypatch):
+    request = AsyncMock(return_value={"EventSearchResult": {"totalMatches": 1, "Targets": [{
+        "channel": 1, "alarmStartTime": "2026-01-01T12:00:00Z", "eventType": "peopleDetection",
+        "pictureUrl": "http://recorder/picture?id=123",
+    }]}})
+    monkeypatch.setattr(explorer, "json_request", request)
+    monkeypatch.setattr(explorer, "Store", Mock())
+    start = parse_time("2026-01-01T11:59:00Z")
+    events = await explorer.indexed_events(object(), 1, start, start.replace(hour=12, minute=1))
+    ex = explorer.Explorer(None)
+    user = SimpleNamespace(id="alice")
+    ex.attach_images(events, user, "rec", 1, "acusearch", require_playback=True)
+    token = events[0]["image"]["previewToken"]
+    assert ex.images[token]["path"] == "/picture?id=123"
+    assert ex.images[token]["target"]["type"] == "human"
+    assert ex.images[token]["requires_playback"]
+
+
 def test_recorded_frame_rectangle_and_storage_are_bounded(monkeypatch):
     from custom_components.hikvision_next.event_frames import normalized_rect
 

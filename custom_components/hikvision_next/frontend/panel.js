@@ -349,6 +349,24 @@ class HikAssistantPanel extends HTMLElement {
         const kind = this.el("select", undefined, row);
         for (const type of ["human", "vehicle", "face"]) this.el("option", type, kind).value = type;
         if (event.type.toLowerCase().includes("vehicle")) kind.value = "vehicle";
+        if (event.image?.previewToken) {
+          const img = this.el("img", undefined, row);
+          img.alt = "Indexed event image";
+          img.width = 160;
+          this.button(row, "Show image", async () => {
+            await this.loadImage(img, event.image.previewToken);
+          });
+          if (event.targetType) {
+            this.button(row, "Search similar", async () => {
+              this.selectCamera(selectedEntry, selectedChannel);
+              this.imageToken = event.image.previewToken;
+              this.imageRect = undefined;
+              this.framePanel.hidden = true;
+              this.imageSelection.textContent = "Indexed event image selected for AcuSearch.";
+              await this.search("search");
+            });
+          }
+        }
         this.button(row, "Select frame", () => this.captureEvent(event, kind.value, selectedEntry, selectedChannel));
       }
       if (!items.length) this.el("p", "No indexed events found.", this.results);

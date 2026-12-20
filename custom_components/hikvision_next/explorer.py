@@ -283,7 +283,7 @@ def merge_plate_events(items):
 
 
 async def indexed_events(device, channel, start, end):
-    """Return only event times and types for the selected camera."""
+    """Return event times, types and recorder image references for the selected camera."""
     description = {"searchID": str(uuid4()), "searchResultPosition": 0, "maxResults": 100,
         "timeSpanList": [{"startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
                           "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}],
@@ -305,7 +305,19 @@ async def indexed_events(device, channel, start, end):
             except (TypeError, ValueError, AttributeError):
                 continue
             if start <= moment <= end:
-                events.append({"time": moment.isoformat(), "type": target.get("eventType", "event")})
+                event_type = target.get("eventType", "event")
+                event = {"time": moment.isoformat(), "type": event_type}
+                image = target.get("pictureUrl") or target.get("smallPictureUrl")
+                if isinstance(image, str):
+                    parsed = urlsplit(image)
+                    if (parsed.path.startswith("/ISAPI/") or parsed.path == "/picture"
+                            or parsed.path.startswith("/picture/")):
+                        event["image"] = {"filePath": parsed.path + ("?" + parsed.query if parsed.query else "")}
+                        kind = {"peopleDetection": "human", "vehicleDetection": "vehicle",
+                                "faceDetection": "face"}.get(event_type)
+                        if kind:
+                            event["targetType"] = kind
+                events.append(event)
         description["searchResultPosition"] += len(targets)
         if not targets or description["searchResultPosition"] >= int(result.get("totalMatches", 0)):
             break
@@ -559,7 +571,8 @@ class Explorer:
         async_call_later(self.hass, 31, check)
         return token
 
-    def attach_images(self, value, user, entry, channel, permission, target=None, allowed_channels=None):
+    def attach_images(self, value, user, entry, channel, permission, target=None, allowed_channels=None,
+                      require_playback=False):
         """Replace device image paths with short-lived, user-bound references."""
         now = monotonic()
         self.images = {k: v for k, v in self.images.items() if v["expires"] > now}
@@ -585,6 +598,7 @@ class Explorer:
                             token = str(uuid4())
                             self.images[token] = {"user": user.id, "entry": entry, "channel": image_channel,
                                 "permission": permission, "path": path, "target": target,
+                                "requires_playback": require_playback,
                                 "expires": now + 300}
                             node["previewToken"] = token
                     else:
@@ -834,6 +848,7 @@ class ExplorerView(HomeAssistantView):
                 ex.audit(user, action, entry.entry_id, selected, detail)
             if action == "events":
                 result = await indexed_events(device, channel, start, end)
+                ex.attach_images(result, user, entry.entry_id, channel, permission, require_playback=True)
             elif action in ("recordings", "play"):
                 raw = await device.request("POST", "ContentMgmt/search", present="xml",
                                            data=recording_query(channel, start, end))
@@ -915,11 +930,12 @@ class ExplorerView(HomeAssistantView):
                 if not permitted(ex.data["policy"], user, ref["channel"], ref["permission"],
                                  request.remote, ref["entry"]):
                     raise web.HTTPForbidden()
-                if "image" in ref:
-                    from .event_frames import normalized_rect
+                if "image" in ref or ref.get("requires_playback"):
                     if not permitted(ex.data["policy"], user, ref["channel"], "playback",
                                      request.remote, ref["entry"]):
                         raise web.HTTPForbidden()
+                if "image" in ref:
+                    from .event_frames import normalized_rect
                     ref = {**ref, "target": {**ref["target"],
                            "rect": normalized_rect(body.get("rect", ref["target"]["rect"]))}}
                 result = await picture_search(device, ref, channels, start, end)
@@ -959,6 +975,9 @@ class ExplorerImageView(HomeAssistantView):
         if not ref or ref["expires"] < monotonic() or ref["user"] != user.id:
             raise web.HTTPNotFound()
         if not permitted(ex.data["policy"], user, ref["channel"], ref["permission"], request.remote, ref["entry"]):
+            raise web.HTTPForbidden()
+        if ref.get("requires_playback") and not permitted(
+                ex.data["policy"], user, ref["channel"], "playback", request.remote, ref["entry"]):
             raise web.HTTPForbidden()
         if "image" in ref:
             if not permitted(ex.data["policy"], user, ref["channel"], "playback", request.remote, ref["entry"]):
