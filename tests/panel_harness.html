@@ -7,8 +7,23 @@
     --card-background-color: white; --divider-color: #ccc; --primary-color: #03a9f4; }
 </style>
 <hik-assistant-panel></hik-assistant-panel>
+<button id="test-alert">Open test alert link</button>
+<button id="test-live">Open test live link</button>
 <script src="../custom_components/hikvision_next/frontend/panel.js"></script>
 <script>
+  window.Hls = class {
+    static Events = {ERROR:"error"};
+    static isSupported() { return true; }
+    on() {} loadSource() {} attachMedia() {} destroy() {}
+  };
+  for (const [id, view] of [["test-alert", "playback"], ["test-live", "live"]]) {
+    document.getElementById(id).onclick = () => {
+      const query = new URLSearchParams({entry:"recorder", channel:"2", view});
+      if (view === "playback") query.set("time", "2026-01-01T12:00:30Z");
+      history.pushState(null, "", location.pathname + "?" + query);
+      window.dispatchEvent(new Event("location-changed"));
+    };
+  }
   const frame = document.createElement("canvas");
   frame.width = 640;
   frame.height = 360;
@@ -32,7 +47,9 @@
         devices:{devices:[device],user_id:"tester"},
         events:{result:[{time:"2026-01-01T12:00:00Z",type:"peopleDetection"}]},
         capture:{token:"test-frame"}, search:{result:{matchResults:[]}},
-        seek:{result:{matchResults:[]}}, plates:{result:[]}, recordings:{result:[]},
+        seek:{result:{matchResults:[]}}, plates:{result:[]},
+        recordings:{result:[{startTime:"2026-01-01T12:00:00Z",endTime:"2026-01-01T12:01:00Z"}]},
+        play:{url:"/test-playlist",token:"test-playback"}, live:{url:"/test-live",token:"test-live"},
         seek_status:{consent:"authorized",languages:["English"],maxChannels:32,maxText:256,
           engines:[{mode:"openSearch",state:"analyzing"}]},
         settings:{policy:{},active:[{user:"Tester",entry:"recorder",channel:1,playing:true,

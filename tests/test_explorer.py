@@ -78,6 +78,7 @@ async def test_presence_notification_links_to_event_and_live_view():
     payload = notify.await_args.args[2]["data"]
     assert payload["image"].endswith("/snapshot/image-token")
     playback, live = payload["actions"]
+    assert payload["url"] == payload["clickAction"] == playback["uri"]
     assert parse_qs(urlsplit(playback["uri"]).query)["time"] == [event.data["time"]]
     assert parse_qs(urlsplit(live["uri"]).query)["view"] == ["live"]
 

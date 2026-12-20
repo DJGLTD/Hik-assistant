@@ -183,26 +183,41 @@ class HikAssistantPanel extends HTMLElement {
       this.el("p", "User ID: " + info.user_id, controls);
       for (const d of this.devices) this.el("option", d.name, this.entry).value = d.id;
       this.channels();
-      const params = new URLSearchParams(location.search);
-      if (params.has("view")) this.purpose.value = "CCTV alert review";
-      if (params.has("entry")) {
-        this.entry.value = params.get("entry");
-        this.channels();
-        this.channel.value = params.get("channel");
-      }
-      if (params.get("view") === "live") {
-        await this.watch(await this.api("live"));
-        return;
-      }
-      if (params.has("time")) {
-        const t = new Date(params.get("time"));
-        if (!isNaN(t)) {
+      const panelPath = location.pathname;
+      this.handleNotificationLink = async () => {
+        if (location.pathname !== panelPath || !location.search) { this.lastNotificationLink = null; return; }
+        if (this.lastNotificationLink === location.href) return;
+        const params = new URLSearchParams(location.search);
+        if (!params.has("view") && !params.has("time")) return;
+        this.lastNotificationLink = location.href;
+        if (params.has("entry")) {
+          const device = this.devices.find(d => d.id === params.get("entry"));
+          if (!device?.cameras.some(c => String(c.id) === params.get("channel")))
+            throw new Error("This camera is unavailable or you do not have access.");
+          this.entry.value = device.id;
+          this.channels();
+          this.channel.value = params.get("channel");
+          this.searchCameraOptions();
+        }
+        if (params.has("view")) this.purpose.value = "CCTV alert review";
+        if (params.has("view")) this.video.muted = true;
+        if (params.get("view") === "live") {
+          await this.watch(await this.api("live"));
+          return;
+        }
+        if (params.has("time")) {
+          const t = new Date(params.get("time"));
+          if (isNaN(t)) throw new Error("Invalid event timestamp.");
           this.start.value = local(new Date(t - 15000));
           this.end.value = local(new Date(t.getTime() + 45000));
           await this.search("recordings");
           if (params.get("view") === "playback") await this.playFirstRecording(t);
         }
-      }
+      };
+      this.onLocationChanged = () => this.run(() => this.handleNotificationLink());
+      window.addEventListener("location-changed", this.onLocationChanged);
+      window.addEventListener("popstate", this.onLocationChanged);
+      await this.handleNotificationLink();
     });
   }
   channels() {
@@ -604,6 +619,10 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    if (this.onLocationChanged) {
+      window.removeEventListener("location-changed", this.onLocationChanged);
+      window.removeEventListener("popstate", this.onLocationChanged);
+    }
     if (this.unsubscribe) this.unsubscribe();
     if (this.unsubscribePlates) this.unsubscribePlates();
     clearInterval(this.activityTimer);

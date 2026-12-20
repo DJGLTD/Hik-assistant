@@ -49,7 +49,7 @@ def setup_presence(hass, entry, device):
         live_path = "/hik-assistant?" + urlencode({"entry": entry.entry_id, "channel": channel or 0, "view": "live"})
         playback_path = path + "&view=playback"
         data = {"tag": f"hik-{entry.entry_id}-{channel}",
-                "url": path, "clickAction": path,
+                "url": playback_path, "clickAction": playback_path,
                 "actions": [{"action": "URI", "title": "Play event", "uri": playback_path},
                             {"action": "URI", "title": "Live view", "uri": live_path}]}
         if event.data.get("snapshot"):
