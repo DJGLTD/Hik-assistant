@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import slugify
 
 from . import HikvisionConfigEntry
+from .const import DOMAIN
 from .hikvision_device import HikvisionDevice
 from .isapi import AnalogCamera, CameraStreamInfo, IPCamera
 
@@ -56,8 +58,38 @@ class HikvisionCamera(Camera):
 
     async def stream_source(self) -> str | None:
         """Return the source of the stream."""
+        if self.panel_only():
+            return None
         return await self.device.async_stream_source(self.stream_info)
+
+    def panel_only(self):
+        """Prevent native camera endpoints from bypassing explorer permissions."""
+        explorer = self.hass.data.get(f"{DOMAIN}_explorer")
+        if not explorer:
+            return False
+        policy = explorer.data.get("policy", {})
+        return policy.get("enforce_panel_only", bool(policy.get("users")))
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self.async_on_remove(async_dispatcher_connect(
+            self.hass, f"{DOMAIN}_access_policy_changed", self.async_access_policy_changed))
+
+    async def async_access_policy_changed(self):
+        """Invalidate native stream URLs when panel-only access is enabled."""
+        if self.panel_only() and self.stream:
+            stream = self.stream
+            self.stream = None
+            stream.access_token = None
+            await stream.stop()
+
+    async def async_create_stream(self):
+        if self.panel_only():
+            return None
+        return await super().async_create_stream()
 
     async def async_camera_image(self, width: int | None = None, height: int | None = None) -> bytes | None:
         """Return a still image response from the camera."""
+        if self.panel_only():
+            return None
         return await self.device.get_camera_image(self.stream_info, width, height)

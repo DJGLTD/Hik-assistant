@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from io import BytesIO
+import asyncio
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -112,6 +114,137 @@ async def test_picture_search_uses_multipart_and_cleans_up():
             "target": {"type": "human", "rect": None}}, 1, start, start.replace(minute=1))
     assert result == {"targetInfo": []}
     assert calls[-1][0] == "DELETE"
+
+
+async def test_recorder_anpr_search_uses_event_index(monkeypatch):
+    request = AsyncMock(return_value={"EventSearchResult": {
+        "totalMatches": 1, "Targets": [{"alarmStartTime": "2026-01-01T12:00:00Z",
+            "vehicleMatchResult": {"plateNo": "TEST123", "vehicleType": "car"},
+            "pictureUrl": "http://recorder/picture?id=1"}]}})
+    monkeypatch.setattr(explorer, "json_request", request)
+    start = parse_time("2026-01-01T12:00:00Z")
+    result = await explorer.recorder_plates(object(), 2, start, start.replace(minute=1))
+    description = request.await_args.args[2]["EventSearchDescription"]
+    assert description["eventType"] == "vehicleMatchResult"
+    assert description["channels"] == [2]
+    assert result[0]["licensePlate"] == "TEST123"
+    assert result[0]["image"]["filePath"] == "/picture?id=1"
+
+
+async def test_stream_proxy_rejects_other_users_and_revoked_networks():
+    from aiohttp import web
+    from homeassistant.components.http.const import KEY_HASS_USER
+
+    owner = SimpleNamespace(id="alice", is_admin=False)
+    ex = SimpleNamespace(prune=lambda: None, active={"token": {
+        "user": owner, "entry": "rec", "channel": 1, "kind": "live"}},
+        data={"policy": {"users": {"alice": {"rec:1": {"local": ["live"]}}},
+                         "local_networks": ["192.0.2.0/24"]}})
+    class Request(dict):
+        remote = "203.0.113.1"
+    view = explorer.ExplorerStreamView(ex)
+    with pytest.raises(web.HTTPNotFound):
+        await view.get(Request({KEY_HASS_USER: SimpleNamespace(id="bob")}), "token", "master_playlist.m3u8")
+    with pytest.raises(web.HTTPForbidden):
+        await view.get(Request({KEY_HASS_USER: owner}), "token", "master_playlist.m3u8")
+
+
+async def test_stream_proxy_serves_only_known_resources(monkeypatch):
+    from aiohttp import web
+    from homeassistant.components.http.const import KEY_HASS_USER
+    from homeassistant.components.stream import hls
+
+    owner = SimpleNamespace(id="alice", is_admin=True)
+    worker = SimpleNamespace(start=AsyncMock())
+    class Segment:
+        async def handle(self, request, stream, sequence, part):
+            assert stream is worker and sequence == "12"
+            return web.Response(body=b"segment")
+
+    monkeypatch.setattr(hls, "HlsSegmentView", Segment)
+    ex = SimpleNamespace(prune=lambda: None, active={"token": {
+        "user": owner, "entry": "rec", "channel": 1, "kind": "live", "worker": worker}},
+        data={"policy": {}})
+    class Request(dict):
+        remote = "192.0.2.1"
+    view = explorer.ExplorerStreamView(ex)
+    request = Request({KEY_HASS_USER: owner})
+    response = await view.get(request, "token", "segment/12.m4s")
+    assert response.body == b"segment"
+    assert response.headers["Cache-Control"] == "no-store"
+    with pytest.raises(web.HTTPNotFound):
+        await view.get(request, "token", "../master_playlist.m3u8")
+
+
+def test_native_camera_policy_defaults_to_panel_when_users_are_configured():
+    from custom_components.hikvision_next.camera import HikvisionCamera
+
+    hass = SimpleNamespace(data={"hikvision_next_explorer": SimpleNamespace(
+        data={"policy": {"users": {"alice": {}}}})})
+    camera = SimpleNamespace(hass=hass)
+    assert HikvisionCamera.panel_only(camera)
+    hass.data["hikvision_next_explorer"].data["policy"]["enforce_panel_only"] = False
+    assert not HikvisionCamera.panel_only(camera)
+
+
+def plate_workbook(plates=()):
+    import xlwt
+
+    book = xlwt.Workbook()
+    sheet = book.add_sheet("sheet1")
+    for i, heading in enumerate(("No", "Plate Num", "Group(0 Blocklist, 1 Allowlist)")):
+        sheet.write(1, i, heading)
+    for row, (plate, group) in enumerate(plates, 2):
+        sheet.write(row, 0, row - 1)
+        sheet.write(row, 1, plate)
+        sheet.write(row, 2, group)
+    data = BytesIO()
+    book.save(data)
+    return data.getvalue()
+
+
+def test_plate_list_preserves_other_entries():
+    from custom_components.hikvision_next.plate_list import plate_entries, update_plate_list
+
+    original = plate_workbook([("TEST1", 0), ("TEST2", 1)])
+    updated, _ = update_plate_list(original, "TEST1", 1)
+    updated, _ = update_plate_list(updated, "TEST3", 0)
+    assert plate_entries(updated) == {"test1": 1, "test2": 1, "test3": 0}
+
+
+async def test_recorder_plate_update_verifies_import():
+    from custom_components.hikvision_next.plate_list import plate_entries
+
+    current = plate_workbook([("TEST1", 0)])
+    async def handler(request):
+        nonlocal current
+        if request.method == "PUT":
+            current = await request.aread()
+            return httpx.Response(200, content=b"<ResponseStatus><statusCode>1</statusCode></ResponseStatus>")
+        return httpx.Response(200, content=current)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        hass = SimpleNamespace(async_add_executor_job=lambda fn, *args: asyncio.to_thread(fn, *args))
+        await explorer.update_recorder_plate(hass, device, "TEST2", 1)
+    assert plate_entries(current) == {"test1": 0, "test2": 1}
+
+
+async def test_recorder_plate_update_rejects_concurrent_changes():
+    from aiohttp import web
+
+    reads = iter([plate_workbook([("TEST1", 0)]), plate_workbook([("TEST1", 0), ("TEST2", 1)])])
+    async def handler(request):
+        assert request.method == "GET"
+        return httpx.Response(200, content=next(reads))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        hass = SimpleNamespace(async_add_executor_job=lambda fn, *args: asyncio.to_thread(fn, *args))
+        with pytest.raises(web.HTTPConflict):
+            await explorer.update_recorder_plate(hass, device, "TEST3", 1)
 
 
 def test_anpr_alert_is_forwarded_without_a_sensor():

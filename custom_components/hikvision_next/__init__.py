@@ -105,6 +105,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) -
 
     # Reset alarm server after it has been set
     device = entry.runtime_data
+    if explorer := hass.data.get(f"{DOMAIN}_explorer"):
+        explorer.close_entry(entry.entry_id)
     await device.async_close_relays()
     if device.control_alarm_server_host:
         with suppress(Exception):

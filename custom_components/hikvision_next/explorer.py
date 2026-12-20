@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import ipaddress
 import json
 import logging
+import re
 from time import monotonic
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
@@ -82,6 +83,43 @@ async def json_request(device, path, payload):
     )
     response.raise_for_status()
     return response.json()
+
+
+async def recorder_plates(device, channel, start, end):
+    """Search recorder event history using the web client's event API."""
+    description = {
+        "searchID": str(uuid4()), "searchResultPosition": 0, "maxResults": 100,
+        "timeSpanList": [{"startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                          "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}],
+        "type": "all", "channels": [channel], "eventType": "vehicleMatchResult",
+    }
+    plates = []
+    for _ in range(5):
+        response = await json_request(device, "ContentMgmt/eventRecordSearch",
+                                      {"EventSearchDescription": description})
+        result = response["EventSearchResult"]
+        targets = result.get("Targets") or []
+        if isinstance(targets, dict):
+            targets = [targets]
+        for target in targets:
+            vehicle = target.get("vehicleMatchResult") or {}
+            plate = vehicle.get("plateNo")
+            if not plate:
+                continue
+            item = {"licensePlate": plate, "picTime": target.get("alarmStartTime") or target.get("startTime", ""),
+                    "vehicleType": vehicle.get("vehicleType"), "vehicleColor": vehicle.get("vehicleColor")}
+            path = target.get("pictureUrl") or target.get("smallPictureUrl")
+            if path:
+                parsed = urlsplit(path)
+                picture = parsed.path
+                if not picture.startswith("/ISAPI/") and "/picture" in picture:
+                    picture = picture[picture.rfind("/picture"):]
+                item["image"] = {"filePath": picture + ("?" + parsed.query if parsed.query else "")}
+            plates.append(item)
+        if not targets or description["searchResultPosition"] + len(targets) >= int(result.get("totalMatches", 0)):
+            break
+        description["searchResultPosition"] += len(targets)
+    return plates
 
 
 async def picture_search(device, ref, channel, start, end):
@@ -179,6 +217,7 @@ class Explorer:
         self.active = {}
         self.images = {}
         self.snapshots = {}
+        self.plate_locks = {}
 
     def snapshot(self, image, entry, channel):
         """Keep recent event JPEGs briefly for authenticated mobile notifications."""
@@ -216,15 +255,46 @@ class Explorer:
     def prune(self):
         """Expire activity when a browser stops reporting."""
         for token, session in list(self.active.items()):
-            if monotonic() - session["seen"] > 30 or monotonic() - session["started"] > 300:
+            if monotonic() - session["seen"] > 30:
                 del self.active[token]
+                self.close_stream(session["worker"])
                 self.audit(session["user"], "watch_end", session["entry"], session["channel"])
 
-    def watch(self, user, entry, channel, kind):
+    def close_stream(self, worker):
+        """Stop a stream once its authenticated viewing session ends."""
+        async def stop():
+            from homeassistant.components.stream.const import ATTR_STREAMS
+            worker.dynamic_stream_settings.preload_stream = False
+            await worker.stop()
+            self.streams.discard(worker)
+            registered = self.hass.data.get("stream", {}).get(ATTR_STREAMS, [])
+            if worker in registered:
+                registered.remove(worker)
+        self.hass.async_create_task(stop())
+
+    def close_entry(self, entry):
+        """Revoke viewing sessions for an unloaded recorder."""
+        for token, session in list(self.active.items()):
+            if session["entry"] == entry:
+                del self.active[token]
+                self.close_stream(session["worker"])
+                self.audit(session["user"], "watch_end", entry, session["channel"])
+
+    def watch(self, user, entry, channel, kind, worker):
         token = str(uuid4())
         self.active[token] = {"user": user, "entry": entry, "channel": channel,
-                              "kind": kind, "seen": monotonic(), "started": monotonic()}
+                              "kind": kind, "seen": monotonic(), "started": monotonic(),
+                              "worker": worker}
         self.audit(user, "watch_start", entry, channel, kind)
+        from homeassistant.helpers.event import async_call_later
+
+        @callback
+        def check(_):
+            self.prune()
+            if token in self.active:
+                async_call_later(self.hass, 31, check)
+
+        async_call_later(self.hass, 31, check)
         return token
 
     def attach_images(self, value, user, entry, channel, permission, target=None):
@@ -244,7 +314,8 @@ class Explorer:
                         parsed = urlsplit(item)
                         path = parsed.path + ("?" + parsed.query if parsed.query else "")
                         node.pop(key)
-                        if parsed.path.startswith("/ISAPI/") and not parsed.path.startswith("//"):
+                        if (parsed.path.startswith("/ISAPI/") or parsed.path == "/picture"
+                                or parsed.path.startswith("/picture/")):
                             token = str(uuid4())
                             self.images[token] = {"user": user.id, "entry": entry, "channel": channel,
                                 "permission": permission, "path": path, "target": target,
@@ -263,16 +334,16 @@ class Explorer:
         settings = await get_dynamic_camera_stream_settings(self.hass, "camera.hik_assistant")
         worker = stream.create_stream(self.hass, source, options={}, dynamic_stream_settings=settings)
         worker.add_provider("hls")
-        await worker.start()
         self.streams.add(worker)
+        try:
+            await worker.start()
+        except Exception:
+            self.close_stream(worker)
+            raise
+        return worker
 
-        async def stop():
-            await worker.stop()
-            self.streams.discard(worker)
-
-        from homeassistant.helpers.event import async_call_later
-        async_call_later(self.hass, 300, lambda _: self.hass.async_create_task(stop()))
-        return worker.endpoint_url("hls")
+    def stream_url(self, token):
+        return f"/api/hikvision_next/stream/{token}/master_playlist.m3u8"
 
 
 class ExplorerView(HomeAssistantView):
@@ -313,6 +384,7 @@ class ExplorerView(HomeAssistantView):
                     raise web.HTTPForbidden()
                 if action == "watch_end":
                     del ex.active[token]
+                    ex.close_stream(session["worker"])
                     ex.audit(user, "watch_end", session["entry"], session["channel"])
                 else:
                     permission = "live" if session["kind"] == "live" else "playback"
@@ -327,6 +399,8 @@ class ExplorerView(HomeAssistantView):
                 policy = body["policy"]
                 if not isinstance(policy, dict) or not isinstance(policy.get("users", {}), dict):
                     raise ValueError("Invalid policy")
+                if "enforce_panel_only" in policy and not isinstance(policy["enforce_panel_only"], bool):
+                    raise ValueError("Invalid camera access setting")
                 for network in policy.get("local_networks", []):
                     ipaddress.ip_network(network, strict=False)
                 for channels in policy.get("users", {}).values():
@@ -335,6 +409,8 @@ class ExplorerView(HomeAssistantView):
                             if not set(scopes.get(scope, [])).issubset(PERMISSIONS):
                                 raise ValueError("Invalid permission")
                 ex.data["policy"] = policy
+                from homeassistant.helpers.dispatcher import async_dispatcher_send
+                async_dispatcher_send(ex.hass, f"{DOMAIN}_access_policy_changed")
                 ex.audit(user, action, "", 0)
                 return web.json_response({"ok": True})
             if action == "devices":
@@ -358,7 +434,7 @@ class ExplorerView(HomeAssistantView):
             if not camera:
                 raise ValueError("Unknown channel")
             permission = {"seek": "acuseek", "search": "acusearch", "plates": "anpr",
-                          "mark": "mark", "marks": "anpr", "recordings": "playback",
+                          "mark": "mark", "nvr_mark": "mark", "marks": "anpr", "recordings": "playback",
                           "play": "playback", "live": "live"}.get(action)
             if not permitted(ex.data["policy"], user, channel, permission, request.remote, entry.entry_id):
                 raise web.HTTPForbidden()
@@ -380,13 +456,29 @@ class ExplorerView(HomeAssistantView):
                     "entry_id": entry.entry_id, "channel": channel,
                 })
                 return web.json_response({"ok": True})
+            if action == "nvr_mark":
+                if not user.is_admin:
+                    raise web.HTTPForbidden()
+                plate = str(body["plate"]).strip().upper()
+                group = int(body["group"])
+                if not plate or len(plate) > 32 or any(ord(c) < 32 for c in plate) or group not in (0, 1):
+                    raise ValueError("Invalid plate or group")
+                lock = ex.plate_locks.setdefault(entry.entry_id, asyncio.Lock())
+                async with lock:
+                    await update_recorder_plate(ex.hass, device, plate, group)
+                ex.audit(user, action, entry.entry_id, channel, f"{plate} · {'allow' if group else 'block'}")
+                ex.hass.bus.async_fire(f"{DOMAIN}_plate_mark", {
+                    "entry_id": entry.entry_id, "channel": channel,
+                })
+                return web.json_response({"ok": True})
             if action == "live":
                 if not camera.streams:
                     raise ValueError("No stream")
                 source = await device.async_stream_source(camera.streams[0])
-                url = await ex.play(source)
+                worker = await ex.play(source)
                 ex.audit(user, action, entry.entry_id, channel)
-                return web.json_response({"url": url, "token": ex.watch(user, entry.entry_id, channel, "live")})
+                token = ex.watch(user, entry.entry_id, channel, "live", worker)
+                return web.json_response({"url": ex.stream_url(token), "token": token})
             start, end = parse_time(body["start"]), parse_time(body["end"])
             if end <= start or end - start > timedelta(days=1):
                 raise ValueError("Choose a time range of up to 24 hours")
@@ -403,8 +495,9 @@ class ExplorerView(HomeAssistantView):
                     uri = next((item["playbackURI"] for item in result if item.get("playbackURI")), None)
                     if not uri:
                         raise ValueError("No recording found")
-                    url = await ex.play(safe_rtsp(device, uri, start, end))
-                    return web.json_response({"url": url, "token": ex.watch(user, entry.entry_id, channel, "playback")})
+                    worker = await ex.play(safe_rtsp(device, uri, start, end))
+                    token = ex.watch(user, entry.entry_id, channel, "playback", worker)
+                    return web.json_response({"url": ex.stream_url(token), "token": token})
                 for item in result:
                     item.pop("playbackURI", None)
             elif action == "plates":
@@ -416,14 +509,18 @@ class ExplorerView(HomeAssistantView):
                           if p.get("entry_id") == entry.entry_id and p.get("channel_id") == channel
                           and start <= parse_time(p["time"]) <= end
                           and plate_filter in p["plate"].casefold()]
-                root = ET.Element("AfterTime", version="2.0", xmlns=NAMESPACE)
-                ET.SubElement(root, "picTime").text = start.isoformat().replace("+00:00", "Z")
                 try:
-                    raw = await device.request("POST", f"Traffic/channels/{channel}/vehicleDetect/plates",
-                                               present="xml", data=ET.tostring(root, encoding="unicode"))
-                    result.extend(xml_items(raw, "Plate"))
+                    result.extend(await recorder_plates(device, channel, start, end))
                 except Exception as err:
-                    _LOGGER.debug("Channel ANPR history unavailable (%s)", type(err).__name__)
+                    _LOGGER.debug("Recorder ANPR search unavailable (%s)", type(err).__name__)
+                    root = ET.Element("AfterTime", version="2.0", xmlns=NAMESPACE)
+                    ET.SubElement(root, "picTime").text = start.isoformat().replace("+00:00", "Z")
+                    try:
+                        raw = await device.request("POST", f"Traffic/channels/{channel}/vehicleDetect/plates",
+                                                   present="xml", data=ET.tostring(root, encoding="unicode"))
+                        result.extend(xml_items(raw, "Plate"))
+                    except Exception as channel_err:
+                        _LOGGER.debug("Channel ANPR history unavailable (%s)", type(channel_err).__name__)
                 if plate_filter:
                     result = [item for item in result if plate_filter in
                               str(item.get("licensePlate", item.get("plateNo", ""))).casefold()]
@@ -436,6 +533,10 @@ class ExplorerView(HomeAssistantView):
                     except ValueError:
                         return True
                 result = [item for item in result if in_range(item)]
+                ex.attach_images(result, user, entry.entry_id, channel, permission)
+                for item in result:
+                    if item.get("image", {}).get("previewToken"):
+                        item["previewToken"] = item.pop("image")["previewToken"]
                 for item in result:
                     item.pop("picURL", None)
                     plate = item.get("licensePlate") or item.get("plateNo")
@@ -540,6 +641,87 @@ class ExplorerSnapshotView(HomeAssistantView):
         return web.Response(body=ref["image"], content_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
+class ExplorerStreamView(HomeAssistantView):
+    """Serve HLS only to the authenticated user who opened the session."""
+
+    url = r"/api/hikvision_next/stream/{token}/{resource:.*}"
+    name = "api:hikvision_next:explorer:stream"
+    requires_auth = True
+
+    def __init__(self, explorer):
+        self.explorer = explorer
+
+    async def get(self, request, token, resource):
+        from homeassistant.components.stream import hls
+
+        ex = self.explorer
+        ex.prune()
+        session = ex.active.get(token)
+        user = request[KEY_HASS_USER]
+        if not session or session["user"].id != user.id:
+            raise web.HTTPNotFound()
+        permission = "live" if session["kind"] == "live" else "playback"
+        if not permitted(ex.data["policy"], user, session["channel"], permission, request.remote, session["entry"]):
+            raise web.HTTPForbidden()
+        sequence = part = ""
+        if resource == "master_playlist.m3u8":
+            view = hls.HlsMasterPlaylistView()
+        elif resource == "playlist.m3u8":
+            view = hls.HlsPlaylistView()
+        elif resource == "init.mp4":
+            view = hls.HlsInitView()
+        elif match := re.fullmatch(r"segment/(\d+)\.(\d+)\.m4s", resource):
+            sequence, part = match.groups()
+            view = hls.HlsPartView()
+        elif match := re.fullmatch(r"segment/(\d+)\.m4s", resource):
+            sequence = match.group(1)
+            view = hls.HlsSegmentView()
+        else:
+            raise web.HTTPNotFound()
+        session["seen"] = monotonic()
+        await session["worker"].start()
+        response = await view.handle(request, session["worker"], sequence, part)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+
+async def update_recorder_plate(hass, device, plate, group):
+    """Import a single explicit change after checking the exported list again."""
+    from .plate_list import plate_entries, read_plate_list, update_plate_list
+
+    if not device._auth_method:
+        await device._detect_auth_method()
+    url = device.get_isapi_url("Traffic/plateList")
+
+    async def export():
+        response = await device._session.get(url, auth=device._auth_method, timeout=30, follow_redirects=False)
+        response.raise_for_status()
+        if len(response.content) > 32 * 1024 * 1024:
+            raise ValueError("Plate list too large")
+        return response.content
+
+    original = await export()
+    await hass.async_add_executor_job(plate_entries, original)
+    updated, rows = await hass.async_add_executor_job(update_plate_list, original, plate, group)
+    expected = await hass.async_add_executor_job(plate_entries, updated)
+    latest = await export()
+    latest_rows = (await hass.async_add_executor_job(read_plate_list, latest))[3]
+    if latest_rows != rows:
+        raise web.HTTPConflict(reason="Recorder plate list changed. Refresh and try again.")
+    response = await device._session.put(url, content=updated, auth=device._auth_method,
+        headers={"Content-Type": "application/octet-stream"}, timeout=60, follow_redirects=False)
+    response.raise_for_status()
+    if response.content:
+        root = ET.fromstring(response.content)
+        status = next((n.text for n in root.iter() if n.tag.rsplit("}", 1)[-1] == "statusCode"), None)
+        if status != "1":
+            raise web.HTTPBadGateway(reason="Recorder rejected the plate list.")
+    verified = await export()
+    entries = await hass.async_add_executor_job(plate_entries, verified)
+    if any(entries.get(p) != g for p, g in expected.items()):
+        raise web.HTTPBadGateway(reason="Recorder update could not be verified.")
+
+
 async def text_search(device, payload):
     """Poll an AcuSeek task and release it after collecting the first page."""
     task = await json_request(device, "ContentMgmt/AsynSearchByTextTask", payload)
@@ -571,6 +753,7 @@ async def setup_explorer(hass):
     hass.http.register_view(ExplorerView(ex))
     hass.http.register_view(ExplorerImageView(ex))
     hass.http.register_view(ExplorerSnapshotView(ex))
+    hass.http.register_view(ExplorerStreamView(ex))
     await hass.http.async_register_static_paths([
         StaticPathConfig("/hik-assistant-static", hass.config.path("custom_components", DOMAIN, "frontend"), False)
     ])

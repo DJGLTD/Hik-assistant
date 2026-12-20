@@ -12,11 +12,11 @@ Add the integration under Settings → Devices & services. The **Hik Assistant**
 
 * Select a recorder and channel, then a time range of up to 24 hours.
 * AcuSeek submits a text task and polls its status. Select **Search similar** on a result to submit its image to the recorder's face, person or vehicle search API. Availability depends on the recorder's search engines.
-* ANPR reviews incoming recorder alerts and queries the channel's traffic history where supported. Review labels are saved in Home Assistant and broadcast as `hikvision_next_plate_mark` in real time. They do not modify NVR allowlists or blocklists. Incoming history retains the most recent 5,000 alerts.
-* Recordings search offers playback through Home Assistant's stream component. Live view also uses HLS.
+* ANPR searches the recorder's event index, with a channel-history fallback and incoming alerts. Review labels are saved in Home Assistant and broadcast as `hikvision_next_plate_mark` in real time. Administrators can explicitly update the recorder-wide allowlist or blocklist. The update preserves the exported list, checks for concurrent changes and verifies the import. Recorder lists can affect connected access-control rules. Incoming history retains the most recent 5,000 alerts.
+* Recordings search offers playback through Home Assistant's stream component. Live view also uses HLS with authenticated, user-bound requests.
 * The activity screen records explorer searches, marks and viewing sessions. It refreshes every ten seconds and retains the most recent 1,000 records.
 
-**Preview limitations** The supplied DS-7732NXI-I4/16P/VPro accepts video search requests and advertises search capabilities. Text-task submission timed out during inspection. Picture search and playback have yet to be validated end to end on that recorder. Its picture search and channel traffic-history endpoints rejected the tested requests, so ANPR history on this model depends on incoming alerts. Firmware may require different request fields. Image previews depend on device-provided ISAPI paths. Only the first search result page is returned.
+**Preview limitations** The supplied DS-7732NXI-I4/16P/VPro accepts video and ANPR event searches. A 24-hour ANPR query returned no matches. Its exported XLS template was tested in memory, and the write path was tested against a simulated recorder. A live list import has yet to be verified. Text-task submission timed out during inspection. Picture search and playback have yet to be validated end to end on that recorder. Firmware may require different request fields. Image previews depend on device-provided paths. AcuSeek and AcuSearch return the first result page, and ANPR searches examine up to 500 recorder events.
 
 ## Access policy
 
@@ -38,7 +38,7 @@ The explorer defaults to administrators. An administrator can load and save a JS
 
 Unlisted administrators retain access. Other unlisted users have no explorer access. A listed user receives only the permissions specified. Local access uses the HTTP peer address as interpreted by Home Assistant. Configure trusted proxies correctly and avoid treating a proxy address as a local client.
 
-**Security scope** These rules govern the explorer API. Home Assistant camera entities, existing services, other dashboards, direct NVR access and previously issued HLS URLs are outside this policy. HLS links are bearer URLs and streams may remain available for up to five minutes. Use Home Assistant's own user permissions, network controls and NVR accounts for broader protection. Activity measures explorer requests and browser heartbeats. It cannot identify everyone who opens a shared stream URL or accesses the NVR directly. Protect the stored audit history, which includes search text and plate labels.
+**Security scope** Saving policy with **Restrict native camera entities to the Hik Assistant panel** enabled disables native camera streams and snapshots from this integration. The panel provides the permitted streams and snapshots. Its HLS requests require the opening user's Home Assistant authentication and recheck the network policy. Disable this setting to retain native camera entity access, which bypasses panel rules. Other integrations, administrator services and direct NVR access remain outside this policy. Activity records panel sessions and searches. Protect the stored audit history, which includes search text and plate labels.
 
 ## Presence notifications
 

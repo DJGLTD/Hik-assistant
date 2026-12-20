@@ -91,6 +91,15 @@ class HikAssistantPanel extends HTMLElement {
       this.button(actions, label, () => this.search(action));
     }
     this.button(actions, "Live view", async () => this.watch(await this.api("live")));
+    if (this._hass.user?.is_admin) {
+      const list = this.el("details", undefined, this.searchArea);
+      this.el("summary", "Recorder plate list", list);
+      const plate = this.field(list, "Plate number");
+      const group = this.el("select", undefined, list);
+      this.el("option", "NVR allowlist", group).value = "1";
+      this.el("option", "NVR blocklist", group).value = "0";
+      this.button(list, "Update NVR list", () => this.updateNvrList(plate.value, Number(group.value)));
+    }
     this.video = this.el("video", undefined, main);
     this.video.controls = true;
     this.video.playsInline = true;
@@ -192,6 +201,10 @@ class HikAssistantPanel extends HTMLElement {
           const img = this.el("img", undefined, card);
           img.alt = "ANPR event";
           this.loadImage(img, item.snapshotToken, "snapshot");
+        } else if (item.previewToken) {
+          const img = this.el("img", undefined, card);
+          img.alt = "ANPR event";
+          this.loadImage(img, item.previewToken);
         }
         const label = this.field(card, "Review label");
         label.value = item.label || "";
@@ -199,6 +212,14 @@ class HikAssistantPanel extends HTMLElement {
           await this.api("mark", {plate, label:label.value});
           await this.search("plates");
         });
+        if (this._hass.user?.is_admin) {
+          const group = this.el("select", undefined, card);
+          this.el("option", "NVR allowlist", group).value = "1";
+          this.el("option", "NVR blocklist", group).value = "0";
+          this.button(card, "Update NVR list", async () => {
+            if (await this.updateNvrList(plate, Number(group.value))) await this.search("plates");
+          });
+        }
       }
       if (!items.length) this.el("p", "No plates found in this period.", this.results);
       this.button(this.results, "Show review marks", () => this.search("marks"));
@@ -235,12 +256,18 @@ class HikAssistantPanel extends HTMLElement {
   }
   async loadImage(img, token, kind = "image") {
     try {
-      const response = await this._hass.auth.fetchWithAuth("/api/hikvision_next/explorer/" + kind + "/" + token);
+      const response = await this._hass.fetchWithAuth("/api/hikvision_next/explorer/" + kind + "/" + token);
       if (!response.ok) { img.remove(); return; }
       const url = URL.createObjectURL(await response.blob());
       img.onload = () => URL.revokeObjectURL(url);
       img.src = url;
     } catch (_) {}
+  }
+  async updateNvrList(plate, group) {
+    if (!plate.trim()) throw new Error("Enter a plate number.");
+    if (!window.confirm("Update the recorder-wide plate list? This can affect connected access-control rules.")) return false;
+    await this.api("nvr_mark", {plate, group});
+    return true;
   }
   async endWatch() {
     clearInterval(this.heartbeat);
@@ -256,20 +283,35 @@ class HikAssistantPanel extends HTMLElement {
     this.heartbeat = setInterval(() => this.api("heartbeat", {token}).catch(() => this.endWatch()), 10000);
     this.video.onended = () => this.endWatch();
     if (this.hls) this.hls.destroy();
-    if (this.video.canPlayType("application/vnd.apple.mpegurl")) {
-      this.video.src = url;
-    } else {
-      if (!window.Hls) {
-        await new Promise((resolve, reject) => {
-          const script = document.createElement("script");
-          script.src = "/hik-assistant-static/hls.light.min.js";
-          script.onload = resolve; script.onerror = reject; document.head.append(script);
-        });
-      }
-      this.hls = new window.Hls();
-      this.hls.loadSource(url);
-      this.hls.attachMedia(this.video);
+    if (!window.Hls) {
+      await new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = "/hik-assistant-static/hls.light.min.js";
+        script.onload = resolve; script.onerror = reject; document.head.append(script);
+      });
     }
+    if (!window.Hls.isSupported()) {
+      await this.endWatch();
+      throw new Error("This browser does not support authenticated HLS playback.");
+    }
+    this.hls = new window.Hls({xhrSetup: async (xhr, target) => {
+      const dest = new URL(target, location.href);
+      if (dest.origin !== location.origin || !dest.pathname.startsWith("/api/hikvision_next/stream/")) {
+        throw new Error("Unexpected stream URL");
+      }
+      const auth = this._hass.auth;
+      if (auth.expired) await auth.refreshAccessToken();
+      if (!xhr.readyState) xhr.open("GET", target, true);
+      xhr.setRequestHeader("Authorization", "Bearer " + auth.accessToken);
+    }});
+    this.hls.on(window.Hls.Events.ERROR, (_, data) => {
+      if (data.fatal) {
+        this.status.textContent = "Stream unavailable or access revoked.";
+        this.endWatch();
+      }
+    });
+    this.hls.loadSource(url);
+    this.hls.attachMedia(this.video);
     this.video.play().catch(() => {});
   }
   settings(main) {
@@ -286,6 +328,16 @@ class HikAssistantPanel extends HTMLElement {
       form.replaceChildren();
       const networks = this.field(form, "Local networks (CIDR, comma separated)");
       networks.value = (data.policy.local_networks || []).join(", ");
+      const enforce = this.field(form, "Restrict native camera entities to the Hik Assistant panel", "checkbox");
+      enforce.checked = data.policy.enforce_panel_only ?? true;
+      const setEnforcement = () => {
+        const p = JSON.parse(editor.value);
+        p.enforce_panel_only = enforce.checked;
+        editor.value = JSON.stringify(p, null, 2);
+      };
+      enforce.onchange = setEnforcement;
+      setEnforcement();
+      this.el("p", "When enabled, native camera entities cannot stream or return snapshots. Use this panel for controlled access.", form);
       const user = this.el("select", undefined, form);
       const camera = this.el("select", undefined, form);
       for (const u of users) this.el("option", u.name || u.id, user).value = u.id;
