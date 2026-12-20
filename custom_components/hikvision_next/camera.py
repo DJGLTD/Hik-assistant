@@ -68,7 +68,7 @@ class HikvisionCamera(Camera):
         if not explorer:
             return False
         policy = explorer.data.get("policy", {})
-        return policy.get("enforce_panel_only", bool(policy.get("users")))
+        return policy.get("enforce_panel_only", True)
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()

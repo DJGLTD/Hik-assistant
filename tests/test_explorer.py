@@ -274,6 +274,9 @@ def test_native_camera_policy_defaults_to_panel_when_users_are_configured():
         data={"policy": {"users": {"alice": {}}}})})
     camera = SimpleNamespace(hass=hass)
     assert HikvisionCamera.panel_only(camera)
+    hass.data["hikvision_next_explorer"].data["policy"] = {}
+    assert HikvisionCamera.panel_only(camera)
+    hass.data["hikvision_next_explorer"].data["policy"]["users"] = {"alice": {}}
     hass.data["hikvision_next_explorer"].data["policy"]["enforce_panel_only"] = False
     assert not HikvisionCamera.panel_only(camera)
 

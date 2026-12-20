@@ -16,8 +16,14 @@ from tests.conftest import TEST_HOST
 import homeassistant.helpers.entity_registry as er
 
 
+@pytest.fixture
+def native_camera_access(hass, init_integration):
+    """Exercise the explicitly enabled native camera compatibility mode."""
+    hass.data["hikvision_next_explorer"].data["policy"]["enforce_panel_only"] = False
+
+
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
-async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, monkeypatch) -> None:
+async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, monkeypatch, native_camera_access) -> None:
     """Test camera initialization."""
 
     assert len(hass.states.async_entity_ids(CAMERA_DOMAIN)) == 3
@@ -49,7 +55,7 @@ async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, mo
 
 @respx.mock
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
-async def test_camera_snapshot(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
+async def test_camera_snapshot(hass: HomeAssistant, init_integration: MockConfigEntry, native_camera_access) -> None:
     """Test camera snapshot."""
 
     entity_id = "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101"
@@ -63,7 +69,7 @@ async def test_camera_snapshot(hass: HomeAssistant, init_integration: MockConfig
 
 @respx.mock
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
-async def test_camera_snapshot_device_error(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
+async def test_camera_snapshot_device_error(hass: HomeAssistant, init_integration: MockConfigEntry, native_camera_access) -> None:
     """Test camera snapshot with 2 attempts."""
 
     entity_id = "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101"
@@ -83,7 +89,7 @@ async def test_camera_snapshot_device_error(hass: HomeAssistant, init_integratio
 
 @respx.mock
 @pytest.mark.parametrize("init_integration", ["DS-7616NI-Q2"], indirect=True)
-async def test_camera_snapshot_alternate_url(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
+async def test_camera_snapshot_alternate_url(hass: HomeAssistant, init_integration: MockConfigEntry, native_camera_access) -> None:
     """Test camera snapshot with alternate url."""
 
     entity_id = "camera.ds_7616ni_q2_00p0000000000ccrre00000000wcvu_101"
@@ -116,7 +122,7 @@ device_data = {
 }
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2", "DS-7616NI-Q2"], indirect=True)
-async def test_camera_stream_info(hass: HomeAssistant, init_integration: MockConfigEntry, monkeypatch) -> None:
+async def test_camera_stream_info(hass: HomeAssistant, init_integration: MockConfigEntry, monkeypatch, native_camera_access) -> None:
     """Test camera snapshot with alternate url."""
 
     data = device_data[init_integration.title]

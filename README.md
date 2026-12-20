@@ -39,7 +39,7 @@ The explorer defaults to administrators. An administrator can load and save a JS
 
 Unlisted administrators retain access. Other unlisted users have no explorer access. A listed user receives only the permissions specified. Local access uses the HTTP peer address as interpreted by Home Assistant. Configure trusted proxies correctly and avoid treating a proxy address as a local client.
 
-**Security scope** Saving policy with **Restrict native camera entities to the Hik Assistant panel** enabled disables native camera streams and snapshots from this integration. The panel provides the permitted streams and snapshots. Its HLS requests require the opening user's Home Assistant authentication and recheck the network policy. Disable this setting to retain native camera entity access, which bypasses panel rules. Other integrations, administrator services and direct NVR access remain outside this policy. Activity records panel sessions and searches. Protect the stored audit history, which includes search text and plate labels.
+**Security scope** **Restrict native camera entities to the Hik Assistant panel** is enabled by default. This disables native camera streams and snapshots from this integration. The panel provides the permitted streams and snapshots. Its HLS requests require the opening user's Home Assistant authentication and recheck the network policy. Disable this setting to retain native camera entity access, which bypasses panel rules and auditing. Other integrations, administrator services and direct NVR access remain outside this policy. Activity records panel sessions and searches. Protect the stored audit history, which includes search text and plate labels.
 
 ## Presence notifications
 
