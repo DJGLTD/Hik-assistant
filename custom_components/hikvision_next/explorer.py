@@ -116,6 +116,36 @@ def restrict_search_results(value, channels):
     return value
 
 
+def normalize_search_rows(result, channels, kind=None):
+    """Normalize recorder result variants and keep only identifiable allowed channels."""
+    if not isinstance(result, dict):
+        return {}
+    result = dict(result)
+    for key in ("matchResults", "targetInfo", "targets"):
+        if key not in result:
+            continue
+        rows = result[key]
+        rows = [rows] if isinstance(rows, dict) else rows
+        if not isinstance(rows, list):
+            result[key] = []
+            continue
+        safe_rows = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            channel = row.get("channelID", row.get("channel", row.get("monitorPointIndexCode")))
+            if not str(channel).isdigit() or int(channel) not in channels:
+                continue
+            row = {**row, "channelID": int(channel)}
+            if kind and not row.get("targetType"):
+                row["targetType"] = kind
+            if not row.get("targetRect") and row.get("rect"):
+                row["targetRect"] = row["rect"]
+            safe_rows.append(row)
+        result[key] = safe_rows
+    return result
+
+
 async def json_request(device, path, payload):
     """Send a JSON request without logging search terms."""
     if not device._auth_method:
@@ -299,11 +329,11 @@ async def picture_search(device, ref, channels, start, end):
     image = ref.get("image")
     image_url = ""
     if image is None:
-        path = ref["path"]
-        if not (path.startswith("/ISAPI/") or path == "/picture" or path.startswith("/picture?")
-                or path.startswith("/picture/")):
+        image_path = ref["path"]
+        if not (image_path.startswith("/ISAPI/") or image_path == "/picture" or image_path.startswith("/picture?")
+                or image_path.startswith("/picture/")):
             raise ValueError("Invalid recorder image path")
-        image_url = device.host.rstrip("/") + path
+        image_url = device.host.rstrip("/") + image_path
     times = {"startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}
     rect = ref["target"].get("rect") or {"x": 0, "y": 0, "width": 0, "height": 0}
     if kind == "face":
@@ -897,6 +927,7 @@ class ExplorerView(HomeAssistantView):
                 raise ValueError("Unknown action")
             if action in ("seek", "search"):
                 target = ref.get("target") if action == "search" else None
+                result = normalize_search_rows(result, set(channels), target.get("type") if target else None)
                 result = restrict_search_results(result, set(channels))
                 ex.attach_images(result, user, entry.entry_id, channel, permission, target, set(channels))
             return web.json_response({"result": result})

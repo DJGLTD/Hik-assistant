@@ -154,6 +154,16 @@ def test_search_results_respect_selected_channels():
         "matchResults": [{"channelID": "1"}, {"channelID": 3}]}
 
 
+def test_picture_results_normalize_channel_and_type():
+    result = explorer.normalize_search_rows({"targets": [
+        {"channel": "2", "rect": {"x": 10}, "picUrl": "/picture?id=1"},
+        {"monitorPointIndexCode": "3"}, {"picUrl": "/picture?id=2"},
+    ]}, {2}, "face")
+    assert result["targets"] == [{"channel": "2", "channelID": 2, "targetType": "face",
+                                  "rect": {"x": 10}, "targetRect": {"x": 10},
+                                  "picUrl": "/picture?id=1"}]
+
+
 def test_encrypted_nal_round_trip():
     from aiohikvision.services.crypto import cipher_key
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -255,6 +265,12 @@ async def test_picture_search_uses_recorder_url_for_indexed_images(kind):
 
     async def handler(request):
         assert request.method == "POST"
+        endpoint = {
+            "human": "/ISAPI/Intelligent/humanRecognition/searchByPic",
+            "face": "/ISAPI/SDT/Face/searchByPic",
+            "vehicle": "/ISAPI/Intelligent/vehicleRecognition/searchByPic/async",
+        }
+        assert request.url.path == endpoint[kind]
         payload = json.loads(await request.aread())
         url = "http://recorder/picture?id=1"
         if kind == "human":
