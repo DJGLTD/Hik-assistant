@@ -73,7 +73,9 @@ class HikvisionDevice(ISAPIClient):
         code = self.entry.options.get("verification_code") if self.entry else None
         from .live_relay import LiveRelay
 
-        if code and stream.codec.lower() not in ("h264", "h.264", "avc", "h265", "h.265", "hevc"):
+        if code and stream.codec.lower() not in (
+            "h264", "h.264", "avc", "h264+", "h.264+", "h265", "h.265", "hevc", "h265+", "h.265+"
+        ):
             raise ValueError("Encrypted streaming requires H.264 or H.265")
         relay = self.live_relays.get(stream.id)
         if relay is None:

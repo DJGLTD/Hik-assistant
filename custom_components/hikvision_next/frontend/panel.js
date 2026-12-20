@@ -13,9 +13,15 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   async api(action, extra = {}) {
-    return this._hass.callApi("POST", "hikvision_next/explorer", {
-      action, entry: this.entry?.value, channel: Number(this.channel?.value), ...extra
+    const response = await this._hass.fetchWithAuth("/api/hikvision_next/explorer", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({
+      action, entry: this.entry?.value, channel: Number(this.channel?.value),
+      compatible: this.compatible?.checked ?? true, ...extra
+      })
     });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `Request failed (HTTP ${response.status}).`);
+    return data;
   }
   el(tag, text, parent) {
     const node = document.createElement(tag);
@@ -68,6 +74,9 @@ class HikAssistantPanel extends HTMLElement {
     this.el("h2", "Camera", controls);
     this.entry = this.el("select", undefined, controls);
     this.channel = this.el("select", undefined, controls);
+    this.compatible = this.field(controls, "Browser-compatible H.264 (uses CPU)", "checkbox");
+    const media = window.MediaSource || window.ManagedMediaSource;
+    this.compatible.checked = !media?.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"');
     this.status = this.el("p", "", controls);
     this.entry.onchange = () => this.channels();
     this.searchArea = this.el("section", undefined, main);
@@ -81,9 +90,14 @@ class HikAssistantPanel extends HTMLElement {
     this.text = this.field(this.searchArea, "AcuSeek description");
     const typeLabel = this.el("label", "AcuSeek target", this.searchArea);
     this.targetType = this.el("select", undefined, typeLabel);
-    for (const type of ["all", "human", "vehicle", "face"]) {
+    for (const type of ["all", "human", "vehicle", "nonmotorVehicle", "item", "animal"]) {
       this.el("option", type, this.targetType).value = type;
     }
+    const channelLabel = this.el("label", "Intelligent search cameras", this.searchArea);
+    this.searchChannels = this.el("select", undefined, channelLabel);
+    this.searchChannels.multiple = true;
+    this.searchChannels.size = 4;
+    this.channel.onchange = () => this.searchCameraOptions();
     this.imageSelection = this.el("p", "Select Search similar on a result to use AcuSearch.", this.searchArea);
     this.plateFilter = this.field(this.searchArea, "ANPR plate filter");
     const actions = this.el("div", undefined, this.searchArea);
@@ -157,6 +171,18 @@ class HikAssistantPanel extends HTMLElement {
     this.channel.replaceChildren();
     const d = this.devices?.find(x => x.id === this.entry.value);
     for (const c of d?.cameras || []) this.el("option", c.name, this.channel).value = c.id;
+    this.searchCameraOptions();
+  }
+  searchCameraOptions() {
+    if (!this.searchChannels) return;
+    this.searchChannels.replaceChildren();
+    const d = this.devices?.find(x => x.id === this.entry.value);
+    for (const c of d?.cameras || []) {
+      if (!c.permissions?.some(p => p === "acuseek" || p === "acusearch")) continue;
+      const option = this.el("option", c.name, this.searchChannels);
+      option.value = c.id;
+      option.selected = String(c.id) === this.channel.value;
+    }
   }
   range() {
     return {start: new Date(this.start.value).toISOString(), end: new Date(this.end.value).toISOString(),
@@ -175,7 +201,14 @@ class HikAssistantPanel extends HTMLElement {
     this.showingMarks = action === "marks";
     this.showingPlates = action === "plates";
     const range = this.range();
-    const data = await this.api(action, range);
+    const extra = {...range};
+    if (action === "seek" || action === "search") {
+      const channels = [...this.searchChannels.selectedOptions].map(o => Number(o.value));
+      if (!channels.length) throw new Error("Select at least one intelligent search camera.");
+      extra.channel = channels[0];
+      extra.channels = channels;
+    }
+    const data = await this.api(action, extra);
     this.results.replaceChildren();
     this.el("h2", "Results", this.results);
     const items = action === "marks" ? data.marks : data.result;

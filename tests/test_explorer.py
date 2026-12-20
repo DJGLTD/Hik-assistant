@@ -1,7 +1,7 @@
 """Tests for CCTV access rules and search construction."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from io import BytesIO
 import asyncio
 from xml.etree import ElementTree as ET
@@ -65,6 +65,25 @@ async def test_text_task_polls_and_releases(monkeypatch):
     assert request.await_args_list[-1].args[1] == "ContentMgmt/DeleteAsynSearchByTextTask"
 
 
+async def test_text_search_collects_multiple_pages(monkeypatch):
+    request = AsyncMock(side_effect=[
+        {"taskID": "task"},
+        {"runStatus": "completed", "totalMatches": 101, "matchResults": [{"channelID": 1}] * 100},
+        {"matchResults": [{"channelID": 2}]},
+        {},
+    ])
+    monkeypatch.setattr(explorer, "json_request", request)
+    result = await explorer.text_search(object(), {"text": "person"})
+    assert len(result["matchResults"]) == 101
+    assert request.await_args_list[2].args[2]["searchResultPosition"] == 101
+
+
+def test_search_results_respect_selected_channels():
+    result = {"matchResults": [{"channelID": "1"}, {"channelID": 2}, {"channelID": 3}]}
+    assert explorer.restrict_search_results(result, {1, 3}) == {
+        "matchResults": [{"channelID": "1"}, {"channelID": 3}]}
+
+
 def test_encrypted_nal_round_trip():
     from aiohikvision.services.crypto import cipher_key
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -102,6 +121,24 @@ def test_encrypted_hevc_fragment_round_trip():
     assert decryptor.nal(wrapped) == header + body
 
 
+async def test_transcode_relay_checks_token_and_streams(monkeypatch):
+    from custom_components.hikvision_next.transcode import TranscodeRelay
+
+    relay = TranscodeRelay("ffmpeg", "rtsp://127.0.0.1/source")
+    reader = SimpleNamespace(readuntil=AsyncMock(return_value=b"GET /wrong HTTP/1.1\r\n\r\n"))
+    writer = SimpleNamespace(write=Mock(), drain=AsyncMock(), close=Mock(), wait_closed=AsyncMock())
+    process = SimpleNamespace(returncode=0, stdout=SimpleNamespace(read=AsyncMock(side_effect=[b"ts", b""])))
+    spawn = AsyncMock(return_value=process)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    await relay._accept(reader, writer)
+    spawn.assert_not_awaited()
+    reader.readuntil.return_value = f"GET /{relay.token} HTTP/1.1\r\n\r\n".encode()
+    await relay._accept(reader, writer)
+    assert spawn.await_args.args[0] == "ffmpeg"
+    assert "-c:v" in spawn.await_args.args and "libx264" in spawn.await_args.args
+    assert writer.write.call_args.args[0] == b"ts"
+
+
 def test_playback_uses_recorder_and_requested_window():
     device = SimpleNamespace(device_info=SimpleNamespace(ip_address="192.0.2.10"),
                              rtsp_port_forced=554, username="user", password="p@ss")
@@ -137,7 +174,7 @@ async def test_picture_search_uses_multipart_and_cleans_up():
                                  get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
         start = parse_time("2026-01-01T12:00:00Z")
         result = await explorer.picture_search(device, {"path": "/ISAPI/image",
-            "target": {"type": "human", "rect": None}}, 1, start, start.replace(minute=1))
+            "target": {"type": "human", "rect": None}}, [1], start, start.replace(minute=1))
     assert result == {"targetInfo": []}
     assert calls[-1][0] == "DELETE"
 
