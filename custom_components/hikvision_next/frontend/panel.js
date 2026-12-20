@@ -110,7 +110,9 @@ class HikAssistantPanel extends HTMLElement {
       this.seekStatus.textContent = "Consent: " + status.consent +
         " · Languages: " + status.languages.join(", ") +
         " · Maximum cameras: " + status.maxChannels +
-        " · Maximum text length: " + status.maxText;
+        " · Maximum text length: " + status.maxText +
+        " · Camera engines: " + (status.engines === null ? "unavailable" :
+          status.engines.map(e => e.mode + " (" + e.state + ")").join(", ") || "none assigned");
       this.text.maxLength = status.maxText;
     });
     this.seekStatus = this.el("p", "", this.searchArea);

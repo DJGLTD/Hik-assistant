@@ -71,14 +71,27 @@ async def test_seek_capabilities_reads_consent_and_limits():
             return httpx.Response(200, json={"AsynSearchByTextTaskCap": {
                 "language": {"@opt": ["English"]}, "type": {"@opt": ["human"]},
                 "channelList": {"@max": 8}, "text": {"@max": 128}}})
+        if "analysisEngines" in request.url.path:
+            return httpx.Response(200, content=b"<AnalysisEngineList><AnalysisEngine>"
+                b"<mode>openSearch</mode><state>analyzing</state><ChannelInfoList>"
+                b"<ChannelInfo><id>1</id></ChannelInfo></ChannelInfoList></AnalysisEngine>"
+                b"</AnalysisEngineList>")
         return httpx.Response(200, json={"authorizeState": "authorized"})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
                                  get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
-        result = await explorer.seek_capabilities(device)
+        result = await explorer.seek_capabilities(device, 1)
     assert result == {"consent": "authorized", "languages": ["English"], "types": ["human"],
-                      "maxChannels": 8, "maxText": 128}
+                      "maxChannels": 8, "maxText": 128,
+                      "engines": [{"mode": "openSearch", "state": "analyzing"}]}
+
+
+def test_engine_states_are_scoped_to_channel():
+    raw = b"<AnalysisEngineList><AnalysisEngine><mode>openSearch</mode><state>analyzing</state>" \
+          b"<ChannelInfoList><ChannelInfo><id>1</id></ChannelInfo></ChannelInfoList>" \
+          b"</AnalysisEngine></AnalysisEngineList>"
+    assert explorer.analysis_engine_states(raw, 2) == []
 
 
 async def test_seek_model_error_is_actionable():

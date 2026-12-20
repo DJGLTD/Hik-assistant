@@ -131,7 +131,27 @@ async def json_request(device, path, payload):
     return response.json()
 
 
-async def seek_capabilities(device):
+def analysis_engine_states(raw, channel):
+    """Read engine modes assigned to one channel from the recorder's XML."""
+    root = ET.fromstring(raw)
+    states = []
+    for engine in root.iter():
+        if engine.tag.rsplit("}", 1)[-1] != "AnalysisEngine":
+            continue
+        fields = {node.tag.rsplit("}", 1)[-1]: node.text for node in engine
+                  if len(node) == 0}
+        for info in engine.iter():
+            if info.tag.rsplit("}", 1)[-1] != "ChannelInfo":
+                continue
+            channel_id = next((node.text for node in info
+                               if node.tag.rsplit("}", 1)[-1] == "id"), None)
+            if str(channel_id) == str(channel):
+                states.append({"mode": fields.get("mode"), "state": fields.get("state")})
+                break
+    return states
+
+
+async def seek_capabilities(device, channel):
     """Read the recorder's AcuSeek limits and consent state without changing them."""
     if not device._auth_method:
         await device._detect_auth_method()
@@ -147,10 +167,17 @@ async def seek_capabilities(device):
         state = consent.get("authorizeState", "unknown")
     except (httpx.HTTPError, ValueError):
         state = "unavailable"
+    try:
+        response = await device._session.get(device.get_isapi_url("Intelligent/analysisEngines"),
+            auth=device._auth_method, timeout=15, follow_redirects=False)
+        response.raise_for_status()
+        engines = analysis_engine_states(response.content, channel)
+    except (httpx.HTTPError, ValueError, ET.ParseError):
+        engines = None
     return {"consent": state, "languages": limits.get("language", {}).get("@opt", []),
             "types": limits.get("type", {}).get("@opt", []),
             "maxChannels": limits.get("channelList", {}).get("@max", 32),
-            "maxText": limits.get("text", {}).get("@max", 256)}
+            "maxText": limits.get("text", {}).get("@max", 256), "engines": engines}
 
 
 async def recorder_plates(device, channel, start, end):
@@ -544,7 +571,7 @@ class ExplorerView(HomeAssistantView):
             if not permitted(ex.data["policy"], user, channel, permission, request.remote, entry.entry_id):
                 raise web.HTTPForbidden()
             if action == "seek_status":
-                return web.json_response(await seek_capabilities(device))
+                return web.json_response(await seek_capabilities(device, channel))
             channels = [channel]
             if action in ("seek", "search"):
                 requested = body.get("channels", [channel])
