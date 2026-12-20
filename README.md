@@ -4,6 +4,8 @@ Home Assistant integration for Hikvision NVRs and IP cameras, based on [Hikvisio
 
 ## Installation
 
+If the original Hikvision Next integration is already configured, the Home Assistant Marketplace may refuse installation because both packages use `hikvision_next`. Back up the configuration and registries, then replace only `custom_components/hikvision_next` with the directory from this repository and restart Home Assistant. Existing config entries and entity IDs are retained. The Marketplace may continue to list the original package as installed, so avoid updating it there and install future Hik Assistant releases manually until ownership can be migrated without deleting the entries.
+
 Add this repository as a custom **Integration** repository in HACS, install Hik Assistant and restart Home Assistant. For manual installation copy `custom_components/hikvision_next` into your Home Assistant configuration directory. Remove any competing installation of Hikvision Next first. Existing config entries use the same domain.
 
 The published versions are prereleases. Enable **Show beta versions** in the HACS integration download dialog to select one.

@@ -76,6 +76,16 @@ async def test_async_setup_entry_nvr(hass: HomeAssistant, init_integration: Mock
     assert capabilities.support_event_mutex_checking is False
     assert capabilities.support_holiday_mode is True
 
+    # Camera device links must use the registered recorder ID on current HA.
+    assert device.registry_device_id
+    camera_info = device.hass_device_info(device.cameras[0].id)
+    if hasattr(camera_info, "as_dict"):
+        camera_info = camera_info.as_dict()
+    if "via_device_id" in camera_info:
+        assert camera_info["via_device_id"] == device.registry_device_id
+    else:
+        assert camera_info["via_device"] == (DOMAIN, device_info.serial_no)
+
     # test successful unload
     await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()

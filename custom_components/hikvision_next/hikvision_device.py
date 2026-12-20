@@ -67,6 +67,7 @@ class HikvisionDevice(ISAPIClient):
 
         self.events_info: list[EventInfo] = []
         self.live_relays = {}
+        self.registry_device_id = None
 
     async def async_stream_source(self, stream):
         """Return a loopback RTSP relay for authenticated or encrypted streams."""
@@ -144,13 +145,20 @@ class HikvisionDevice(ISAPIClient):
             camera_info = self.get_camera_by_id(camera_id)
             is_ip_camera = isinstance(camera_info, IPCamera)
 
+            parent = {}
+            if self.device_info.is_nvr:
+                if "via_device_id" in getattr(DeviceInfo, "__annotations__", {}):
+                    if self.registry_device_id:
+                        parent["via_device_id"] = self.registry_device_id
+                else:
+                    parent["via_device"] = (DOMAIN, self.device_info.serial_no)
             return DeviceInfo(
                 manufacturer=self.device_info.manufacturer,
                 identifiers={(DOMAIN, camera_info.serial_no)},
                 model=camera_info.model,
                 name=camera_info.name,
                 sw_version=camera_info.firmware if is_ip_camera else "Unknown",
-                via_device=(DOMAIN, self.device_info.serial_no) if self.device_info.is_nvr else None,
+                **parent,
             )
 
     def get_device_event_capabilities(
