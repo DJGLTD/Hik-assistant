@@ -34,18 +34,21 @@
   context.fillRect(260, 75, 110, 220);
   const image = new Promise(resolve => frame.toBlob(resolve, "image/jpeg"));
   const device = {id:"recorder", name:"Test recorder", cameras:[
-    {id:1, name:"Entrance", permissions:["live","playback","anpr","mark","acuseek","acusearch"]},
+    {id:1, name:"Entrance", permissions:["live","playback","ptz","anpr","mark","acuseek","acusearch"]},
     {id:2, name:"Garden", permissions:["live","playback","acusearch"]}]};
   const hass = {
     user:{id:"tester", is_admin:true},
     connection:{subscribeEvents:async () => () => {}},
     callWS:async () => [{id:"tester", name:"Tester"}],
     fetchWithAuth:async (url, options) => {
+      if (url.includes("/explorer/preview/")) return new Response(await image, {
+        headers:{"Content-Type":"image/jpeg","X-Preview-Time":new Date().toISOString()}});
       if (url.includes("/explorer/image/")) return new Response(await image, {headers:{"Content-Type":"image/jpeg"}});
       const body = JSON.parse(options.body);
       const results = {
         devices:{devices:[device],user_id:"tester"},
         events:{result:[{time:"2026-01-01T12:00:00Z",type:"peopleDetection"}]},
+        ptz_status:{supported:true,presets:[{id:"1",name:"Entrance"}]},
         capture:{token:"test-frame"}, search:{result:{matchResults:[]}},
         seek:{result:{matchResults:[]}}, plates:{result:[{licensePlate:"TEST123",picTime:"2026-01-01T12:00:30Z"}]},
         recordings:{result:[{startTime:"2026-01-01T12:00:00Z",endTime:"2026-01-01T12:01:00Z"}]},

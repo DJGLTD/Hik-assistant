@@ -504,6 +504,43 @@ async def test_human_model_normalizes_panel_rectangle():
             {"x": 100, "y": 200, "width": 300, "height": 400}) == "model"
 
 
+async def test_camera_preview_is_shared_and_refreshed_hourly(monkeypatch):
+    from types import SimpleNamespace
+    clock = [100.0]
+    monkeypatch.setattr(explorer, "monotonic", lambda: clock[0])
+    fetch = AsyncMock(return_value=b"\xff\xd8image")
+    camera = SimpleNamespace(streams=["substream"])
+    device = SimpleNamespace(get_camera_by_id=lambda _: camera, get_camera_image=fetch)
+    entry = SimpleNamespace(entry_id="rec", runtime_data=device)
+    ex = explorer.Explorer.__new__(explorer.Explorer)
+    ex.preview_cache, ex.preview_locks, ex.ptz_locks = {}, {}, {}
+    first, second = await asyncio.gather(ex.preview(entry, 1), ex.preview(entry, 1))
+    assert first == second and fetch.await_count == 1
+    clock[0] += 3600
+    await ex.preview(entry, 1)
+    assert fetch.await_count == 2
+    ex.clear_previews("rec")
+    assert not ex.preview_cache and not ex.preview_locks
+
+
+async def test_ptz_stops_after_failed_command():
+    device = SimpleNamespace(request=AsyncMock(side_effect=[ValueError("failed"),
+        '<ResponseStatus><statusCode>1</statusCode></ResponseStatus>']))
+    with pytest.raises(ValueError, match="failed"):
+        await explorer.move_ptz(device, 2, "left", asyncio.Lock())
+    calls = device.request.await_args_list
+    assert len(calls) == 2
+    assert "<pan>-40</pan>" in calls[0].kwargs["data"]
+    assert "<pan>0</pan>" in calls[1].kwargs["data"]
+
+
+def test_ptz_has_separate_permission():
+    user = SimpleNamespace(id="alice", is_admin=False)
+    policy = {"users": {"alice": {"rec:1": {"remote": ["live"]}}}}
+    assert explorer.permitted(policy, user, 1, "live", "203.0.113.1", "rec")
+    assert not explorer.permitted(policy, user, 1, "ptz", "203.0.113.1", "rec")
+
+
 async def test_stream_proxy_rejects_other_users_and_revoked_networks():
     from aiohttp import web
     from homeassistant.components.http.const import KEY_HASS_USER

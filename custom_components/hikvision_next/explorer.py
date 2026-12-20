@@ -24,7 +24,44 @@ from .const import DOMAIN
 from .hikvision_device import recording_channel
 
 _LOGGER = logging.getLogger(__name__)
-PERMISSIONS = {"live", "playback", "anpr", "acusearch", "acuseek", "mark"}
+PERMISSIONS = {"live", "playback", "anpr", "acusearch", "acuseek", "mark", "ptz"}
+PREVIEW_INTERVAL = 3600
+
+
+def ptz_payload(pan=0, tilt=0, zoom=0):
+    """Build an ISAPI continuous movement command."""
+    root = ET.Element("PTZData", version="2.0", xmlns=NAMESPACE)
+    for key, value in (("pan", pan), ("tilt", tilt), ("zoom", zoom)):
+        ET.SubElement(root, key).text = str(value)
+    return ET.tostring(root, encoding="unicode")
+
+
+PTZ_MOVES = {"up": (0, 40, 0), "down": (0, -40, 0), "left": (-40, 0, 0),
+             "right": (40, 0, 0), "zoom_in": (0, 0, 40), "zoom_out": (0, 0, -40)}
+
+
+async def ptz_request(device, method, path, data=None):
+    """Check ISAPI status responses as well as HTTP status."""
+    raw = await device.request(method, path, present="xml", data=data)
+    root = ET.fromstring(raw)
+    if root.tag.rsplit("}", 1)[-1] == "ResponseStatus":
+        code = next((n.text for n in root if n.tag.rsplit("}", 1)[-1] == "statusCode"), None)
+        if code != "1":
+            raise ValueError("Recorder rejected PTZ command")
+    return raw
+
+
+async def move_ptz(device, channel, direction, lock):
+    """Move briefly and always send a stop command, even if the client disconnects."""
+    if direction not in PTZ_MOVES:
+        raise ValueError("Invalid PTZ direction")
+    path = f"PTZCtrl/channels/{channel}/continuous"
+    async with lock:
+        try:
+            await ptz_request(device, "PUT", path, ptz_payload(*PTZ_MOVES[direction]))
+            await asyncio.sleep(0.45)
+        finally:
+            await asyncio.shield(ptz_request(device, "PUT", path, ptz_payload()))
 DEFAULT_AUDIT_LIMIT = 10000
 MAX_AUDIT_LIMIT = 100000
 NAMESPACE = "http://www.isapi.org/ver20/XMLSchema"
@@ -493,6 +530,46 @@ class Explorer:
         self.images = {}
         self.snapshots = {}
         self.plate_locks = {}
+        self.preview_cache = {}
+        self.preview_locks = {}
+        self.ptz_locks = {}
+
+    async def preview(self, entry, channel, force=False):
+        """Cache camera stills for an hour, sharing concurrent requests."""
+        key = (entry.entry_id, channel)
+        lock = self.preview_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            cached = self.preview_cache.get(key)
+            if not force and cached and monotonic() - cached[0] < PREVIEW_INTERVAL:
+                return cached[1], cached[2]
+            device = entry.runtime_data
+            camera = device.get_camera_by_id(channel)
+            if not camera or not camera.streams:
+                raise ValueError("Camera snapshot unavailable")
+            stream = camera.streams[-1]
+            image = await asyncio.wait_for(device.get_camera_image(stream, 640, 360), 30)
+            if not image or not image.startswith(b"\xff\xd8") or len(image) > 8 * 1024 * 1024:
+                raise ValueError("Camera did not return a JPEG snapshot")
+            stamp = datetime.now(UTC).isoformat()
+            self.preview_cache[key] = (monotonic(), image, stamp)
+            return image, stamp
+
+    async def refresh_previews(self, entry):
+        """Refresh configured cameras sequentially to limit recorder load."""
+        for camera in entry.runtime_data.cameras:
+            try:
+                await self.preview(entry, camera.id, force=True)
+            except (ValueError, TimeoutError, httpx.HTTPError):
+                _LOGGER.debug("Camera preview unavailable for channel %s", camera.id)
+            except Exception as err:
+                _LOGGER.debug("Camera preview failed for channel %s (%s)", camera.id, type(err).__name__)
+
+    def clear_previews(self, entry_id):
+        """Release cached images when a recorder is unloaded."""
+        for mapping in (self.preview_cache, self.preview_locks, self.ptz_locks):
+            for key in list(mapping):
+                if key[0] == entry_id:
+                    mapping.pop(key, None)
 
     def snapshot(self, image, entry, channel):
         """Keep recent event JPEGs briefly for authenticated mobile notifications."""
@@ -802,11 +879,40 @@ class ExplorerView(HomeAssistantView):
             permission = {"seek": "acuseek", "seek_status": "acuseek", "search": "acusearch",
                           "events": "acusearch", "capture": "acusearch", "plates": "anpr",
                           "mark": "mark", "nvr_mark": "mark", "marks": "anpr", "recordings": "playback",
-                          "play": "playback", "live": "live"}.get(action)
+                          "play": "playback", "live": "live", "ptz": "ptz",
+                          "ptz_status": "ptz", "ptz_preset": "ptz"}.get(action)
             if not permitted(ex.data["policy"], user, channel, permission, request.remote, entry.entry_id):
                 raise web.HTTPForbidden()
             if action == "seek_status":
                 return web.json_response(await seek_capabilities(device, channel))
+            if action in ("ptz", "ptz_status", "ptz_preset"):
+                if not permitted(ex.data["policy"], user, channel, "live", request.remote, entry.entry_id):
+                    raise web.HTTPForbidden()
+                if action == "ptz_status":
+                    try:
+                        await ptz_request(device, "GET", f"PTZCtrl/channels/{channel}/capabilities")
+                    except Exception:
+                        return web.json_response({"supported": False, "presets": []})
+                    presets = []
+                    try:
+                        raw = await device.request("GET", f"PTZCtrl/channels/{channel}/presets", present="xml")
+                        presets = [{"id": p.get("id"), "name": p.get("presetName") or p.get("name") or p.get("id")}
+                                   for p in xml_items(raw, "PTZPreset") if str(p.get("id", "")).isdigit()
+                                   and p.get("enabled", "true").lower() != "false"]
+                    except Exception:
+                        pass
+                    return web.json_response({"supported": True, "presets": presets})
+                lock = ex.ptz_locks.setdefault((entry.entry_id, channel), asyncio.Lock())
+                if action == "ptz":
+                    await move_ptz(device, channel, body.get("direction"), lock)
+                else:
+                    preset = int(body["preset"])
+                    if not 1 <= preset <= 255:
+                        raise ValueError("Invalid preset")
+                    async with lock:
+                        await ptz_request(device, "PUT", f"PTZCtrl/channels/{channel}/presets/{preset}/goto")
+                ex.audit(user, action, entry.entry_id, channel, str(body.get("direction") or body.get("preset") or ""))
+                return web.json_response({"ok": True})
             if action in ("events", "capture") and not permitted(
                     ex.data["policy"], user, channel, "playback", request.remote, entry.entry_id):
                 raise web.HTTPForbidden()
@@ -1012,6 +1118,37 @@ class ExplorerView(HomeAssistantView):
             return web.json_response({"error": "Device request failed or unsupported"}, status=502)
 
 
+class ExplorerPreviewView(HomeAssistantView):
+    """Serve hourly camera tiles under the same live-view policy."""
+
+    url = "/api/hikvision_next/explorer/preview/{entry}/{channel}"
+    name = "api:hikvision_next:explorer:preview"
+    requires_auth = True
+
+    def __init__(self, explorer):
+        self.explorer = explorer
+
+    async def get(self, request, entry, channel):
+        ex = self.explorer
+        user = request[KEY_HASS_USER]
+        if not channel.isdigit():
+            raise web.HTTPNotFound()
+        channel = int(channel)
+        if not permitted(ex.data["policy"], user, channel, "live", request.remote, entry):
+            raise web.HTTPForbidden()
+        config = ex.hass.config_entries.async_get_entry(entry)
+        if not config or config.domain != DOMAIN or not getattr(config, "runtime_data", None):
+            raise web.HTTPNotFound()
+        try:
+            image, stamp = await ex.preview(config, channel)
+        except (ValueError, TimeoutError, httpx.HTTPError):
+            raise web.HTTPServiceUnavailable() from None
+        except Exception:
+            raise web.HTTPServiceUnavailable() from None
+        return web.Response(body=image, content_type="image/jpeg",
+                            headers={"Cache-Control": "no-store", "X-Preview-Time": stamp})
+
+
 class ExplorerImageView(HomeAssistantView):
     """Serve only images referenced by an authorized search result."""
 
@@ -1203,6 +1340,7 @@ async def setup_explorer(hass):
     await ex.load()
     hass.data[f"{DOMAIN}_explorer"] = ex
     hass.http.register_view(ExplorerView(ex))
+    hass.http.register_view(ExplorerPreviewView(ex))
     hass.http.register_view(ExplorerImageView(ex))
     hass.http.register_view(ExplorerSnapshotView(ex))
     hass.http.register_view(ExplorerStreamView(ex))

@@ -70,11 +70,112 @@ class HikAssistantPanel extends HTMLElement {
       table { border-collapse:collapse; width:100%; text-align:left; font-size:14px }
       th,td { padding:8px; border-bottom:1px solid var(--divider-color); vertical-align:top; overflow-wrap:anywhere }
       th { position:sticky; top:0; background:var(--card-background-color) }
+      [hidden] { display:none !important }
+      main { max-width:1400px; padding:clamp(12px,3vw,28px) }
+      .camera-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr)); gap:12px }
+      .camera-tile { position:relative; display:block; width:100%; aspect-ratio:16/9; overflow:hidden;
+        border:0; border-radius:12px; margin:0; padding:0; background:#222; color:white; text-align:left }
+      .camera-tile img { width:100%; height:100%; object-fit:cover; display:block }
+      @media (max-width:600px) {
+        .camera-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px }
+        .camera-tile .tile-label { font-size:13px; padding:18px 6px 5px }
+        .tile-time { font-size:9px; top:4px; right:4px }
+      }
+      .camera-tile .tile-label { position:absolute; inset:auto 0 0; padding:25px 12px 10px;
+        background:linear-gradient(transparent,rgba(0,0,0,.8)); color:white; font-weight:600 }
+      .tile-time { position:absolute; top:8px; right:8px; font-size:11px; background:#0009; color:white;
+        padding:3px 6px; border-radius:6px }
+      .device-group { margin:18px 0 26px }
+      .device-group h2 { font-size:1.15rem; margin:0 0 12px }
+      .viewer { padding:12px }
+      .viewer-head,.toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:5px }
+      .viewer-head h2 { margin:0; flex:1; font-size:1.25rem }
+      .stage { position:relative; width:100%; aspect-ratio:16/9; overflow:hidden; background:#111; border-radius:10px }
+      .stage video { position:absolute; width:100%; height:100%; max-height:none; object-fit:contain; top:50%; left:50%;
+        transform:translate(-50%,-50%); background:#111 }
+      .stage.rotated { aspect-ratio:9/16; width:min(100%,40vh); margin:auto }
+      .stage.rotated video { width:177.778%; height:56.25%; transform:translate(-50%,-50%) rotate(90deg) }
+      .stage:fullscreen { width:100vw; height:100vh; aspect-ratio:auto; border-radius:0 }
+      .stage.rotated:fullscreen { width:100vw; height:100vh }
+      .stage.rotated:fullscreen video { width:100vh; height:100vw }
+      .viewer:fullscreen { overflow:auto; background:var(--primary-background-color); padding:12px }
+      .viewer:fullscreen .stage { max-height:75vh }
+      .viewer:fullscreen .stage:not(.rotated) { aspect-ratio:16/9 }
+      .timeline { position:relative; height:24px; background:var(--divider-color); border-radius:4px; overflow:hidden }
+      .timeline i { position:absolute; height:100%; background:#2196f3 }
+      .time-slider { width:100%; padding:0; box-sizing:border-box }
+      .badge { position:absolute; top:10px; left:10px; color:white; background:#0009; padding:5px 9px;
+        border-radius:16px; font-size:12px; pointer-events:none }
+      .toolbar { padding:8px 0 }
+      .ptz-pad { display:grid; grid-template-columns:repeat(3,44px); gap:3px }
+      .ptz-pad button { margin:0; padding:8px 0 }
+      .viewer-events { display:grid; gap:6px }
+      .viewer-event { display:flex; align-items:center; justify-content:space-between; gap:10px;
+        border-bottom:1px solid var(--divider-color); padding:6px 0 }
+      .viewer-event img { width:100px; border-radius:6px }
+      details > summary { cursor:pointer; font-weight:600; padding:10px 0 }
     `;
     const main = this.el("main", undefined, root);
     this.el("h1", "Hik Assistant", main);
-    this.el("p", "Camera viewing, recording review and intelligent search", main);
-    const controls = this.el("section", undefined, main);
+    this.grid = this.el("div", undefined, main);
+    this.viewer = this.el("section", undefined, main);
+    this.viewer.className = "viewer";
+    this.viewer.hidden = true;
+    const head = this.el("div", undefined, this.viewer); head.className = "viewer-head";
+    this.button(head, "‹ Cameras", () => this.closeViewer());
+    this.viewerTitle = this.el("h2", "Camera", head);
+    this.stage = this.el("div", undefined, this.viewer); this.stage.className = "stage";
+    this.video = this.el("video", undefined, this.stage); this.video.playsInline = true; this.video.muted = true;
+    this.badge = this.el("span", "Live", this.stage); this.badge.className = "badge";
+    this.toolbar = this.el("div", undefined, this.viewer); this.toolbar.className = "toolbar";
+    this.pauseButton = this.button(this.toolbar, "Pause", async () => {
+      if (this.video.paused) await this.video.play(); else this.video.pause();
+      this.pauseButton.textContent = this.video.paused ? "Play" : "Pause";
+    });
+    this.audioButton = this.button(this.toolbar, "Unmute", () => {
+      this.video.muted = !this.video.muted; this.audioButton.textContent = this.video.muted ? "Unmute" : "Mute";
+    });
+    this.button(this.toolbar, "Rotate", () => this.stage.classList.toggle("rotated"));
+    this.button(this.toolbar, "Fullscreen", async () => {
+      if (this.shadowRoot.fullscreenElement) await document.exitFullscreen();
+      else if (this.viewer.requestFullscreen) await this.viewer.requestFullscreen();
+    });
+    this.button(this.toolbar, "Stream format", async () => {
+      this.compatible.checked = !this.compatible.checked;
+      if (this.viewerKind === "live") await this.watch(await this.api("live"));
+      this.status.textContent = this.compatible.checked ? "Browser-compatible stream enabled" : "Native stream enabled";
+    });
+    this.button(this.toolbar, "Snapshot", () => this.saveFrame());
+    this.playbackButton = this.button(this.toolbar, "Playback", async () => {
+      this.timelinePanel.hidden = !this.timelinePanel.hidden;
+      if (!this.timelinePanel.hidden) await this.loadTimeline();
+    });
+    this.liveButton = this.button(this.toolbar, "Live view", async () => {
+      this.timelinePanel.hidden = true;
+      await this.watch(await this.api("live"));
+    });
+    this.timelinePanel = this.el("section", undefined, this.viewer); this.timelinePanel.hidden = true;
+    this.el("h3", "Recording timeline", this.timelinePanel);
+    this.timelineDate = this.field(this.timelinePanel, "Date", "date");
+    const today = new Date();
+    this.timelineDate.value = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,"0")}-${String(today.getDate()).padStart(2,"0")}`;
+    this.timelineDate.onchange = () => this.run(() => this.loadTimeline());
+    this.timelineBar = this.el("div", undefined, this.timelinePanel); this.timelineBar.className = "timeline";
+    this.timelineSlider = this.el("input", undefined, this.timelinePanel); this.timelineSlider.type = "range";
+    this.timelineSlider.min = 0; this.timelineSlider.max = 86399; this.timelineSlider.value = 0;
+    this.timelineSlider.className = "time-slider";
+    this.timelineLabel = this.el("p", "", this.timelinePanel);
+    this.timelineSlider.oninput = () => this.updateTimelineLabel();
+    this.button(this.timelinePanel, "Play selected time", () => this.playTimeline());
+    this.ptzButton = this.button(this.toolbar, "PTZ", () => { this.ptzPanel.hidden = !this.ptzPanel.hidden; });
+    this.ptzPanel = this.el("section", undefined, this.viewer); this.ptzPanel.hidden = true;
+    this.el("h3", "PTZ control", this.ptzPanel);
+    this.ptzControls = this.el("div", undefined, this.ptzPanel);
+    this.el("h3", "Event messages", this.viewer);
+    this.eventList = this.el("div", undefined, this.viewer); this.eventList.className = "viewer-events";
+    this.tools = this.el("details", undefined, main);
+    this.el("summary", "Search, ANPR and settings", this.tools);
+    const controls = this.el("section", undefined, this.tools);
     this.el("h2", "Camera", controls);
     this.entry = this.el("select", undefined, controls);
     this.channel = this.el("select", undefined, controls);
@@ -84,9 +185,10 @@ class HikAssistantPanel extends HTMLElement {
     this.purpose.maxLength = 128;
     const media = window.MediaSource || window.ManagedMediaSource;
     this.compatible.checked = !media?.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"');
-    this.status = this.el("p", "", controls);
+    this.status = this.el("p", "", main);
+    main.insertBefore(this.status, this.grid);
     this.entry.onchange = () => this.channels();
-    this.searchArea = this.el("section", undefined, main);
+    this.searchArea = this.el("section", undefined, this.tools);
     this.el("h2", "Search and review", this.searchArea);
     const now = new Date();
     const local = d => new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,19);
@@ -133,12 +235,9 @@ class HikAssistantPanel extends HTMLElement {
       this.el("option", "NVR blocklist", group).value = "0";
       this.button(list, "Update NVR list", () => this.updateNvrList(plate.value, Number(group.value)));
     }
-    this.video = this.el("video", undefined, main);
-    this.video.controls = true;
-    this.video.playsInline = true;
-    this.stopViewing = this.button(main, "Stop viewing", () => this.endWatch());
+    this.stopViewing = this.button(this.tools, "Stop viewing", () => this.endWatch());
     this.stopViewing.hidden = true;
-    this.framePanel = this.el("section", undefined, main);
+    this.framePanel = this.el("section", undefined, this.tools);
     this.framePanel.hidden = true;
     this.el("h2", "Select target in recorded frame", this.framePanel);
     this.el("p", "Drag a rectangle around the target, then search the selected cameras.", this.framePanel);
@@ -150,11 +249,11 @@ class HikAssistantPanel extends HTMLElement {
       this.imageSelection.textContent = "Recorded frame selected for AcuSearch.";
       await this.search("search");
     });
-    this.liveAfterPlayback = this.button(main, "View camera live", async () =>
+    this.liveAfterPlayback = this.button(this.tools, "View camera live", async () =>
       this.watch(await this.api("live", this.viewCamera)));
     this.liveAfterPlayback.hidden = true;
-    this.results = this.el("section", undefined, main);
-    if (this._hass.user?.is_admin) this.settings(main);
+    this.results = this.el("section", undefined, this.tools);
+    if (this._hass.user?.is_admin) this.settings(this.tools);
     this.unsubscribe = await this._hass.connection.subscribeEvents(event => {
       const mark = event.data;
       if (mark.entry_id === this.entry.value && Number(mark.channel) === Number(this.channel.value)) {
@@ -183,6 +282,8 @@ class HikAssistantPanel extends HTMLElement {
       this.el("p", "User ID: " + info.user_id, controls);
       for (const d of this.devices) this.el("option", d.name, this.entry).value = d.id;
       this.channels();
+      this.renderGrid();
+      this.previewTimer = setInterval(() => this.refreshTiles(), 3600000);
       const panelPath = location.pathname;
       this.handleNotificationLink = async () => {
         if (location.pathname !== panelPath || !location.search) { this.lastNotificationLink = null; return; }
@@ -219,6 +320,161 @@ class HikAssistantPanel extends HTMLElement {
       window.addEventListener("popstate", this.onLocationChanged);
       await this.handleNotificationLink();
     });
+  }
+  renderGrid() {
+    this.grid.replaceChildren();
+    this.tiles = [];
+    for (const device of this.devices || []) {
+      const cameras = device.cameras.filter(c => c.permissions.includes("live"));
+      if (!cameras.length) continue;
+      const group = this.el("div", undefined, this.grid); group.className = "device-group";
+      this.el("h2", device.name, group);
+      const tiles = this.el("div", undefined, group); tiles.className = "camera-grid";
+      for (const camera of cameras) {
+        const tile = this.el("button", undefined, tiles); tile.className = "camera-tile";
+        tile.setAttribute("aria-label", `View ${camera.name} live`);
+        const img = this.el("img", undefined, tile); img.alt = "";
+        const time = this.el("span", "Loading…", tile); time.className = "tile-time";
+        this.el("span", camera.name, tile).className = "tile-label";
+        tile.onclick = () => this.run(() => this.openCamera(device.id, camera.id));
+        this.tiles.push({entry:device.id, channel:camera.id, img, time});
+      }
+    }
+    if (!this.tiles.length) this.el("p", "No cameras available for live viewing.", this.grid);
+    this.refreshTiles();
+  }
+  async refreshTiles() {
+    // Limit simultaneous downloads when a recorder has many channels.
+    if (this.loadingTiles) return;
+    this.loadingTiles = true;
+    try {
+      const queue = [...(this.tiles || [])];
+      const worker = async () => {
+        while (queue.length && this.isConnected) {
+          const tile = queue.shift();
+          try {
+            const response = await this._hass.fetchWithAuth(`/api/hikvision_next/explorer/preview/${encodeURIComponent(tile.entry)}/${tile.channel}`);
+            if (!response.ok) throw new Error();
+            const url = URL.createObjectURL(await response.blob());
+            if (tile.url) URL.revokeObjectURL(tile.url);
+            tile.url = url; tile.img.src = url;
+            const stamp = new Date(response.headers.get("X-Preview-Time"));
+            tile.time.textContent = isNaN(stamp) ? "Preview" : stamp.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+          } catch (_) { tile.time.textContent = "Preview unavailable"; }
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+    } finally { this.loadingTiles = false; }
+  }
+  showViewer(kind = "live") {
+    const camera = this.devices?.find(d => d.id === this.entry.value)?.cameras
+      .find(c => String(c.id) === this.channel.value);
+    if (!camera) return;
+    this.grid.hidden = true; this.viewer.hidden = false;
+    this.viewerKind = kind;
+    this.viewerTitle.textContent = camera.name;
+    this.badge.textContent = kind === "live" ? "● Live" : "● Playback";
+    this.playbackButton.hidden = !camera.permissions.includes("playback");
+    this.liveButton.hidden = !camera.permissions.includes("live") || kind === "live";
+    this.ptzButton.hidden = true;
+    this.ptzPanel.hidden = true;
+  }
+  async openCamera(entry, channel) {
+    this.selectCamera(entry, channel);
+    this.showViewer();
+    this.eventList.replaceChildren();
+    await this.watch(await this.api("live"));
+    const camera = this.devices.find(d => d.id === entry).cameras.find(c => c.id === channel);
+    if (camera.permissions.includes("acusearch") && camera.permissions.includes("playback"))
+      await this.loadViewerEvents(entry, channel).catch(() => {
+        this.el("p", "Event history is currently unavailable.", this.eventList);
+      });
+    else this.el("p", "Event history requires search and playback access.", this.eventList);
+  }
+  async closeViewer() {
+    await this.endWatch();
+    this.viewer.hidden = true; this.grid.hidden = false;
+    this.stage.classList.remove("rotated"); this.ptzPanel.hidden = true;
+    this.timelinePanel.hidden = true;
+  }
+  async loadTimeline() {
+    const start = new Date(this.timelineDate.value + "T00:00:00");
+    if (isNaN(start)) throw new Error("Select a valid date.");
+    const end = new Date(start.getTime() + 86400000);
+    this.timelineStart = start.getTime();
+    const data = await this.api("recordings", {start:start.toISOString(), end:end.toISOString()});
+    this.timelineItems = data.result || [];
+    this.timelineBar.replaceChildren();
+    for (const item of this.timelineItems) {
+      const a = Math.max(0, (Date.parse(item.startTime)-this.timelineStart)/1000);
+      const b = Math.min(86400, (Date.parse(item.endTime)-this.timelineStart)/1000);
+      if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) continue;
+      const segment = this.el("i", undefined, this.timelineBar);
+      segment.style.left = `${a/864}%`; segment.style.width = `${(b-a)/864}%`;
+    }
+    this.timelineSlider.value = this.timelineItems.length ? Math.max(0, Math.floor((Date.parse(this.timelineItems[0].startTime)-this.timelineStart)/1000)) : 0;
+    this.updateTimelineLabel();
+  }
+  updateTimelineLabel() {
+    this.timelineLabel.textContent = new Date(this.timelineStart + Number(this.timelineSlider.value)*1000).toLocaleString();
+  }
+  async playTimeline() {
+    const time = this.timelineStart + Number(this.timelineSlider.value)*1000;
+    const item = this.timelineItems?.find(r => Date.parse(r.startTime) <= time && Date.parse(r.endTime) > time);
+    if (!item) throw new Error("No recording at the selected time.");
+    const end = Math.min(Date.parse(item.endTime), time + 3600000);
+    const stream = await this.api("play", {start:new Date(time).toISOString(), end:new Date(end).toISOString(),
+      eventTime:new Date(time).toISOString()});
+    await this.watch(stream, "playback");
+  }
+  async setupPtz(entry, channel) {
+    const status = await this.api("ptz_status", {entry, channel}).catch(() => null);
+    if (this.entry.value !== entry || Number(this.channel.value) !== Number(channel)) return;
+    this.ptzButton.hidden = !status?.supported;
+    this.ptzControls.replaceChildren();
+    if (!status?.supported) return;
+    const pad = this.el("div", undefined, this.ptzControls); pad.className = "ptz-pad";
+    for (const [label, direction] of [["",null],["▲","up"],["",null],["◀","left"],["■",null],
+      ["▶","right"],["",null],["▼","down"],["",null]]) {
+      if (direction) {
+        const b = this.button(pad, label, () => this.api("ptz", {entry, channel, direction}));
+        b.setAttribute("aria-label", direction);
+      } else this.el("span", label, pad);
+    }
+    for (const [label, direction] of [["Zoom +","zoom_in"],["Zoom −","zoom_out"]])
+      this.button(this.ptzControls, label, () => this.api("ptz", {entry, channel, direction}));
+    if (status.presets?.length) {
+      const select = this.el("select", undefined, this.ptzControls);
+      for (const p of status.presets) this.el("option", p.name, select).value = p.id;
+      this.button(this.ptzControls, "Go to preset", () => this.api("ptz_preset", {entry, channel, preset:Number(select.value)}));
+    }
+  }
+  async loadViewerEvents(entry, channel) {
+    const end = new Date(), start = new Date(end.getTime() - 86400000);
+    const data = await this.api("events", {entry, channel, start:start.toISOString(), end:end.toISOString()});
+    if (this.entry.value !== entry || Number(this.channel.value) !== Number(channel)) return;
+    this.eventList.replaceChildren();
+    const events = (data.result || []).slice().sort((a,b) => Date.parse(b.time)-Date.parse(a.time)).slice(0,50);
+    if (!events.length) this.el("p", "No events in the last 24 hours.", this.eventList);
+    for (const event of events) {
+      const row = this.el("div", undefined, this.eventList); row.className = "viewer-event";
+      this.button(row, `${event.type} · ${new Date(event.time).toLocaleString()}`, () => this.reviewPlate(event.time, entry, channel));
+      if (event.image?.previewToken) {
+        const img = this.el("img", undefined, row); img.alt = "Event preview";
+        this.loadImage(img, event.image.previewToken);
+      }
+    }
+  }
+  async saveFrame() {
+    if (!this.video.videoWidth) throw new Error("Wait for video to load.");
+    const canvas = document.createElement("canvas");
+    canvas.width = this.video.videoWidth; canvas.height = this.video.videoHeight;
+    canvas.getContext("2d").drawImage(this.video, 0, 0);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.92));
+    if (!blob) throw new Error("Snapshot unavailable.");
+    const url = URL.createObjectURL(blob), link = document.createElement("a");
+    link.href = url; link.download = `hik-assistant-${Date.now()}.jpg`; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   channels() {
     this.channel.replaceChildren();
@@ -504,6 +760,7 @@ class HikAssistantPanel extends HTMLElement {
   }
   async watch({url, token}, kind = "live") {
     await this.endWatch();
+    this.showViewer(kind);
     this.viewCamera = {entry: this.entry.value, channel: Number(this.channel.value)};
     this.liveAfterPlayback.hidden = kind !== "playback";
     this.token = token;
@@ -545,6 +802,10 @@ class HikAssistantPanel extends HTMLElement {
     this.hls.loadSource(url);
     this.hls.attachMedia(this.video);
     this.video.play().catch(() => {});
+    const camera = this.devices?.find(d => d.id === this.entry.value)?.cameras
+      .find(c => String(c.id) === this.channel.value);
+    if (kind === "live" && camera?.permissions.includes("ptz"))
+      this.setupPtz(this.entry.value, Number(this.channel.value)).catch(() => {});
   }
   settings(main) {
     const section = this.el("section", undefined, main);
@@ -588,7 +849,7 @@ class HikAssistantPanel extends HTMLElement {
         const policy = JSON.parse(editor.value);
         for (const scope of ["local", "remote"]) {
           this.el("h3", scope === "local" ? "Onsite" : "Remote", checks);
-          for (const permission of ["live","playback","anpr","mark","acusearch","acuseek"]) {
+          for (const permission of ["live","playback","ptz","anpr","mark","acusearch","acuseek"]) {
             const label = this.el("label", permission, checks);
             const box = this.el("input", undefined, label);
             box.type = "checkbox";
@@ -684,6 +945,8 @@ class HikAssistantPanel extends HTMLElement {
     if (this.unsubscribe) this.unsubscribe();
     if (this.unsubscribePlates) this.unsubscribePlates();
     clearInterval(this.activityTimer);
+    clearInterval(this.previewTimer);
+    for (const tile of this.tiles || []) if (tile.url) URL.revokeObjectURL(tile.url);
     this.endWatch();
     if (this.hls) this.hls.destroy();
     if (this.video) this.video.pause();

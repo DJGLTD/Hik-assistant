@@ -14,6 +14,10 @@ Add the integration under Settings → Devices & services. The **Hik Assistant**
 
 ## Explorer
 
+The sidebar opens a camera grid grouped by recorder. Tiles show authenticated JPEG previews refreshed hourly, with the capture time displayed. Select a tile for live video, rotation, fullscreen, snapshots, event review and the recording timeline. Cameras that report PTZ support expose directional, zoom and preset controls to users with the separate `ptz` permission. Each directional command sends a stop command after a short movement. PTZ requires the recorder account to have control rights.
+
+Preview images are cached in Home Assistant memory and refreshed on startup and hourly. Live viewing and previews require `live` access. Event history requires `acusearch` and `playback` access. The search and access settings remain under **Search, ANPR and settings**.
+
 * Select a recorder and channel, then a time range of up to 24 hours. **AcuSeek status** reads the recorder's consent state, advertised search limits and assigned analysis engines.
 * **Event frames** lists indexed events for the selected camera. Select a frame, choose a target type and drag a rectangle to search for similar targets. This requires both playback and AcuSearch permission on the source camera, and Home Assistant's FFmpeg integration.
 * AcuSeek submits a text task and polls its status. Select multiple permitted cameras for intelligent search. Select **Search similar** on a result to submit its recorder image URL to the face, person or vehicle search API. Frames extracted from recordings use multipart image uploads. Availability depends on the recorder's search engines. Each selected camera requires the corresponding permission.
@@ -34,7 +38,7 @@ The explorer defaults to administrators. An administrator can load and save a JS
   "users": {
     "HOME_ASSISTANT_USER_ID": {
       "CONFIG_ENTRY_ID:1": {
-        "local": ["live", "playback", "anpr", "mark", "acusearch", "acuseek"],
+        "local": ["live", "playback", "ptz", "anpr", "mark", "acusearch", "acuseek"],
         "remote": ["live"]
       }
     }
