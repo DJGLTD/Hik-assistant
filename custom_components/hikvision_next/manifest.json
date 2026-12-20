@@ -2,9 +2,13 @@
   "domain": "hikvision_next",
   "name": "Hik Assistant",
   "after_dependencies": [
+    "ffmpeg",
     "http",
-    "network"
+    "network",
+    "panel_custom",
+    "stream"
   ],
+  "categories": ["security_safety.cameras"],
   "codeowners": [
     "@DJGLTD"
   ],
@@ -15,7 +19,7 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/DJGLTD/Hik-assistant/issues",
   "requirements": [
-    "xmltodict==0.13.0",
+    "xmltodict==1.0.4",
     "requests-toolbelt==1.0.0",
     "httpx==0.28.1",
     "aiohikvision[isapi,crypto]==0.2.11",
@@ -23,5 +27,5 @@
     "xlwt==1.3.0",
     "xlutils==2.0.0"
   ],
-  "version": "0.2.0-beta.16"
+  "version": "0.2.0-beta.17"
 }
