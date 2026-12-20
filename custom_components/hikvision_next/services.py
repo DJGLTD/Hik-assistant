@@ -10,6 +10,7 @@ from homeassistant.core import (
     SupportsResponse,
 )
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.service import async_register_admin_service
 
 from .const import ACTION_ISAPI_REQUEST, ACTION_REBOOT, ATTR_CONFIG_ENTRY_ID, DOMAIN
 from .isapi import ISAPIForbiddenError, ISAPIUnauthorizedError
@@ -54,12 +55,15 @@ def setup_services(hass: HomeAssistant) -> None:
                 response = ex.response.content
         return {"data": response.replace("\r", "")}
 
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         ACTION_REBOOT,
         handle_reboot,
+        schema=vol.Schema({vol.Required(ATTR_CONFIG_ENTRY_ID): str}),
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         ACTION_ISAPI_REQUEST,
         handle_isapi_request,

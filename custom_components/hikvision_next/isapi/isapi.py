@@ -755,8 +755,6 @@ class ISAPIClient:
 
         if not self._auth_method:
             _LOGGER.error("Authentication method not detected, %s", response.status_code)
-            if response.headers:
-                _LOGGER.error("response.headers %s", response.headers)
 
     def get_isapi_url(self, relative_url: str) -> str:
         """Build full ISAPI URL."""
@@ -785,9 +783,6 @@ class ISAPIClient:
             response.raise_for_status()
             result = parse_isapi_response(response, present)
             _LOGGER.debug("--- [%s] %s", method, full_url)
-            if data:
-                _LOGGER.debug(">>> payload:\n%s", data)
-            _LOGGER.debug("\n%s", result)
         except HTTPStatusError as ex:
             _LOGGER.info("--- [%s] %s\n%s", method, full_url, ex)
             if ex.response.status_code == HTTPStatus.UNAUTHORIZED:

@@ -124,5 +124,17 @@
         "name": "{camera} Snapshot"
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Hik Assistant options",
+        "data": {
+          "verification_code": "Stream verification code",
+          "presence_entities": "Presence entities",
+          "notify_service": "Mobile notification service"
+        }
+      }
+    }
   }
 }

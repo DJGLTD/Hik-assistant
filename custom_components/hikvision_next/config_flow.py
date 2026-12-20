@@ -14,8 +14,10 @@ from homeassistant.config_entries import (
     SOURCE_RECONFIGURE,
     ConfigFlow,
     ConfigFlowResult,
+    OptionsFlow,
 )
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, CONF_VERIFY_SSL
+from homeassistant.helpers import selector
 
 from . import HikvisionConfigEntry
 from .const import (
@@ -32,6 +34,10 @@ _LOGGER = logging.getLogger(__name__)
 
 class HikvisionConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for hikvision device."""
+
+    @staticmethod
+    def async_get_options_flow(config_entry):
+        return HikOptionsFlow()
 
     VERSION = 3
     _entry: HikvisionConfigEntry
@@ -114,3 +120,20 @@ class HikvisionConfigFlow(ConfigFlow, domain=DOMAIN):
         """Perform reauth upon an authorization error."""
         self._entry = self._get_reauth_entry()
         return await self.async_step_user()
+
+class HikOptionsFlow(OptionsFlow):
+    """Configure encrypted streams and presence notifications."""
+
+    async def async_step_init(self, user_input=None):
+        if user_input is not None:
+            return self.async_create_entry(title="", data=user_input)
+        options = self.config_entry.options
+        schema = vol.Schema({
+            vol.Optional("verification_code", default=options.get("verification_code", "")):
+                selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+            vol.Optional("presence_entities", default=options.get("presence_entities", [])):
+                selector.EntitySelector(selector.EntitySelectorConfig(
+                    domain=["person", "device_tracker", "binary_sensor"], multiple=True)),
+            vol.Optional("notify_service", default=options.get("notify_service", "")): str,
+        })
+        return self.async_show_form(step_id="init", data_schema=schema)

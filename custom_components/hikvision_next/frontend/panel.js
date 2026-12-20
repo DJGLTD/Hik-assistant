@@ -1,0 +1,301 @@
+/* Hik Assistant panel. All device and user text is inserted as text content. */
+class HikAssistantPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({mode: "open"});
+    this.initialized = false;
+  }
+  set hass(value) {
+    this._hass = value;
+    if (!this.initialized && value) {
+      this.initialized = true;
+      this.init();
+    }
+  }
+  async api(action, extra = {}) {
+    return this._hass.callApi("POST", "hikvision_next/explorer", {
+      action, entry: this.entry?.value, channel: Number(this.channel?.value), ...extra
+    });
+  }
+  el(tag, text, parent) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (parent) parent.append(node);
+    return node;
+  }
+  button(parent, title, fn) {
+    const b = this.el("button", title, parent);
+    b.onclick = () => this.run(fn);
+    return b;
+  }
+  async run(fn) {
+    try {
+      this.status.textContent = "Working…";
+      await fn();
+      this.status.textContent = "Ready";
+    } catch (e) {
+      this.status.textContent = e.message || "Request failed. Check device support and permissions.";
+    }
+  }
+  field(parent, name, type = "text") {
+    const label = this.el("label", name, parent);
+    const input = this.el("input", undefined, label);
+    input.type = type;
+    return input;
+  }
+  async init() {
+    const root = this.shadowRoot;
+    const style = this.el("style", undefined, root);
+    style.textContent = `
+      :host { display:block; color:var(--primary-text-color); background:var(--primary-background-color); min-height:100vh; font: 16px Roboto, sans-serif }
+      main { max-width:1100px; margin:auto; padding:24px }
+      section { background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:12px; padding:18px; margin:14px 0 }
+      label { display:inline-flex; flex-direction:column; gap:6px; margin:6px 12px 8px 0 }
+      input,select,textarea,button { font:inherit; color:inherit; background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:6px; padding:9px }
+      button { cursor:pointer; margin:4px; color:var(--primary-color) }
+      pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px }
+      video,textarea { width:100%; box-sizing:border-box }
+      video { background:#111; max-height:65vh }
+      .cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:12px }
+      article { border:1px solid var(--divider-color); border-radius:8px; padding:12px; overflow-wrap:anywhere }
+      article img { width:100%; border-radius:6px }
+      .muted { color:var(--secondary-text-color) }
+    `;
+    const main = this.el("main", undefined, root);
+    this.el("h1", "Hik Assistant", main);
+    this.el("p", "Camera viewing, recording review and intelligent search", main);
+    const controls = this.el("section", undefined, main);
+    this.el("h2", "Camera", controls);
+    this.entry = this.el("select", undefined, controls);
+    this.channel = this.el("select", undefined, controls);
+    this.status = this.el("p", "", controls);
+    this.entry.onchange = () => this.channels();
+    this.searchArea = this.el("section", undefined, main);
+    this.el("h2", "Search and review", this.searchArea);
+    const now = new Date();
+    const local = d => new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+    this.start = this.field(this.searchArea, "From", "datetime-local");
+    this.end = this.field(this.searchArea, "Until", "datetime-local");
+    this.start.value = local(new Date(now - 3600000));
+    this.end.value = local(now);
+    this.text = this.field(this.searchArea, "AcuSeek description");
+    this.uuid = this.field(this.searchArea, "AcuSearch image UUID");
+    this.plateFilter = this.field(this.searchArea, "ANPR plate filter");
+    const actions = this.el("div", undefined, this.searchArea);
+    for (const [label, action] of [["AcuSeek","seek"],["AcuSearch","search"],["ANPR","plates"],["Recordings","recordings"]]) {
+      this.button(actions, label, () => this.search(action));
+    }
+    this.button(actions, "Live view", async () => this.watch(await this.api("live")));
+    this.video = this.el("video", undefined, main);
+    this.video.controls = true;
+    this.video.playsInline = true;
+    this.results = this.el("section", undefined, main);
+    if (this._hass.user?.is_admin) this.settings(main);
+    this.unsubscribe = await this._hass.connection.subscribeEvents(event => {
+      const mark = event.data;
+      if (mark.entry_id === this.entry.value && Number(mark.channel) === Number(this.channel.value)) {
+        this.status.textContent = "Review marks updated";
+        if (this.showingMarks) this.search("marks").catch(() => {});
+      }
+    }, "hikvision_next_plate_mark").catch(() => null);
+    await this.run(async () => {
+      const info = await this.api("devices");
+      this.devices = info.devices;
+      this.el("p", "User ID: " + info.user_id, controls);
+      for (const d of this.devices) this.el("option", d.name, this.entry).value = d.id;
+      this.channels();
+      const params = new URLSearchParams(location.search);
+      if (params.has("entry")) {
+        this.entry.value = params.get("entry");
+        this.channels();
+        this.channel.value = params.get("channel");
+      }
+      if (params.has("time")) {
+        const t = new Date(params.get("time"));
+        if (!isNaN(t)) {
+          this.start.value = local(new Date(t - 15000));
+          this.end.value = local(new Date(t.getTime() + 45000));
+          await this.search("recordings");
+        }
+      }
+    });
+  }
+  channels() {
+    this.channel.replaceChildren();
+    const d = this.devices?.find(x => x.id === this.entry.value);
+    for (const c of d?.cameras || []) this.el("option", c.name, this.channel).value = c.id;
+  }
+  range() {
+    return {start: new Date(this.start.value).toISOString(), end: new Date(this.end.value).toISOString(),
+      text: this.text.value, imageUUID: this.uuid.value, plate: this.plateFilter.value};
+  }
+  async search(action) {
+    this.showingMarks = action === "marks";
+    const range = this.range();
+    const data = await this.api(action, range);
+    this.results.replaceChildren();
+    this.el("h2", "Results", this.results);
+    const items = action === "marks" ? data.marks : data.result;
+    if (action === "recordings") {
+      for (const item of items) {
+        const row = this.el("div", undefined, this.results);
+        this.el("pre", JSON.stringify(item, null, 2), row);
+        this.button(row, "Play recording", async () => {
+          const r = await this.api("play", {start:item.startTime || range.start, end:item.endTime || range.end});
+          await this.watch(r);
+        });
+      }
+    } else {
+      if (action === "seek" || action === "search") {
+        const cards = this.el("div", undefined, this.results);
+        cards.className = "cards";
+        const collect = value => {
+          if (!value || typeof value !== "object") return;
+          if (value.imageUUID) {
+            const card = this.el("article", undefined, cards);
+            this.el("p", [value.time, value.targetType, value.channelID].filter(Boolean).join(" · "), card);
+            const token = value.image?.previewToken || value.previewToken;
+            if (token) {
+              const img = this.el("img", undefined, card);
+              img.alt = "Search result";
+              this.loadImage(img, token);
+            }
+            this.button(card, "Search similar", async () => { this.uuid.value = value.imageUUID; });
+            return;
+          }
+          Object.values(value).forEach(collect);
+        };
+        collect(items);
+      }
+      const details = this.el("details", undefined, this.results);
+      this.el("summary", "Device results", details);
+      this.el("pre", JSON.stringify(items, null, 2), details);
+      if (action === "seek") {
+        const find = value => {
+          if (!value || typeof value !== "object") return [];
+          return [...(value.imageUUID ? [value.imageUUID] : []), ...Object.values(value).flatMap(find)];
+        };
+        for (const id of new Set(find(items))) {
+          this.button(this.results, "Use image " + id, async () => { this.uuid.value = id; });
+        }
+      }
+      if (action === "plates") {
+        const plate = this.field(this.results, "Plate");
+        const label = this.field(this.results, "Review label");
+        this.button(this.results, "Save review mark", async () => {
+          await this.api("mark", {plate:plate.value, label:label.value});
+          await this.search("marks");
+        });
+        this.button(this.results, "Show review marks", () => this.search("marks"));
+      }
+    }
+  }
+  async loadImage(img, token) {
+    try {
+      const response = await this._hass.auth.fetchWithAuth("/api/hikvision_next/explorer/image/" + token);
+      if (!response.ok) return;
+      const url = URL.createObjectURL(await response.blob());
+      img.onload = () => URL.revokeObjectURL(url);
+      img.src = url;
+    } catch (_) {}
+  }
+  async endWatch() {
+    clearInterval(this.heartbeat);
+    if (this.token) {
+      const token = this.token;
+      this.token = null;
+      await this.api("watch_end", {token}).catch(() => {});
+    }
+  }
+  async watch({url, token}) {
+    await this.endWatch();
+    this.token = token;
+    this.heartbeat = setInterval(() => this.api("heartbeat", {token}).catch(() => this.endWatch()), 10000);
+    this.video.onended = () => this.endWatch();
+    if (this.hls) this.hls.destroy();
+    if (this.video.canPlayType("application/vnd.apple.mpegurl")) {
+      this.video.src = url;
+    } else {
+      if (!window.Hls) {
+        await new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src = "/hik-assistant-static/hls.light.min.js";
+          script.onload = resolve; script.onerror = reject; document.head.append(script);
+        });
+      }
+      this.hls = new window.Hls();
+      this.hls.loadSource(url);
+      this.hls.attachMedia(this.video);
+    }
+    this.video.play().catch(() => {});
+  }
+  settings(main) {
+    const section = this.el("section", undefined, main);
+    this.el("h2", "Access and activity", section);
+    const form = this.el("div", undefined, section);
+    this.el("p", "Assigning any permission creates a user policy. Unlisted cameras are then denied for that user.", section);
+    const editor = this.el("textarea", undefined, section);
+    editor.rows = 10;
+    this.button(section, "Load settings and activity", async () => {
+      const data = await this.api("settings");
+      editor.value = JSON.stringify(data.policy, null, 2);
+      const users = await this._hass.callWS({type:"config/auth/list"});
+      form.replaceChildren();
+      const networks = this.field(form, "Local networks (CIDR, comma separated)");
+      networks.value = (data.policy.local_networks || []).join(", ");
+      const user = this.el("select", undefined, form);
+      const camera = this.el("select", undefined, form);
+      for (const u of users) this.el("option", u.name || u.id, user).value = u.id;
+      for (const c of data.cameras) this.el("option", c.name, camera).value = c.key;
+      const checks = this.el("div", undefined, form);
+      const render = () => {
+        checks.replaceChildren();
+        const policy = JSON.parse(editor.value);
+        for (const scope of ["local", "remote"]) {
+          this.el("h3", scope === "local" ? "Onsite" : "Remote", checks);
+          for (const permission of ["live","playback","anpr","mark","acusearch","acuseek"]) {
+            const label = this.el("label", permission, checks);
+            const box = this.el("input", undefined, label);
+            box.type = "checkbox";
+            box.checked = (policy.users?.[user.value]?.[camera.value]?.[scope] || []).includes(permission);
+            box.onchange = () => {
+              const p = JSON.parse(editor.value);
+              p.users ||= {};
+              p.users[user.value] ||= {};
+              p.users[user.value][camera.value] ||= {};
+              const scopes = p.users[user.value][camera.value];
+              const values = new Set(scopes[scope] || []);
+              box.checked ? values.add(permission) : values.delete(permission);
+              scopes[scope] = [...values];
+              editor.value = JSON.stringify(p, null, 2);
+            };
+          }
+        }
+      };
+      user.onchange = camera.onchange = render;
+      networks.onchange = () => {
+        const p = JSON.parse(editor.value);
+        p.local_networks = networks.value.split(",").map(s => s.trim()).filter(Boolean);
+        editor.value = JSON.stringify(p, null, 2);
+      };
+      render();
+      audit.textContent = JSON.stringify({active:data.active, audit:data.audit}, null, 2);
+      clearInterval(this.activityTimer);
+      this.activityTimer = setInterval(async () => {
+        if (!this.isConnected) return clearInterval(this.activityTimer);
+        const update = await this.api("settings").catch(() => null);
+        if (update) audit.textContent = JSON.stringify({active:update.active, audit:update.audit}, null, 2);
+      }, 10000);
+    });
+    this.button(section, "Save access policy", () => this.api("save_policy", {policy:JSON.parse(editor.value)}));
+    const audit = this.el("pre", "", section);
+  }
+  disconnectedCallback() {
+    if (this.unsubscribe) this.unsubscribe();
+    clearInterval(this.activityTimer);
+    this.endWatch();
+    if (this.hls) this.hls.destroy();
+    if (this.video) this.video.pause();
+  }
+}
+customElements.define("hik-assistant-panel", HikAssistantPanel);

@@ -50,9 +50,7 @@ class EventNotificationsView(HomeAssistantView):
 
         try:
             _LOGGER.debug("--- Incoming event notification ---")
-            _LOGGER.debug("Source: %s", request.remote)
             xml = await self.parse_event_request(request)
-            _LOGGER.debug("alert info: %s", xml)
             alert = ISAPIClient.parse_event_notification(xml)
             self.device = self.get_isapi_device(request.remote, alert)
             self.update_alert_channel(alert)
@@ -120,7 +118,6 @@ class EventNotificationsView(HomeAssistantView):
 
         content_type_header = request.headers.get(CONTENT_TYPE).strip()
 
-        _LOGGER.debug("request headers: %s", request.headers)
         xml = None
         if content_type_header in CONTENT_TYPE_XML:
             xml = data.decode("utf-8")
@@ -169,7 +166,6 @@ class EventNotificationsView(HomeAssistantView):
     def trigger_sensor(self, alert: AlertInfo) -> None:
         """Determine entity and set binary sensor state."""
 
-        _LOGGER.debug("Alert: %s", alert)
 
         serial_no = self.device.device_info.serial_no.lower()
 
@@ -196,6 +192,7 @@ class EventNotificationsView(HomeAssistantView):
             camera_name = camera.name
 
         message = {
+            "entry_id": self.device.entry.entry_id,
             "channel_id": alert.channel_id,
             "io_port_id": alert.io_port_id,
             "camera_name": camera_name,

@@ -67,6 +67,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) ->
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
+    from .explorer import setup_explorer
+    await setup_explorer(hass)
+    from .presence import setup_presence
+    setup_presence(hass, entry, device)
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     device.pending_initialization = False
 
     # Only initialise view once if multiple instances of integration
@@ -100,6 +105,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) -
 
     # Reset alarm server after it has been set
     device = entry.runtime_data
+    await device.async_close_relays()
     if device.control_alarm_server_host:
         with suppress(Exception):
             await device.set_alarm_server("http://0.0.0.0:80", "/")
@@ -175,3 +181,8 @@ def refresh_disabled_entities_in_registry(hass: HomeAssistant, device: Hikvision
     for event in device.events_info:
         update_entity(event, SWITCH_ENTITY_ID_FORMAT)
         update_entity(event, BINARY_SENSOR_ENTITY_ID_FORMAT)
+
+async def _async_options_updated(hass, entry):
+    """Apply stream and notification options after changes."""
+    if entry.options != entry.runtime_data.applied_options:
+        await hass.config_entries.async_reload(entry.entry_id)

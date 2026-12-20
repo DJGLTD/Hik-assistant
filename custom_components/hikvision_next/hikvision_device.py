@@ -1,5 +1,6 @@
 "ISAPI client for Home Assistant integration."
 
+import asyncio
 import logging
 from typing import Any
 
@@ -49,6 +50,7 @@ class HikvisionDevice(ISAPIClient):
 
         config = entry.data if entry else data
         self.entry = entry
+        self.applied_options = dict(entry.options) if entry else {}
         self.hass = hass
         self.auth_token_expired = False
         self.control_alarm_server_host = config[CONF_SET_ALARM_SERVER]
@@ -64,6 +66,29 @@ class HikvisionDevice(ISAPIClient):
         super().__init__(host, username, password, verify_ssl, rtsp_port_forced, session)
 
         self.events_info: list[EventInfo] = []
+        self.live_relays = {}
+
+    async def async_stream_source(self, stream):
+        """Return a direct stream or an explicitly configured H.264 relay."""
+        code = self.entry.options.get("verification_code") if self.entry else None
+        if not code:
+            return self.get_stream_source(stream)
+        from .live_relay import LiveRelay
+
+        if stream.codec.lower() not in ("h264", "h.264", "avc"):
+            raise ValueError("Encrypted streaming currently requires H.264")
+        relay = self.live_relays.get(stream.id)
+        if relay is None:
+            relay = self.live_relays[stream.id] = LiveRelay(
+                self.device_info.ip_address, self.rtsp_port_forced or self.protocols.rtsp_port,
+                str(stream.id), self.username, self.password, code,
+            )
+        return await relay.start()
+
+    async def async_close_relays(self):
+        """Close local stream listeners on unload."""
+        await asyncio.gather(*(relay.close() for relay in self.live_relays.values()))
+        self.live_relays.clear()
 
     async def init_coordinators(self):
         """Initialize coordinators."""

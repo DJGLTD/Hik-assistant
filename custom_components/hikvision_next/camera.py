@@ -56,7 +56,7 @@ class HikvisionCamera(Camera):
 
     async def stream_source(self) -> str | None:
         """Return the source of the stream."""
-        return self.device.get_stream_source(self.stream_info)
+        return await self.device.async_stream_source(self.stream_info)
 
     async def async_camera_image(self, width: int | None = None, height: int | None = None) -> bytes | None:
         """Return a still image response from the camera."""
