@@ -70,6 +70,21 @@ def recording_query(channel, start, end):
     return ET.tostring(root, encoding="unicode")
 
 
+def select_recording(items, event_time=None):
+    """Select a recording containing the requested event when one is specified."""
+    candidates = [item for item in items if item.get("playbackURI")]
+    if event_time is None:
+        return candidates[0]["playbackURI"] if candidates else None
+    moment = parse_time(event_time)
+    for item in candidates:
+        try:
+            if parse_time(item["startTime"]) <= moment <= parse_time(item["endTime"]):
+                return item["playbackURI"]
+        except (KeyError, TypeError, ValueError):
+            continue
+    return None
+
+
 def xml_items(raw, tag):
     """Flatten matching XML items for review."""
     root = ET.fromstring(raw)
@@ -568,7 +583,7 @@ class ExplorerView(HomeAssistantView):
                                            data=recording_query(channel, start, end))
                 result = xml_items(raw, "searchMatchItem")
                 if action == "play":
-                    uri = next((item["playbackURI"] for item in result if item.get("playbackURI")), None)
+                    uri = select_recording(result, body.get("eventTime"))
                     if not uri:
                         raise ValueError("No recording found")
                     source, relay = await device.async_playback_source(safe_rtsp(device, uri, start, end))

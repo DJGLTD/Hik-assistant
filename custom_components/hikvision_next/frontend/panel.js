@@ -82,9 +82,10 @@ class HikAssistantPanel extends HTMLElement {
     this.searchArea = this.el("section", undefined, main);
     this.el("h2", "Search and review", this.searchArea);
     const now = new Date();
-    const local = d => new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+    const local = d => new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,19);
     this.start = this.field(this.searchArea, "From", "datetime-local");
     this.end = this.field(this.searchArea, "Until", "datetime-local");
+    this.start.step = this.end.step = "1";
     this.start.value = local(new Date(now - 3600000));
     this.end.value = local(now);
     this.text = this.field(this.searchArea, "AcuSeek description");
@@ -117,6 +118,9 @@ class HikAssistantPanel extends HTMLElement {
     this.video = this.el("video", undefined, main);
     this.video.controls = true;
     this.video.playsInline = true;
+    this.liveAfterPlayback = this.button(main, "View camera live", async () =>
+      this.watch(await this.api("live", this.viewCamera)));
+    this.liveAfterPlayback.hidden = true;
     this.results = this.el("section", undefined, main);
     if (this._hass.user?.is_admin) this.settings(main);
     this.unsubscribe = await this._hass.connection.subscribeEvents(event => {
@@ -124,6 +128,7 @@ class HikAssistantPanel extends HTMLElement {
       if (mark.entry_id === this.entry.value && Number(mark.channel) === Number(this.channel.value)) {
         this.status.textContent = "Review marks updated";
         if (this.showingMarks) this.search("marks").catch(() => {});
+        else if (this.showingPlates) this.search("plates").catch(() => {});
       }
     }, "hikvision_next_plate_mark").catch(() => null);
     this.unsubscribePlates = await this._hass.connection.subscribeEvents(event => {
@@ -162,7 +167,7 @@ class HikAssistantPanel extends HTMLElement {
           this.start.value = local(new Date(t - 15000));
           this.end.value = local(new Date(t.getTime() + 45000));
           await this.search("recordings");
-          if (params.get("view") === "playback") await this.playFirstRecording();
+          if (params.get("view") === "playback") await this.playFirstRecording(t);
         }
       }
     });
@@ -188,9 +193,14 @@ class HikAssistantPanel extends HTMLElement {
     return {start: new Date(this.start.value).toISOString(), end: new Date(this.end.value).toISOString(),
       text: this.text.value, type: this.targetType.value, imageToken: this.imageToken, plate: this.plateFilter.value};
   }
-  async playFirstRecording() {
+  async playFirstRecording(eventTime) {
     if (!this.recordingItems?.length) throw new Error("No recording found for this event.");
-    await this.watch(await this.api("play", this.recordingRange(this.recordingItems[0], this.range())));
+    const moment = eventTime.getTime();
+    const item = this.recordingItems.find(record => Date.parse(record.startTime) <= moment &&
+      Date.parse(record.endTime) >= moment);
+    if (!item) throw new Error("No recording contains the event time.");
+    await this.watch(await this.api("play", {...this.recordingRange(item, this.range()),
+      eventTime: eventTime.toISOString()}), "playback");
   }
   recordingRange(item, range) {
     const start = Math.max(Date.parse(range.start), Date.parse(item.startTime || range.start));
@@ -219,7 +229,7 @@ class HikAssistantPanel extends HTMLElement {
         this.el("pre", JSON.stringify(item, null, 2), row);
         this.button(row, "Play recording", async () => {
           const r = await this.api("play", this.recordingRange(item, range));
-          await this.watch(r);
+          await this.watch(r, "playback");
         });
       }
     } else if (action === "plates") {
@@ -310,8 +320,10 @@ class HikAssistantPanel extends HTMLElement {
       await this.api("watch_end", {token}).catch(() => {});
     }
   }
-  async watch({url, token}) {
+  async watch({url, token}, kind = "live") {
     await this.endWatch();
+    this.viewCamera = {entry: this.entry.value, channel: Number(this.channel.value)};
+    this.liveAfterPlayback.hidden = kind !== "playback";
     this.token = token;
     this.heartbeat = setInterval(() => this.api("heartbeat", {token}).catch(() => this.endWatch()), 10000);
     this.video.onended = () => this.endWatch();

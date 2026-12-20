@@ -250,6 +250,20 @@ def test_native_camera_policy_defaults_to_panel_when_users_are_configured():
     assert not HikvisionCamera.panel_only(camera)
 
 
+def test_notification_selects_recording_containing_event():
+    recordings = [
+        {"startTime": "2026-01-01T12:00:00Z", "endTime": "2026-01-01T12:00:10Z",
+         "playbackURI": "earlier"},
+        {"startTime": "2026-01-01T12:00:11Z", "endTime": "2026-01-01T12:01:00Z",
+         "playbackURI": "event"},
+    ]
+    assert explorer.select_recording(recordings, "2026-01-01T12:00:30Z") == "event"
+    assert explorer.select_recording(recordings, "2026-01-01T12:01:30Z") is None
+    assert explorer.select_recording(recordings) == "earlier"
+    assert explorer.select_recording([{"playbackURI": "missing-times"}],
+                                     "2026-01-01T12:00:30Z") is None
+
+
 def plate_workbook(plates=()):
     import xlwt
 
