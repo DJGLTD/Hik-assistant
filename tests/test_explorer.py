@@ -707,7 +707,7 @@ async def test_anpr_alert_is_forwarded_without_a_sensor():
     view = EventNotificationsView(SimpleNamespace(
         data={"hikvision_next_explorer": SimpleNamespace(record_plate=recorded.append)},
         bus=SimpleNamespace(async_fire=lambda *args: fired.append(args))))
-    view.get_isapi_device = lambda *_: device
+    view.get_isapi_device = AsyncMock(return_value=device)
     xml = ("<EventNotificationAlert><eventType>ANPR</eventType><channelID>1</channelID>"
            "<ANPR><licensePlate>TEST123</licensePlate></ANPR></EventNotificationAlert>")
     assert await view.process_plate_event(xml, "192.0.2.1")
