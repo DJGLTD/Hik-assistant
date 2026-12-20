@@ -258,7 +258,7 @@ async def indexed_events(device, channel, start, end):
 
 
 async def picture_search(device, ref, channels, start, end):
-    """Submit the same multipart image search used by the recorder web UI."""
+    """Submit the recorder's URL search or multipart search for a captured frame."""
     kind = str(ref["target"]["type"]).lower()
     kind = {"person": "human", "car": "vehicle"}.get(kind, kind)
     paths = {
@@ -272,33 +272,33 @@ async def picture_search(device, ref, channels, start, end):
     if not device._auth_method:
         await device._detect_auth_method()
     image = ref.get("image")
+    image_url = ""
     if image is None:
-        image = bytearray()
-        async with device._session.stream("GET", device.host + ref["path"],
-                auth=device._auth_method, timeout=20, follow_redirects=False) as response:
-            response.raise_for_status()
-            if not response.headers.get("content-type", "").startswith("image/"):
-                raise ValueError("Image unavailable")
-            async for chunk in response.aiter_bytes():
-                image.extend(chunk)
-                if len(image) > 8 * 1024 * 1024:
-                    raise ValueError("Image too large")
-    times = {"startTime": start.isoformat(timespec="seconds"), "endTime": end.isoformat(timespec="seconds")}
+        path = ref["path"]
+        if not (path.startswith("/ISAPI/") or path == "/picture" or path.startswith("/picture?")
+                or path.startswith("/picture/")):
+            raise ValueError("Invalid recorder image path")
+        image_url = device.host.rstrip("/") + path
+    times = {"startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}
     rect = ref["target"].get("rect") or {"x": 0, "y": 0, "width": 0, "height": 0}
     if kind == "face":
         info = {**times, "choiceChannel": [{"channelID": str(c)} for c in channels],
-                "similarityMin": 0, "picURL": "", "rect": rect}
+                "similarityMin": 0, "picURL": image_url, "rect": rect}
     elif kind == "human":
         info = {**times, "choiceChannel": [{"channelID": str(c)} for c in channels],
-                "picInfo": {"filePathType": "multipart", "filePath": ""},
+                "picInfo": {"filePathType": "URL" if image_url else "multipart", "filePath": image_url},
                 "maxResults": 30, "rect": rect}
     else:
         info = {"vehicleInfo": {**times, "Rect": rect, "channels": channels}}
-    response = await device._session.post(device.get_isapi_url(path + "?format=json"),
-        auth=device._auth_method, files={
-            field: (None, json.dumps(info)),
-            image_field: ("picture.jpg", bytes(image), "image/jpeg"),
-        }, timeout=60)
+        if image_url:
+            info["vehicleInfo"]["URL"] = image_url
+    if image_url:
+        response = await device._session.post(device.get_isapi_url(path + "?format=json"),
+            auth=device._auth_method, json=info, timeout=60, follow_redirects=False)
+    else:
+        response = await device._session.post(device.get_isapi_url(path + "?format=json"),
+            auth=device._auth_method, files={field: (None, json.dumps(info)),
+                image_field: ("picture.jpg", bytes(image), "image/jpeg")}, timeout=60, follow_redirects=False)
     if response.is_error:
         try:
             code = str(response.json().get("subStatusCode", ""))

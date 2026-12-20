@@ -242,10 +242,36 @@ async def test_picture_search_uses_multipart_and_cleans_up():
         device = SimpleNamespace(host="http://recorder", _session=client, _auth_method=httpx.BasicAuth("a", "b"),
                                  get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
         start = parse_time("2026-01-01T12:00:00Z")
-        result = await explorer.picture_search(device, {"path": "/ISAPI/image",
+        result = await explorer.picture_search(device, {"image": b"jpeg",
             "target": {"type": "human", "rect": None}}, [1], start, start.replace(minute=1))
     assert result == {"targetInfo": []}
     assert calls[-1][0] == "DELETE"
+
+
+@pytest.mark.parametrize("kind", ["human", "face", "vehicle"])
+async def test_picture_search_uses_recorder_url_for_indexed_images(kind):
+    import json
+
+    async def handler(request):
+        assert request.method == "POST"
+        payload = json.loads(await request.aread())
+        url = "http://recorder/picture?id=1"
+        if kind == "human":
+            assert payload["picInfo"] == {"filePathType": "URL", "filePath": url}
+        elif kind == "face":
+            assert payload["picURL"] == url
+        else:
+            assert payload["vehicleInfo"]["URL"] == url
+        assert payload.get("startTime", payload.get("vehicleInfo", {}).get("startTime")) == "2026-01-01T12:00:00Z"
+        return httpx.Response(400, json={"subStatusCode": "invalidContent"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(host="http://recorder", _session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        start = parse_time("2026-01-01T12:00:00Z")
+        with pytest.raises(explorer.DeviceSearchError):
+            await explorer.picture_search(device, {"path": "/picture?id=1", "target": {"type": kind}},
+                                          [1], start, start.replace(minute=1))
 
 
 async def test_recorder_anpr_search_uses_event_index(monkeypatch):
