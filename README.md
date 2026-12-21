@@ -20,6 +20,16 @@ Add the integration under Settings → Devices & services. The **Hik Assistant**
 
 ## Explorer
 
+### AK Access Control event links
+
+When [AK Access Control](https://github.com/DJGLTD/AK_Access_ctrl) is configured in the same Home Assistant instance, open **Hik Assistant → Search, ANPR and settings → AK Access Control links**. Load access links, add a device and camera pair, optionally restrict it by event category or type, and save. Add multiple pairs to associate a gate with several cameras.
+
+Linked events appear in the camera's event history and as orange markers on its recording timeline. Select an event to review its recording. The integration attempts to save a recorded JPEG for new linked events after the NVR indexes them. Older events can be retrieved on demand while their recordings remain available. A missing recording, unsupported playback or unavailable FFmpeg can prevent image retrieval. The recorder may return a nearby keyframe.
+
+The bridge reads AK's retained Home Assistant event history and requires an AK version that provides its `access_history` store. Event availability follows AK's retention settings. The dashboards remain independent and no access credentials or raw access logs are copied into Hik Assistant. Viewing linked events and images requires the camera's `acusearch` and `playback` permissions. Only administrators can change links.
+
+Recorded JPEGs are stored locally in Home Assistant, bounded to 100 images and 32 MiB of encoded data. Removing a link stops future capture and hides its events. Previously captured images remain in the bounded cache until evicted.
+
 The sidebar opens a camera grid grouped by recorder. Tiles show authenticated JPEG previews refreshed hourly, with the capture time displayed. Select a tile for live video, rotation, fullscreen, snapshots, event review and the recording timeline. Cameras that report PTZ support expose directional, zoom and preset controls to users with the separate `ptz` permission. Each directional command sends a stop command after a short movement. PTZ requires the recorder account to have control rights.
 
 Preview images are cached in Home Assistant memory and refreshed on startup and hourly. Live viewing and previews require `live` access. Event history requires `acusearch` and `playback` access. The search and access settings remain under **Search, ANPR and settings**.

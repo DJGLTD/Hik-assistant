@@ -602,6 +602,7 @@ class Explorer:
     async def load(self):
         self.data = await self.store.async_load() or {"policy": {}, "marks": {}, "audit": []}
         self.data.setdefault("plates", [])
+        self.data.setdefault("access_links", [])
 
     @callback
     def record_plate(self, message):
@@ -790,6 +791,45 @@ class ExplorerView(HomeAssistantView):
         try:
             body = await request.json()
             action = body["action"]
+            if action in ("access_links", "save_access_links"):
+                from .access_events import AK_DOMAIN, history_events
+                if not user.is_admin:
+                    raise web.HTTPForbidden()
+                events = history_events(ex.hass)
+                devices = {}
+                for config in ex.hass.config_entries.async_entries(AK_DOMAIN):
+                    devices[config.entry_id] = config.title
+                for event in events:
+                    devices.setdefault(event["device"], event["device_name"])
+                if action == "save_access_links":
+                    links = body.get("links")
+                    if not isinstance(links, list) or len(links) > 500:
+                        raise ValueError("Invalid access links")
+                    cleaned = []
+                    for link in links:
+                        if not isinstance(link, dict) or link.get("device") not in devices:
+                            raise ValueError("Unknown access device")
+                        config = ex.hass.config_entries.async_get_entry(link.get("entry", ""))
+                        channel = int(link.get("channel", 0))
+                        device = getattr(config, "runtime_data", None)
+                        if not config or config.domain != DOMAIN or not device or not device.get_camera_by_id(channel):
+                            raise ValueError("Unknown camera")
+                        category = link.get("category", "all")
+                        event_type = str(link.get("type") or "all")
+                        if category not in ("all", "access", "call", "system") or len(event_type) > 96:
+                            raise ValueError("Invalid event filter")
+                        item = {"device": link["device"], "entry": config.entry_id, "channel": channel,
+                                "category": category, "type": event_type}
+                        if item not in cleaned:
+                            cleaned.append(item)
+                    ex.data["access_links"] = cleaned
+                    ex.audit(user, action, "", 0)
+                return web.json_response({
+                    "installed": bool(ex.hass.config_entries.async_entries(AK_DOMAIN)) or AK_DOMAIN in ex.hass.data,
+                    "devices": [{"id": k, "name": v} for k, v in devices.items()],
+                    "types": sorted({e["type"] for e in events}),
+                    "links": ex.data["access_links"],
+                })
             if action == "settings":
                 if not user.is_admin:
                     raise web.HTTPForbidden()
@@ -899,7 +939,7 @@ class ExplorerView(HomeAssistantView):
             if not camera:
                 raise ValueError("Unknown channel")
             permission = {"seek": "acuseek", "seek_status": "acuseek", "search": "acusearch",
-                          "events": "acusearch", "capture": "acusearch", "plates": "anpr",
+                          "events": "acusearch", "access_events": "acusearch", "access_frame": "acusearch", "capture": "acusearch", "plates": "anpr",
                           "mark": "mark", "nvr_mark": "mark", "marks": "anpr", "recordings": "playback",
                           "play": "playback", "live": "live", "ptz": "ptz",
                           "ptz_status": "ptz", "ptz_preset": "ptz"}.get(action)
@@ -935,9 +975,21 @@ class ExplorerView(HomeAssistantView):
                         await ptz_request(device, "PUT", f"PTZCtrl/channels/{channel}/presets/{preset}/goto")
                 ex.audit(user, action, entry.entry_id, channel, str(body.get("direction") or body.get("preset") or ""))
                 return web.json_response({"ok": True})
-            if action in ("events", "capture") and not permitted(
+            if action in ("events", "access_events", "capture", "access_frame") and not permitted(
                     ex.data["policy"], user, channel, "playback", request.remote, entry.entry_id):
                 raise web.HTTPForbidden()
+            if action == "access_frame":
+                from .access_events import history_events, linked_events
+                matches = linked_events(history_events(ex.hass), ex.data["access_links"], entry.entry_id, channel)
+                event = next((e for e in matches if e["id"] == body.get("eventId")), None)
+                if not event:
+                    raise web.HTTPNotFound()
+                if body.get("cachedOnly"):
+                    key = ex.access_frames.key(event["id"], entry.entry_id, channel)
+                    return web.json_response({"image": ex.access_frames.frames.get(key, {}).get("image")})
+                encoded = await ex.access_frames.frame(event, entry, channel)
+                ex.audit(user, action, entry.entry_id, channel, event["time"])
+                return web.json_response({"image": encoded})
             if action == "capture":
                 from .event_frames import extract_frame
 
@@ -1016,7 +1068,7 @@ class ExplorerView(HomeAssistantView):
                 token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"))
                 return web.json_response({"url": ex.stream_url(token), "token": token})
             start, end = parse_time(body["start"]), parse_time(body["end"])
-            max_days = 7 if action in ("seek", "search", "plates", "events") else 1
+            max_days = 7 if action in ("seek", "search", "plates", "events", "access_events") else 1
             if end <= start or end - start > timedelta(days=max_days):
                 raise ValueError(f"Choose a time range of up to {max_days} day(s)")
             detail = f"{start.isoformat()} – {end.isoformat()}"
@@ -1031,9 +1083,22 @@ class ExplorerView(HomeAssistantView):
                 detail = f"{detail} · {purpose}"
             for selected in channels:
                 ex.audit(user, action, entry.entry_id, selected, detail)
-            if action == "events":
-                result = await indexed_events(device, channel, start, end)
-                ex.attach_images(result, user, entry.entry_id, channel, permission, require_playback=True)
+            if action in ("events", "access_events"):
+                from .access_events import history_events, linked_events
+                linked = linked_events(history_events(ex.hass, start.timestamp(), end.timestamp()),
+                                       ex.data["access_links"], entry.entry_id, channel)
+                result = []
+                if action == "events":
+                    try:
+                        result = await indexed_events(device, channel, start, end)
+                    except Exception as err:
+                        if not linked:
+                            raise
+                        _LOGGER.debug("Recorder event search unavailable (%s)", type(err).__name__)
+                    ex.attach_images(result, user, entry.entry_id, channel, permission, require_playback=True)
+                for event in linked:
+                    result.append({"time": event["time"], "type": event["type"], "accessEventId": event["id"],
+                                   "source": "AK Access Control", "deviceName": event["device_name"]})
             elif action in ("recordings", "play"):
                 raw = await device.request("POST", "ContentMgmt/search", present="xml",
                                            data=recording_query(channel, start, end))
@@ -1400,6 +1465,9 @@ async def setup_explorer(hass):
         raise RuntimeError("Custom panel support unavailable")
     ex = Explorer(hass)
     await ex.load()
+    from .access_events import AccessFrames
+    ex.access_frames = AccessFrames(hass, ex)
+    await ex.access_frames.setup()
     hass.data[f"{DOMAIN}_explorer"] = ex
     hass.http.register_view(ExplorerView(ex))
     hass.http.register_view(ExplorerPreviewView(ex))
