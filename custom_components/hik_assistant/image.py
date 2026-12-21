@@ -15,7 +15,7 @@ from homeassistant.helpers.template import Template
 from homeassistant.util import slugify
 
 from . import HikvisionConfigEntry
-from .const import ACTION_UPDATE_SNAPSHOT
+from .const import ACTION_UPDATE_SNAPSHOT, CONF_PANEL_ONLY
 from .hikvision_device import HikvisionDevice
 from .isapi import CameraStreamInfo
 
@@ -30,7 +30,7 @@ async def async_setup_entry(
     device = entry.runtime_data
 
     entities = []
-    for camera in device.cameras:
+    for camera in ([] if entry.options.get(CONF_PANEL_ONLY, False) else device.cameras):
         for stream in camera.streams:
             if stream.type_id == 1:
                 entities.append(SnapshotFile(hass, device, camera, stream))

@@ -19,6 +19,40 @@ import homeassistant.helpers.entity_registry as er
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+async def test_panel_only_removes_native_entities_and_blocks_native_stream(hass, init_integration):
+    """Panel-only mode removes native endpoints while retaining policy-controlled access."""
+    from aiohttp import web
+    from custom_components.hik_assistant.explorer import ExplorerView
+
+    entry = init_integration
+    hass.config_entries.async_update_entry(entry, options={"panel_only": True})
+    await hass.async_block_till_done()
+    assert all(hass.states.get(entity_id).state == "unavailable"
+               for entity_id in hass.states.async_entity_ids("camera"))
+    assert all(hass.states.get(entity_id).state == "unavailable"
+               for entity_id in hass.states.async_entity_ids("image"))
+    view = ExplorerView(hass.data["hik_assistant_explorer"])
+    user = SimpleNamespace(id="admin", name="Admin", is_admin=True)
+
+    class Request:
+        remote = "127.0.0.1"
+
+        async def json(self):
+            return {"action": "native_live", "entry": entry.entry_id, "channel": 1}
+
+        def __getitem__(self, key):
+            if key == KEY_HASS_USER:
+                return user
+            raise KeyError(key)
+
+    with pytest.raises(web.HTTPNotFound):
+        await view.post(Request())
+    hass.config_entries.async_update_entry(entry, options={"panel_only": False})
+    await hass.async_block_till_done()
+    assert hass.states.async_entity_ids("camera")
+
+
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
 async def test_channel_codes_reach_live_and_playback_relays(hass, init_integration, monkeypatch):
     """Use the selected channel code for both relay types."""
     device = init_integration.runtime_data

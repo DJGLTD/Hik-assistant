@@ -29,6 +29,7 @@
       "init": {
         "title": "Hik Assistant options",
         "data": {
+          "panel_only": "Restrict camera and image access to Hik Assistant",
           "verification_code": "Stream verification code",
           "presence_entities": "Presence entities",
           "notify_service": "Mobile notification service",
