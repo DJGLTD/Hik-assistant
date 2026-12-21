@@ -44,6 +44,8 @@ In a second terminal, run `npm run test:ui`. Set `CAPTURE_UI=1 CAPTURE_BASELINE=
 
 The suite exercises the actual Home Assistant shell and panel with synthetic API responses, desktop, tablet and mobile Chromium layouts, multiple HLS streams, camera switching, navigation, timeline dragging, keyboard controls and mobile pinch zoom. It checks that release triggers a playback request and PTZ stays hidden during review.
 
+Linux Chromium also compares desktop and mobile screenshots for the camera overview, live view, playback, search and settings against `tests/ui/visual/`. The screenshot stylesheet masks footage and clock-dependent elements. Review visual differences before updating baselines with `npx playwright test visual.spec.cjs --update-snapshots` in the Linux fixture environment. Failed CI comparisons retain the Playwright test results as an artifact.
+
 Run existing tests with `node --test tests/*.cjs` and `python -m pytest -q` in the project test environment.
 
 The interface workflow runs the isolated browser suite on pushes and pull requests. The standard local run passed 15 browser tests with 3 optional baseline captures skipped, alongside 244 Python tests and the JavaScript unit suite. The browser tests include synthetic stream failures and dark-theme and immersive controls.
