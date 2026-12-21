@@ -703,6 +703,8 @@ class Explorer:
 
     def close_stream(self, worker):
         """Stop a stream once its authenticated viewing session ends."""
+        if worker is None:
+            return
         async def stop():
             from homeassistant.components.stream.const import ATTR_STREAMS
             worker.dynamic_stream_settings.preload_stream = False
@@ -998,7 +1000,7 @@ class ExplorerView(HomeAssistantView):
                           "viewer_events": "acusearch", "access_revision": "acusearch",
                           "events": "acusearch", "access_events": "acusearch", "access_frame": "acusearch", "capture": "acusearch", "plates": "anpr",
                           "mark": "mark", "nvr_mark": "mark", "mark_and_nvr": "mark", "marks": "anpr", "recordings": "playback",
-                          "play": "playback", "live": "live", "ptz": "ptz",
+                          "play": "playback", "live": "live", "native_live": "live", "ptz": "ptz",
                           "ptz_status": "ptz", "ptz_preset": "ptz"}.get(action)
             if not permitted(ex.data["policy"], user, channel, permission, request.remote, entry.entry_id):
                 raise web.HTTPForbidden()
@@ -1126,6 +1128,19 @@ class ExplorerView(HomeAssistantView):
                         "entry_id": entry.entry_id, "channel": channel,
                     })
                 return web.json_response({"ok": True})
+            if action == "native_live":
+                registry = er.async_get(ex.hass)
+                entity_id = None
+                for stream in camera.streams:
+                    unique_id = slugify(f"{device.device_info.serial_no.lower()}_{stream.id}")
+                    candidate = registry.async_get_entity_id("camera", DOMAIN, unique_id)
+                    if candidate and ex.hass.states.get(candidate):
+                        entity_id = candidate
+                        break
+                if not entity_id:
+                    raise web.HTTPNotFound()
+                token = ex.watch(user, entry.entry_id, channel, "live", None, body.get("purpose"))
+                return web.json_response({"entity_id": entity_id, "token": token})
             if action == "live":
                 if not camera.streams:
                     raise ValueError("No stream")
@@ -1496,6 +1511,8 @@ class ExplorerStreamView(HomeAssistantView):
         permission = "live" if session["kind"] == "live" else "playback"
         if not permitted(ex.data["policy"], user, session["channel"], permission, request.remote, session["entry"]):
             raise web.HTTPForbidden()
+        if session.get("worker") is None:
+            raise web.HTTPNotFound()
         sequence = part = ""
         if resource == "master_playlist.m3u8":
             view = hls.HlsMasterPlaylistView()

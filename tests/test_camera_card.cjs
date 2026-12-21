@@ -4,14 +4,15 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 
-function loadCard(window = {}) {
+function loadCard(window = {}, overrides = {}) {
   const classes = {};
   const context = {
     HTMLElement: class {},
     window,
-    customElements: {get: name => classes[name], define: (name, cls) => { classes[name] = cls; }},
+    customElements: {get: name => classes[name] || (name === "ha-camera-stream" && overrides.nativeStream ? class {} : undefined),
+      define: (name, cls) => { classes[name] = cls; }},
     clearInterval, clearTimeout, setInterval, setTimeout: () => 0, document: {hidden:false},
-    URL, Symbol, location: {href:"http://ha/", origin:"http://ha"}
+    URL, Symbol, location: {href:"http://ha/", origin:"http://ha"}, ...overrides
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,
     "../custom_components/hikvision_next/frontend/camera-card.js"), "utf8"), context);
@@ -80,7 +81,7 @@ test("a stream returned after the card leaves view is closed", async () => {
     if (action === "live") return new Promise(resolve => { finish = resolve; });
     return Promise.resolve();
   };
-  const starting = card.startLive({entry:"nvr", channel:1});
+  const starting = card.startLive({entry:"nvr", channel:1}, true);
   card.visible = false;
   card.stopLive();
   finish({token:"late"});
@@ -114,4 +115,47 @@ test("live card requests low latency HLS and allows gentle catch-up", async () =
   assert.equal(options.maxLiveSyncPlaybackRate, 1.05);
   assert.equal(options.liveSyncDurationCount, undefined);
   assert.equal(request.lowLatency, true);
+});
+
+test("native WebRTC playback is tracked and closed with the card", async () => {
+  const listeners = {};
+  const player = {addEventListener:(name, fn) => { listeners[name] = fn; }, remove() { this.removed = true; }};
+  const frame = {append: value => assert.equal(value, player)};
+  const card = Object.create(loadCard({loadCardHelpers:async () => ({}), RTCPeerConnection:class {}}, {
+    nativeStream:true,
+    document:{hidden:false, createElement:() => player, querySelector:() => frame}
+  }));
+  card.shadowRoot = {querySelector:() => frame};
+  card.visible = card.isConnected = true;
+  card.liveRequest = "request";
+  card.message = {};
+  card.video = {pause() {}, removeAttribute() {}, load() {}};
+  card._hass = {states:{"camera.test":{entity_id:"camera.test"}},
+    connection:{sendMessagePromise:async () => ({frontend_stream_types:["web_rtc","hls"]})}};
+  const calls = [];
+  card.request = async (action, data) => {
+    calls.push([action, data]);
+    return {token:"native", entity_id:"camera.test"};
+  };
+  assert.equal(await card.startNative({entry:"nvr", channel:1}, "request"), true);
+  listeners["camera-stream-status-changed"]({detail:{type:"web_rtc", connecting:false}});
+  assert.equal(card.hasPlayed, true);
+  assert.equal(card.message.hidden, true);
+  card.stopLive();
+  assert.equal(player.removed, true);
+  assert.equal(calls.at(-1)[0], "watch_end");
+});
+
+test("native sessions without WebRTC are closed before HLS fallback", async () => {
+  const card = Object.create(loadCard({loadCardHelpers:async () => ({}), RTCPeerConnection:class {}}, {
+    nativeStream:true
+  }));
+  card.visible = true;
+  card.liveRequest = "request";
+  card._hass = {states:{"camera.test":{}},
+    connection:{sendMessagePromise:async () => ({frontend_stream_types:["hls"]})}};
+  const calls = [];
+  card.request = async action => { calls.push(action); return {token:"native", entity_id:"camera.test"}; };
+  assert.equal(await card.startNative({entry:"nvr", channel:1}, "request"), false);
+  assert.deepEqual(calls, ["native_live", "watch_end"]);
 });

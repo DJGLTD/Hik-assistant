@@ -748,6 +748,39 @@ async def test_combined_plate_mark_waits_for_recorder_verification(monkeypatch, 
         hass.bus.async_fire.assert_called_once()
 
 
+async def test_native_live_requires_camera_permission_and_tracks_session(monkeypatch):
+    camera = SimpleNamespace(id=2, streams=[SimpleNamespace(id=201)])
+    device = SimpleNamespace(get_camera_by_id=lambda channel: camera,
+                             device_info=SimpleNamespace(serial_no="serial"))
+    config = SimpleNamespace(entry_id="nvr", domain="hikvision_next", runtime_data=device)
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda key: config),
+                           states=SimpleNamespace(get=lambda entity: object()))
+    registry = SimpleNamespace(async_get_entity_id=lambda domain, platform, unique: "camera.test")
+    monkeypatch.setattr(explorer.er, "async_get", lambda hass: registry)
+    ex = SimpleNamespace(hass=hass, data={"policy": {}}, watch=Mock(return_value="session"))
+
+    class Request(dict):
+        remote = "127.0.0.1"
+
+        async def json(self):
+            return {"action": "native_live", "entry": "nvr", "channel": 2}
+
+    user = SimpleNamespace(id="user", is_admin=False)
+    request = Request({explorer.KEY_HASS_USER: user})
+    with pytest.raises(explorer.web.HTTPForbidden):
+        await explorer.ExplorerView(ex).post(request)
+    ex.watch.assert_not_called()
+    user.is_admin = True
+    response = await explorer.ExplorerView(ex).post(request)
+    assert response.status == 200
+    ex.watch.assert_called_once_with(user, "nvr", 2, "live", None, None)
+
+
+def test_closing_native_session_needs_no_hls_worker(hass):
+    ex = explorer.Explorer(hass)
+    ex.close_stream(None)
+
+
 async def test_anpr_alert_is_forwarded_without_a_sensor():
     from custom_components.hikvision_next.notifications import EventNotificationsView
 

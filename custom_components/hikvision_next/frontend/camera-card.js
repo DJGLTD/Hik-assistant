@@ -11,13 +11,16 @@ class HikAssistantCameraCard extends HTMLElement {
         button:focus-visible { outline:2px solid var(--primary-color); outline-offset:-2px }
         .frame { position:relative; aspect-ratio:16/9; display:grid; place-items:center }
         img,video { width:100%; height:100%; position:absolute; inset:0; object-fit:cover }
+        ha-camera-stream { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
+        .transport { position:absolute; top:8px; left:8px; z-index:2; background:#111c;
+          color:white; border-radius:12px; padding:3px 8px; font-size:11px; pointer-events:none }
         [hidden] { display:none !important }
         .caption { padding:12px 16px; font-weight:500 }
         .message { padding:12px; text-align:center }
       </style>
       <ha-card>
         <button type="button" disabled>
-          <div class="frame"><img alt="" hidden><video playsinline muted hidden></video><span class="message">Loading camera…</span></div>
+          <div class="frame"><img alt="" hidden><video playsinline muted hidden></video><span class="transport" hidden></span><span class="message">Loading camera…</span></div>
           <div class="caption"></div>
         </button>
       </ha-card>`;
@@ -26,6 +29,7 @@ class HikAssistantCameraCard extends HTMLElement {
     this.video = this.shadowRoot.querySelector("video");
     this.video.muted = true;
     this.message = this.shadowRoot.querySelector(".message");
+    this.transport = this.shadowRoot.querySelector(".transport");
     this.caption = this.shadowRoot.querySelector(".caption");
     this.button.onclick = () => {
       if (!this.camera) return;
@@ -49,6 +53,7 @@ class HikAssistantCameraCard extends HTMLElement {
     const changed = this.userId !== hass.user?.id;
     this._hass = hass;
     this.userId = hass.user?.id;
+    if (this.nativePlayer) this.nativePlayer.stateObj = hass.states[this.nativeEntity];
     if (changed) { this.clearPreview(); this.refresh(); }
   }
   connectedCallback() {
@@ -148,6 +153,13 @@ class HikAssistantCameraCard extends HTMLElement {
     clearTimeout(this.liveRetry);
     this.progress = null;
     this.hasPlayed = false;
+    if (this.transport) this.transport.hidden = true;
+    clearTimeout(this.nativeTimeout);
+    if (this.nativePlayer) {
+      this.nativePlayer.remove();
+      this.nativePlayer = null;
+      this.nativeEntity = null;
+    }
     if (this.hls) { this.hls.destroy(); this.hls = null; }
     if (this.video) {
       this.video.onplaying = this.video.onpause = null;
@@ -164,7 +176,7 @@ class HikAssistantCameraCard extends HTMLElement {
   }
   checkLiveProgress(token, camera) {
     if (this.token !== token || !this.visible || !this.isConnected) return;
-    const video = this.video;
+    const video = this.nativePlayer ? this.nativePlayer.videoElement : this.video;
     if (!video || !this.hasPlayed || video.seeking || document.hidden) {
       this.progress = null;
       return;
@@ -186,7 +198,71 @@ class HikAssistantCameraCard extends HTMLElement {
     this.message.textContent = "Live video stalled. Reconnecting…";
     this.liveRetry = setTimeout(() => this.startLive(camera), 15000);
   }
-  async startLive(camera) {
+  async startNative(camera, request) {
+    if (!window.loadCardHelpers || !this._hass?.connection || !window.RTCPeerConnection) return false;
+    let token;
+    try {
+      const helpers = await window.loadCardHelpers();
+      if (!customElements.get("ha-camera-stream")) {
+        helpers.createCardElement({type:"picture-entity", entity:"camera.placeholder", camera_view:"live"});
+        await Promise.race([customElements.whenDefined("ha-camera-stream"),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("Player unavailable")), 5000))]);
+      }
+      if (this.liveRequest !== request || !this.visible) return false;
+      const session = await this.request("native_live", {entry:camera.entry, channel:camera.channel,
+        purpose:"Dashboard live view"});
+      token = session.token;
+      const caps = await this._hass.connection.sendMessagePromise({
+        type:"camera/capabilities", entity_id:session.entity_id});
+      if (this.liveRequest !== request || !this.visible || !this._hass.states[session.entity_id]
+          || !caps.frontend_stream_types?.includes("web_rtc")) {
+        await this.request("watch_end", {token}).catch(() => {});
+        return false;
+      }
+      this.token = token;
+      this.nativeEntity = session.entity_id;
+      const player = document.createElement("ha-camera-stream");
+      this.nativePlayer = player;
+      player.stateObj = this._hass.states[session.entity_id];
+      player.muted = true;
+      player.fitMode = "cover";
+      player.aspectRatio = 16 / 9;
+      const fallback = () => {
+        if (this.token !== token || this.hasPlayed) return;
+        this.stopLive();
+        if (this.visible && this.isConnected) this.startLive(camera, true);
+      };
+      player.addEventListener("camera-stream-status-changed", event => {
+        if (this.token !== token) return;
+        const status = event.detail;
+        if (status.type === "web_rtc" && !status.connecting && !status.disconnected) {
+          if (this.hasPlayed) return;
+          this.hasPlayed = true;
+          if (this.transport) { this.transport.textContent = "● WebRTC"; this.transport.hidden = false; }
+          clearTimeout(this.nativeTimeout);
+          this.message.hidden = true;
+          this.progressTimer = setInterval(() => this.checkLiveProgress(token, camera), 5000);
+          this.liveHeartbeat = setInterval(() => {
+            this.request("heartbeat", {token, playing:true}).catch(() => {
+              if (this.token !== token) return;
+              this.stopLive();
+              this.message.hidden = false;
+              this.message.textContent = "Live access unavailable";
+            });
+          }, 10000);
+          this.request("heartbeat", {token, playing:true}).catch(() => {});
+        } else if (status.disconnected || status.unavailable) fallback();
+      });
+      this.nativeTimeout = setTimeout(fallback, 20000);
+      this.shadowRoot.querySelector(".frame").append(player);
+      return true;
+    } catch (_) {
+      if (token && this.token !== token) await this.request("watch_end", {token}).catch(() => {});
+      if (this.token === token && token) this.stopLive();
+      return false;
+    }
+  }
+  async startLive(camera, forceHls = false) {
     if (this.token || this.liveRequest || !this.visible) return;
     const request = Symbol();
     this.liveRequest = request;
@@ -194,6 +270,8 @@ class HikAssistantCameraCard extends HTMLElement {
     this.message.textContent = "Connecting to live video…";
     let token;
     try {
+      if (!forceHls && await this.startNative(camera, request)) return;
+      if (this.liveRequest !== request || !this.visible) return;
       const stream = await this.request("live", {entry:camera.entry, channel:camera.channel,
         compatible:"auto", quality:this.config?.quality || "auto", lowLatency:true, purpose:"Dashboard live view"});
       token = stream.token;
@@ -242,6 +320,7 @@ class HikAssistantCameraCard extends HTMLElement {
       this.hls.on(window.Hls.Events.MANIFEST_PARSED, () => this.video.play().catch(() => {}));
       this.video.onplaying = () => {
         this.hasPlayed = true;
+        if (this.transport) { this.transport.textContent = "● HLS"; this.transport.hidden = false; }
         clearTimeout(this.liveRetry);
         this.message.hidden = true;
         this.video.hidden = false;
