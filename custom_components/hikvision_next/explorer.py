@@ -18,7 +18,9 @@ from homeassistant.components import panel_custom
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 from homeassistant.components.http.const import KEY_HASS_USER
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
+from homeassistant.util import slugify
 
 from .const import DOMAIN
 from .hikvision_device import recording_channel
@@ -870,6 +872,24 @@ class ExplorerView(HomeAssistantView):
                     if cameras:
                         devices.append({"id": entry.entry_id, "name": entry.title, "cameras": cameras})
                 return web.json_response({"devices": devices, "user_id": user.id})
+            if action == "resolve_camera":
+                entity_id = body.get("entity_id", "")
+                entity = er.async_get(ex.hass).async_get(entity_id)
+                if not entity or entity.platform != DOMAIN or entity.domain != "camera":
+                    raise web.HTTPNotFound()
+                config = ex.hass.config_entries.async_get_entry(entity.config_entry_id)
+                device = getattr(config, "runtime_data", None)
+                if not config or not device:
+                    raise web.HTTPNotFound()
+                for camera in device.cameras:
+                    for stream in camera.streams:
+                        unique_id = slugify(f"{device.device_info.serial_no.lower()}_{stream.id}")
+                        if unique_id != entity.unique_id:
+                            continue
+                        if not permitted(ex.data["policy"], user, camera.id, "live", request.remote, config.entry_id):
+                            raise web.HTTPForbidden()
+                        return web.json_response({"entry": config.entry_id, "channel": camera.id, "name": camera.name})
+                raise web.HTTPNotFound()
             entry = ex.hass.config_entries.async_get_entry(body["entry"])
             if not entry or entry.domain != DOMAIN or not hasattr(entry, "runtime_data"):
                 raise ValueError("Device unavailable")
@@ -1356,6 +1376,8 @@ async def setup_explorer(hass):
     await hass.http.async_register_static_paths([
         StaticPathConfig("/hik-assistant-static", hass.config.path("custom_components", DOMAIN, "frontend"), False)
     ])
+    from homeassistant.components import frontend
+    frontend.add_extra_js_url(hass, "/hik-assistant-static/camera-card.js")
     await panel_custom.async_register_panel(hass, frontend_url_path="hik-assistant",
         webcomponent_name="hik-assistant-panel", module_url="/hik-assistant-static/panel.js",
         sidebar_title="Hik Assistant", sidebar_icon="mdi:cctv", require_admin=False)

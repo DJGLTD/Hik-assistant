@@ -72,6 +72,37 @@ async def test_native_preview_requires_user_and_channel_permission(hass, init_in
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+async def test_lovelace_camera_resolution_checks_permissions(hass, init_integration):
+    """Resolve only Hik Assistant cameras with live permission."""
+    import json
+    from aiohttp import web
+    from custom_components.hikvision_next.explorer import ExplorerView
+
+    ex = hass.data["hikvision_next_explorer"]
+    view = ExplorerView(ex)
+    entity_id = "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101"
+    user = SimpleNamespace(id="alice", name="Alice", is_admin=False)
+    request = SimpleNamespace(remote="203.0.113.1", json=AsyncMock(
+        return_value={"action": "resolve_camera", "entity_id": entity_id}))
+
+    class AuthenticatedRequest:
+        remote = request.remote
+        json = request.json
+
+        def __getitem__(self, key):
+            if key == KEY_HASS_USER:
+                return user
+            raise KeyError(key)
+
+    with pytest.raises(web.HTTPForbidden):
+        await view.post(AuthenticatedRequest())
+    ex.data["policy"]["users"] = {"alice": {f"{init_integration.entry_id}:1": {"remote": ["live"]}}}
+    response = await view.post(AuthenticatedRequest())
+    result = json.loads(response.body)
+    assert result["entry"] == init_integration.entry_id and result["channel"] == 1
+
+
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
 async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, monkeypatch, native_camera_access) -> None:
     """Test camera initialization."""
 

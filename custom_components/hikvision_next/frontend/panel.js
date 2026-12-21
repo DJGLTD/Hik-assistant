@@ -39,7 +39,7 @@ class HikAssistantPanel extends HTMLElement {
     const icons = {
       Play:"play", Pause:"pause", Unmute:"volume-high", Mute:"volume-off",
       Rotate:"phone-rotate-landscape", Fullscreen:"fullscreen",
-      "Stream format":"video-settings", Snapshot:"camera", Playback:"history",
+      "Stream format":"tune", Snapshot:"camera", Playback:"history",
       "Live view":"access-point", PTZ:"pan", Cameras:"cctv"
     };
     button.replaceChildren();

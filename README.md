@@ -18,6 +18,15 @@ The sidebar opens a camera grid grouped by recorder. Tiles show authenticated JP
 
 Preview images are cached in Home Assistant memory and refreshed on startup and hourly. Live viewing and previews require `live` access. Event history requires `acusearch` and `playback` access. The search and access settings remain under **Search, ANPR and settings**.
 
+For a preview on a regular Home Assistant dashboard, add a **Hik Assistant Camera** card in the card picker and select a permitted camera. The card opens live view in Hik Assistant. Its preview uses the authenticated hourly snapshot cache and rechecks access every minute. YAML dashboards can also use:
+
+```yaml
+type: custom:hik-assistant-camera
+entity: camera.your_hik_camera
+```
+
+The custom card is loaded automatically with the integration. Home Assistant's native more-info live player can remain on “Connecting” because native stream tokens cannot enforce the per-user policy. Use the custom card or sidebar for controlled viewing.
+
 * Select a recorder and channel, then a time range of up to 24 hours. **AcuSeek status** reads the recorder's consent state, advertised search limits and assigned analysis engines.
 * **Event frames** lists indexed events for the selected camera. Select a frame, choose a target type and drag a rectangle to search for similar targets. This requires both playback and AcuSearch permission on the source camera, and Home Assistant's FFmpeg integration.
 * AcuSeek submits a text task and polls its status. Select multiple permitted cameras for intelligent search. Select **Search similar** on a result to submit its recorder image URL to the face, person or vehicle search API. Frames extracted from recordings use multipart image uploads. Availability depends on the recorder's search engines. Each selected camera requires the corresponding permission.
