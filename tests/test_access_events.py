@@ -165,6 +165,22 @@ async def test_background_batch_continues_after_failure(hass, monkeypatch):
     assert len(set(calls)) == 10
 
 
+async def test_background_backfills_historical_linked_events(hass, monkeypatch):
+    now = datetime.now(UTC)
+    event = raw(_t=(now - timedelta(hours=6)).timestamp())
+    hass.data["akuvox_ac"] = {"access_history": SimpleNamespace(snapshot=lambda: [event])}
+    entry = SimpleNamespace(entry_id="nvr", domain="hik_assistant")
+    monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda key: entry)
+    link = {"device": "door", "entry": "nvr", "channel": 2}
+    frames = AccessFrames(hass, SimpleNamespace(data={"access_links": [link]}))
+    monkeypatch.setattr(frames.event_store, "async_delay_save", Mock())
+    capture = AsyncMock(return_value="jpeg")
+    monkeypatch.setattr(frames, "frame", capture)
+    await frames.tick(now)
+    capture.assert_awaited_once()
+    assert capture.await_args.args[0]["id"] == normalize_event(event)["id"]
+
+
 async def test_preview_pairing_does_not_save_link(hass, monkeypatch):
     from aiohttp import web
     from custom_components.hik_assistant import explorer

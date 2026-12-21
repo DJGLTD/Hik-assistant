@@ -1,6 +1,7 @@
 """Authenticated CCTV explorer and device search adapters."""
 
 import asyncio
+from copy import deepcopy
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 import ipaddress
@@ -394,14 +395,14 @@ def merge_plate_events(items):
     return merged
 
 
-async def indexed_events(device, channel, start, end):
+async def indexed_events(device, channel, start, end, max_pages=5):
     """Return event times, types and recorder image references for the selected camera."""
     description = {"searchID": str(uuid4()), "searchResultPosition": 0, "maxResults": 100,
         "timeSpanList": [{"startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
                           "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}],
         "type": "all", "channels": [channel], "eventType": "all"}
     events = []
-    for _ in range(5):
+    for _ in range(max_pages):
         response = await json_request(device, "ContentMgmt/eventRecordSearch",
                                       {"EventSearchDescription": description})
         result = response["EventSearchResult"]
@@ -595,6 +596,26 @@ class Explorer:
         self.preview_cache = {}
         self.preview_locks = {}
         self.ptz_locks = {}
+        self.event_cache = {}
+
+    async def cached_events(self, entry, device, channel, start, end, quick=False):
+        """Share short-lived recorder searches across viewers without sharing user tokens."""
+        key = (entry.entry_id, channel, start, end, quick)
+        now = monotonic()
+        cached = self.event_cache.get(key)
+        if cached is None or now - cached[0] > 20 and cached[1].done():
+            if len(self.event_cache) >= 64 and key not in self.event_cache:
+                self.event_cache.pop(next(iter(self.event_cache)))
+            task = asyncio.create_task(indexed_events(device, channel, start, end, 1 if quick else 5))
+            self.event_cache[key] = (now, task)
+        else:
+            task = cached[1]
+        try:
+            return deepcopy(await asyncio.shield(task))
+        except Exception:
+            if self.event_cache.get(key, (None, None))[1] is task:
+                self.event_cache.pop(key, None)
+            raise
 
     async def preview(self, entry, channel, force=False):
         """Cache camera stills for an hour, sharing concurrent requests."""
@@ -1209,7 +1230,9 @@ class ExplorerView(HomeAssistantView):
                 ex.active[token]["low_latency"] = body.get("lowLatency") is True
                 return web.json_response({"url": ex.stream_url(token), "token": token})
             if action == "viewer_events":
-                end = datetime.now(UTC)
+                # Share the same rolling search window between concurrent viewers.
+                now = datetime.now(UTC).timestamp()
+                end = datetime.fromtimestamp((int(now) // 60 + 1) * 60, UTC)
                 start = end - timedelta(days=1)
             else:
                 start, end = parse_time(body["start"]), parse_time(body["end"])
@@ -1236,7 +1259,8 @@ class ExplorerView(HomeAssistantView):
                 result = []
                 if action in ("events", "viewer_events"):
                     try:
-                        result = await indexed_events(device, channel, start, end)
+                        result = await ex.cached_events(entry, device, channel, start, end,
+                                                        quick=action == "viewer_events" or body.get("quick") is True)
                     except Exception as err:
                         if not linked:
                             raise
@@ -1266,7 +1290,10 @@ class ExplorerView(HomeAssistantView):
                         raise
                     media = f"{playback_from.isoformat()} – {end.isoformat()}"
                     token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"), media)
-                    return web.json_response({"url": ex.stream_url(token), "token": token})
+                    return web.json_response({"url": ex.stream_url(token), "token": token,
+                                              "playbackStart": playback_from.isoformat(),
+                                              "offset": max(0, (parse_time(body["eventTime"]) - playback_from).total_seconds())
+                                              if body.get("eventTime") else 0})
                 for item in result:
                     item.pop("playbackURI", None)
             elif action == "plates":
