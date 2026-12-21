@@ -36,6 +36,22 @@ async def test_channel_codes_reach_live_and_playback_relays(hass, init_integrati
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+async def test_stream_failure_creates_and_clears_repair(hass, init_integration, monkeypatch):
+    from homeassistant.helpers import issue_registry as ir
+
+    device = init_integration.runtime_data
+    monkeypatch.setattr(LiveRelay, "start", AsyncMock(return_value="rtsp://127.0.0.1/test"))
+    stream = device.get_camera_by_id(1).streams[0]
+    await device.async_stream_source(stream, 1)
+    relay = device.live_relays[stream.id]
+    key = ("hikvision_next", f"stream_{init_integration.entry_id}_{stream.id}")
+    relay.on_failure()
+    assert key in ir.async_get(hass).issues
+    relay.on_ready()
+    assert key not in ir.async_get(hass).issues
+
+
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
 async def test_native_camera_uses_standard_stream(hass, init_integration, monkeypatch):
     """Native cameras expose their stream and stills to Home Assistant."""
     entity = get_camera_from_entity_id(hass, "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101")

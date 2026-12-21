@@ -12,6 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, CONF_VERIFY_SSL
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.util import slugify
@@ -100,9 +101,25 @@ class HikvisionDevice(ISAPIClient):
             raise ValueError("Encrypted streaming requires H.264 or H.265")
         relay = self.live_relays.get(stream.id)
         if relay is None:
+            failed = ready = None
+            if self.entry:
+                issue_id = f"stream_{self.entry.entry_id}_{stream.id}"
+                camera = self.get_camera_by_id(channel) if channel is not None else None
+                name = camera.name if camera else str(stream.id)
+
+                def failed():
+                    ir.async_create_issue(
+                        self.hass, DOMAIN, issue_id, is_fixable=False, severity=ir.IssueSeverity.WARNING,
+                        translation_key="stream_configuration", translation_placeholders={"camera": name},
+                    )
+
+                def ready():
+                    ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+
+                self.entry.async_on_unload(ready)
             relay = self.live_relays[stream.id] = LiveRelay(
                 self.device_info.ip_address, self.rtsp_port_forced or self.protocols.rtsp_port,
-                str(stream.id), self.username, self.password, code,
+                str(stream.id), self.username, self.password, code, on_failure=failed, on_ready=ready,
             )
         return await relay.start()
 

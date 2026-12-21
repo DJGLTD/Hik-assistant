@@ -43,6 +43,18 @@ class LiveRejected(LiveError):
     """The code, the login or its scheme cannot work; retrying would only risk a lockout."""
 
 
+def encrypted_rtp(frame: bytes) -> bool:
+    """Recognize Hikvision's encrypted RTP extension on an interleaved packet."""
+    packet = frame[4:]
+    if len(packet) < 12 or packet[0] >> 6 != 2 or not packet[0] & 16:
+        return False
+    offset = 12 + (packet[0] & 15) * 4
+    if offset + 4 > len(packet) or packet[offset:offset + 2] != b"\x40\x00":
+        return False
+    size = int.from_bytes(packet[offset + 2:offset + 4], "big") * 4
+    return offset + 4 + size <= len(packet)
+
+
 @dataclass
 class BasicSigner:
     """Forward Basic authentication for clear streams that require it."""
@@ -311,6 +323,7 @@ class LiveRelay:
         *,
         resource_path: str | None = None,
         on_failure: Callable[[], None] | None = None,
+        on_ready: Callable[[], None] | None = None,
     ) -> None:
         self.host, self.port = host, int(port)
         address = f"[{host}]" if ":" in host else host
@@ -325,6 +338,7 @@ class LiveRelay:
         self.url = ""
         self.failure: str | None = None
         self.on_failure = on_failure
+        self.on_ready = on_ready
         self.lock = asyncio.Lock()
         self.closing = False
 
@@ -444,6 +458,8 @@ class _Session:
         self.signer: Signer | BasicSigner | None = None
         self.pending: dict[str, tuple[Message, bool, bool]] = {}
         self.video_channel: int | None = None
+        self.video_control: str | None = None
+        self.ready = False
         self.decryptor: H264Decryptor | None = None
 
     async def request(self, msg: Message, *, stale_retry: bool = False) -> None:
@@ -489,11 +505,20 @@ class _Session:
         while True:
             msg = await read_message(reader)
             if isinstance(msg, bytes):
+                video_packet = len(msg) >= 4 and msg[1] == self.video_channel
+                if video_packet and self.decryptor is None and encrypted_rtp(msg):
+                    raise LiveRejected(
+                        "Encrypted video detected; enter the stream verification code in Hik Assistant options"
+                    )
                 frames = (
                     self.decryptor.feed(msg)
-                    if self.decryptor is not None and msg[1] == self.video_channel
+                    if self.decryptor is not None and video_packet
                     else [msg]
                 )
+                if video_packet and frames and not self.ready:
+                    self.ready = True
+                    if self.relay.on_ready:
+                        self.relay.on_ready()
                 for frame in frames:
                     self.local.write(frame)
                 await self.local.drain()
@@ -535,6 +560,8 @@ class _Session:
                 video = next((t for t in tracks if t.startswith("video ")), None)
                 if video is None:
                     raise LiveError("No live video track")
+                control = re.search(r"(?m)^a=control:([^\r\n]+)", video)
+                self.video_control = control[1] if control and control[1] != "*" else None
                 if self.relay.code and ("H264/90000" in video.upper() or "H265/90000" in video.upper()
                                         or "HEVC/90000" in video.upper()):
                     self.decryptor = (H264Decryptor if "H264/90000" in video.upper() else H265Decryptor)(self.relay.code)
@@ -548,7 +575,13 @@ class _Session:
                 match = re.search(r"interleaved=(\d+)-(\d+)", msg.get("Transport"))
                 if not match:
                     raise LiveError("DVR did not accept interleaved TCP transport")
-                self.video_channel = int(match[1])
+                uri = request.line.split()[1]
+                control_path = urlsplit(self.video_control).path if self.video_control else None
+                if (control_path and urlsplit(uri).path.endswith("/" + control_path.lstrip("/"))
+                        or not control_path and self.video_channel is None
+                        or self.video_control and urlsplit(uri).path.rsplit("/", 1)[-1]
+                        == urlsplit(self.video_control).path.rsplit("/", 1)[-1]):
+                    self.video_channel = int(match[1])
             # Absolute track URLs, Content-Base and RTP-Info must point back at this relay.
             msg.headers = [(k, self.relay.rewrite_urls(v)) for k, v in msg.headers]
             msg.body = self.relay.rewrite_urls(msg.body.decode()).encode()

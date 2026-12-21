@@ -1,4 +1,10 @@
 {
+  "issues": {
+    "stream_configuration": {
+      "title": "Check camera stream settings",
+      "description": "The stream for {camera} was rejected. In Settings → Devices & services → Hik Assistant → Configure, check the camera verification code. Also check the recorder account credentials and RTSP authentication settings. The warning clears when video connects successfully."
+    }
+  },
   "config": {
     "step": {
       "user": {
