@@ -1388,6 +1388,15 @@ class ExplorerSnapshotView(HomeAssistantView):
         return web.Response(body=ref["image"], content_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
+def standard_live_playlist(text):
+    """Expose complete segments to clients that do not need low-latency HLS."""
+    if "#EXT-X-PART-INF:" not in text:
+        return text
+    prefixes = ("#EXT-X-PART:", "#EXT-X-PART-INF:", "#EXT-X-SERVER-CONTROL:",
+                "#EXT-X-PRELOAD-HINT:", "#EXT-X-RENDITION-REPORT:", "#EXT-X-START:")
+    return "\n".join(line for line in text.splitlines() if not line.startswith(prefixes)) + "\n"
+
+
 def native_playlist(text, token, sign):
     """Convert an HA playlist to signed, permission-checked full segments."""
     resource = r"(?:\./)?(?:playlist\.m3u8|init\.mp4|segment/\d+(?:\.\d+)?\.m4s)"
@@ -1449,6 +1458,12 @@ class ExplorerStreamView(HomeAssistantView):
         session["seen"] = monotonic()
         await session["worker"].start()
         response = await view.handle(request, session["worker"], sequence, part)
+        if (session["kind"] == "live" and resource == "playlist.m3u8"
+                and response.status == 200 and not session.get("native")):
+            response = web.Response(
+                text=standard_live_playlist(response.body.decode()),
+                content_type="application/vnd.apple.mpegurl",
+            )
         if session.get("native") and resource.endswith(".m3u8") and response.status == 200:
             from homeassistant.components.http.auth import async_sign_path
 

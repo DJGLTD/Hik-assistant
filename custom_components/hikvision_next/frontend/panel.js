@@ -987,6 +987,8 @@ class HikAssistantPanel extends HTMLElement {
       throw new Error("This browser does not support authenticated HLS playback.");
     }
     this.hls = new window.Hls({
+      lowLatencyMode: false,
+      liveSyncDurationCount: 2,
       manifestLoadPolicy: {default: {...window.Hls.DefaultConfig.manifestLoadPolicy.default,
         maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
       playlistLoadPolicy: {default: {...window.Hls.DefaultConfig.playlistLoadPolicy.default,

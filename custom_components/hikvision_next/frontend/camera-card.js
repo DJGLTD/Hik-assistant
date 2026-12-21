@@ -219,6 +219,8 @@ class HikAssistantCameraCard extends HTMLElement {
         if (this.isConnected && this.visible) this.liveRetry = setTimeout(() => this.startLive(camera), 15000);
       };
       this.hls = new window.Hls({
+        lowLatencyMode: false,
+        liveSyncDurationCount: 2,
         manifestLoadPolicy: {default: {...window.Hls.DefaultConfig.manifestLoadPolicy.default,
           maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
         playlistLoadPolicy: {default: {...window.Hls.DefaultConfig.playlistLoadPolicy.default,

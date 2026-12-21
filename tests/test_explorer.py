@@ -14,6 +14,25 @@ from custom_components.hikvision_next.explorer import parse_time, permitted, rec
 from custom_components.hikvision_next.presence import all_away
 
 
+def test_standard_live_playlist_omits_low_latency_hints():
+    playlist = (
+        '#EXTM3U\n#EXT-X-TARGETDURATION:6\n'
+        '#EXT-X-PART-INF:PART-TARGET=1\n'
+        '#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n'
+        '#EXT-X-START:TIME-OFFSET=-2,PRECISE=YES\n'
+        '#EXT-X-PART:DURATION=1,URI="./segment/1.0.m4s"\n'
+        '#EXTINF:6,\n./segment/1.m4s\n'
+        '#EXT-X-PRELOAD-HINT:TYPE=PART,URI="./segment/2.0.m4s"\n'
+    )
+    result = explorer.standard_live_playlist(playlist)
+    assert "#EXT-X-PART" not in result
+    assert "#EXT-X-SERVER-CONTROL" not in result
+    assert "#EXT-X-START" not in result
+    assert "#EXT-X-PRELOAD-HINT" not in result
+    assert "#EXTINF:6,\n./segment/1.m4s" in result
+    assert explorer.standard_live_playlist(result) == result
+
+
 def test_access_is_per_user_recorder_camera_and_network():
     user = SimpleNamespace(id="alice", is_admin=False)
     policy = {"local_networks": ["192.168.1.0/24"], "users": {
