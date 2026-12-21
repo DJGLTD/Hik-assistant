@@ -19,6 +19,16 @@ function setup(search) {
   return {panel, location};
 }
 
+test("live notification links use the preferred live player", async () => {
+  const {panel} = setup("?entry=rec&channel=3&view=live");
+  let opened = 0;
+  panel.liveView = async () => { opened++; };
+  await panel.handleNotificationLink();
+  assert.equal(opened, 1);
+  await panel.handleNotificationLink();
+  assert.equal(opened, 1);
+});
+
 test("notification playback retries indexing and starts at the event time", async () => {
   const time = new Date().toISOString();
   const {panel} = setup("?entry=rec&channel=3&view=playback&time=" + encodeURIComponent(time));

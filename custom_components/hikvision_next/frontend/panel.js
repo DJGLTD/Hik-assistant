@@ -753,9 +753,8 @@ class HikAssistantPanel extends HTMLElement {
         this.video.muted = true;
       }
       if (params.get("view") === "live") {
-        const stream = await this.api("live");
-        if (!current()) { await this.api("watch_end", {token:stream.token}).catch(() => {}); return; }
-        await this.watch(stream);
+        if (!current()) return;
+        await this.liveView();
       } else if (params.has("time")) {
         const moment = new Date(params.get("time"));
         if (isNaN(moment)) throw new Error("Invalid event timestamp.");

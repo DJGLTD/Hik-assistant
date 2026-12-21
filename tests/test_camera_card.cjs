@@ -141,9 +141,13 @@ test("native WebRTC playback is tracked and closed with the card", async () => {
   listeners["camera-stream-status-changed"]({detail:{type:"web_rtc", connecting:false}});
   assert.equal(card.hasPlayed, true);
   assert.equal(card.message.hidden, true);
-  card.stopLive();
+  let fallback;
+  card.startLive = (_, forceHls) => { fallback = forceHls; };
+  listeners["camera-stream-status-changed"]({detail:{disconnected:"stream_failed"}});
+  assert.equal(fallback, true);
   assert.equal(player.removed, true);
   assert.equal(calls.at(-1)[0], "watch_end");
+  card.stopLive();
 });
 
 test("native sessions without WebRTC are closed before HLS fallback", async () => {

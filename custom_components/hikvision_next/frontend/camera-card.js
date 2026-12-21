@@ -251,7 +251,10 @@ class HikAssistantCameraCard extends HTMLElement {
             });
           }, 10000);
           this.request("heartbeat", {token, playing:true}).catch(() => {});
-        } else if (status.disconnected || status.unavailable) fallback();
+        } else if (status.disconnected || status.unavailable) {
+          this.hasPlayed = false;
+          fallback();
+        }
       });
       this.nativeTimeout = setTimeout(fallback, 20000);
       this.shadowRoot.querySelector(".frame").append(player);
