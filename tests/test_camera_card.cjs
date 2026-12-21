@@ -4,11 +4,11 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 
-function loadCard() {
+function loadCard(window = {}) {
   const classes = {};
   const context = {
     HTMLElement: class {},
-    window: {},
+    window,
     customElements: {get: name => classes[name], define: (name, cls) => { classes[name] = cls; }},
     clearInterval, clearTimeout, setInterval, setTimeout: () => 0, document: {hidden:false},
     URL, Symbol, location: {href:"http://ha/", origin:"http://ha"}
@@ -87,4 +87,31 @@ test("a stream returned after the card leaves view is closed", async () => {
   await starting;
   assert.equal(calls[1][0], "watch_end");
   assert.equal(calls[1][1].token, "late");
+});
+
+test("live card requests low latency HLS and allows gentle catch-up", async () => {
+  let options;
+  class Hls {
+    static isSupported() { return true; }
+    static DefaultConfig = {manifestLoadPolicy:{default:{}}, playlistLoadPolicy:{default:{}}};
+    static Events = {ERROR:"error", MANIFEST_PARSED:"parsed"};
+    constructor(config) { options = config; }
+    on() {}
+    loadSource() {}
+    attachMedia() {}
+  }
+  const card = Object.create(loadCard({Hls}));
+  card.visible = card.isConnected = true;
+  card.message = {};
+  card.video = {play:() => Promise.resolve()};
+  let request;
+  card.request = async (_, data) => { request = data; return {token:"session", url:"/stream"}; };
+  await card.startLive({entry:"nvr", channel:1});
+  clearInterval(card.progressTimer);
+  clearInterval(card.liveHeartbeat);
+  clearTimeout(card.liveRetry);
+  assert.equal(options.lowLatencyMode, true);
+  assert.equal(options.maxLiveSyncPlaybackRate, 1.05);
+  assert.equal(options.liveSyncDurationCount, undefined);
+  assert.equal(request.lowLatency, true);
 });

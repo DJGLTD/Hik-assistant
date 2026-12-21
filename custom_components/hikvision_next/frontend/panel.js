@@ -16,7 +16,7 @@ class HikAssistantPanel extends HTMLElement {
     const response = await this._hass.fetchWithAuth("/api/hikvision_next/explorer", {
       method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({
       action, entry: this.entry?.value, channel: Number(this.channel?.value), purpose: this.purpose?.value || "",
-      compatible: this.compatible?.checked ?? true, ...extra
+      compatible: this.compatible?.checked ?? true, ...(action === "live" ? {lowLatency:true} : {}), ...extra
       })
     });
     const data = await response.json().catch(() => ({}));
@@ -1070,8 +1070,9 @@ class HikAssistantPanel extends HTMLElement {
       throw new Error("This browser does not support authenticated HLS playback.");
     }
     this.hls = new window.Hls({
-      lowLatencyMode: false,
-      liveSyncDurationCount: 2,
+      ...(kind === "live"
+        ? {lowLatencyMode: true, maxLiveSyncPlaybackRate: 1.05, backBufferLength: 10}
+        : {lowLatencyMode: false, liveSyncDurationCount: 2}),
       manifestLoadPolicy: {default: {...window.Hls.DefaultConfig.manifestLoadPolicy.default,
         maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
       playlistLoadPolicy: {default: {...window.Hls.DefaultConfig.playlistLoadPolicy.default,
@@ -1086,6 +1087,9 @@ class HikAssistantPanel extends HTMLElement {
       if (!xhr.readyState) xhr.open("GET", target, true);
       xhr.setRequestHeader("Authorization", "Bearer " + auth.accessToken);
     }});
+    if (kind === "live") this.hls.on(window.Hls.Events.LEVEL_LOADED, (_, data) => {
+      if (data.details.live && !data.details.partTarget) this.hls.targetLatency = 2 * data.details.targetduration;
+    });
     this.hls.on(window.Hls.Events.ERROR, (_, data) => {
       if (data.fatal) {
         if (kind === "live") { this.recoverLive(token); return; }

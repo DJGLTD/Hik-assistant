@@ -195,7 +195,7 @@ class HikAssistantCameraCard extends HTMLElement {
     let token;
     try {
       const stream = await this.request("live", {entry:camera.entry, channel:camera.channel,
-        compatible:"auto", quality:this.config?.quality || "auto", purpose:"Dashboard live view"});
+        compatible:"auto", quality:this.config?.quality || "auto", lowLatency:true, purpose:"Dashboard live view"});
       token = stream.token;
       if (this.liveRequest !== request || !this.isConnected || !this.visible) {
         await this.request("watch_end", {token}).catch(() => {});
@@ -219,8 +219,9 @@ class HikAssistantCameraCard extends HTMLElement {
         if (this.isConnected && this.visible) this.liveRetry = setTimeout(() => this.startLive(camera), 15000);
       };
       this.hls = new window.Hls({
-        lowLatencyMode: false,
-        liveSyncDurationCount: 2,
+        lowLatencyMode: true,
+        maxLiveSyncPlaybackRate: 1.05,
+        backBufferLength: 10,
         manifestLoadPolicy: {default: {...window.Hls.DefaultConfig.manifestLoadPolicy.default,
           maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
         playlistLoadPolicy: {default: {...window.Hls.DefaultConfig.playlistLoadPolicy.default,
@@ -234,6 +235,9 @@ class HikAssistantCameraCard extends HTMLElement {
         if (!xhr.readyState) xhr.open("GET", target, true);
         xhr.setRequestHeader("Authorization", "Bearer " + auth.accessToken);
       }});
+      this.hls.on(window.Hls.Events.LEVEL_LOADED, (_, data) => {
+        if (data.details.live && !data.details.partTarget) this.hls.targetLatency = 2 * data.details.targetduration;
+      });
       this.hls.on(window.Hls.Events.ERROR, (_, data) => { if (data.fatal) fail(); });
       this.hls.on(window.Hls.Events.MANIFEST_PARSED, () => this.video.play().catch(() => {}));
       this.video.onplaying = () => {

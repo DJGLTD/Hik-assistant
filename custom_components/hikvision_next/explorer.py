@@ -1141,6 +1141,7 @@ class ExplorerView(HomeAssistantView):
                 worker = await ex.play(source, transcode=convert)
                 ex.audit(user, action, entry.entry_id, channel)
                 token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"))
+                ex.active[token]["low_latency"] = body.get("lowLatency") is True
                 return web.json_response({"url": ex.stream_url(token), "token": token})
             if action == "viewer_events":
                 end = datetime.now(UTC)
@@ -1447,6 +1448,11 @@ def standard_live_playlist(text):
     return "\n".join(line for line in text.splitlines() if not line.startswith(prefixes)) + "\n"
 
 
+def client_live_playlist(text, low_latency=False):
+    """Preserve partial segments for clients that explicitly request them."""
+    return text if low_latency else standard_live_playlist(text)
+
+
 def native_playlist(text, token, sign):
     """Convert an HA playlist to signed, permission-checked full segments."""
     resource = r"(?:\./)?(?:playlist\.m3u8|init\.mp4|segment/\d+(?:\.\d+)?\.m4s)"
@@ -1511,7 +1517,7 @@ class ExplorerStreamView(HomeAssistantView):
         if (session["kind"] == "live" and resource == "playlist.m3u8"
                 and response.status == 200 and not session.get("native")):
             response = web.Response(
-                text=standard_live_playlist(response.body.decode()),
+                text=client_live_playlist(response.body.decode(), session.get("low_latency", False)),
                 content_type="application/vnd.apple.mpegurl",
             )
         if session.get("native") and resource.endswith(".m3u8") and response.status == 200:

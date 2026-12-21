@@ -31,6 +31,8 @@ def test_standard_live_playlist_omits_low_latency_hints():
     assert "#EXT-X-PRELOAD-HINT" not in result
     assert "#EXTINF:6,\n./segment/1.m4s" in result
     assert explorer.standard_live_playlist(result) == result
+    assert explorer.client_live_playlist(playlist, True) == playlist
+    assert explorer.client_live_playlist(playlist, False) == result
 
 
 def test_access_is_per_user_recorder_camera_and_network():
