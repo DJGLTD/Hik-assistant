@@ -30,6 +30,23 @@ def dashboard_stream(streams, prefer_secondary=True):
     return main
 
 
+def quality_stream(streams, quality="auto"):
+    """Choose the requested main or sub stream, falling back to an available stream."""
+    if not streams:
+        raise ValueError("No camera streams")
+    if len(streams) == 1:
+        return streams[0]
+    main = next((s for s in streams if getattr(s, "type_id", None) == 1), streams[0])
+    if quality == "main":
+        return main
+    return next((s for s in streams if getattr(s, "type_id", None) == 2 and s.enabled), main)
+
+
+def stream_quality(stream):
+    """Label the selected stream by its actual Hikvision stream number."""
+    return "sub" if getattr(stream, "type_id", 1) == 2 else "main"
+
+
 class TranscodeRelay:
     """Serve a single browser-compatible MPEG-TS stream over loopback HTTP."""
 
@@ -58,9 +75,11 @@ class TranscodeRelay:
             if len(self.tasks) > 4:
                 return
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n")
-            output = ("-an", "-vf", "scale=w='min(1280,iw)':h=-2", "-c:v", "libx264", "-threads", "2",
-                      "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-g", "12",
-                      "-f", "mpegts", "pipe:1")
+            output = ("-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "96k",
+                      "-vf", "scale=w='min(1280,iw)':h=-2", "-c:v", "libx264", "-threads", "2",
+                      "-preset", "superfast", "-tune", "zerolatency", "-bf", "0",
+                      "-pix_fmt", "yuv420p", "-g", "12", "-muxdelay", "0", "-muxpreload", "0",
+                      "-flush_packets", "1", "-f", "mpegts", "pipe:1")
             process = await asyncio.create_subprocess_exec(
                 self.binary, "-nostdin", "-loglevel", "error", "-threads", "2",
                 "-rtsp_transport", "tcp", "-i", self.source,

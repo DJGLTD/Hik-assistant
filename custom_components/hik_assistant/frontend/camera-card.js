@@ -243,6 +243,7 @@ class HikAssistantCameraCard extends HTMLElement {
         return false;
       }
       this.token = token;
+      this.streamQuality = session.quality;
       this.nativeEntity = session.entity_id;
       const realtime = customElements.get("hik-assistant-realtime");
       const player = document.createElement(realtime ? "hik-assistant-realtime" : "ha-camera-stream");
@@ -262,7 +263,10 @@ class HikAssistantCameraCard extends HTMLElement {
         if (status.type === "web_rtc" && !status.connecting && !status.disconnected) {
           if (this.hasPlayed) return;
           this.hasPlayed = true;
-          if (this.transport) { this.transport.textContent = "● WebRTC"; this.transport.hidden = false; }
+          if (this.transport) {
+            this.transport.textContent = "● WebRTC" + (this.streamQuality ? " · " + (this.streamQuality === "sub" ? "SD" : "HD") : "");
+            this.transport.hidden = false;
+          }
           clearTimeout(this.nativeTimeout);
           this.message.hidden = true;
           this.progressTimer = setInterval(() => this.checkLiveProgress(token, camera), 5000);
@@ -303,6 +307,7 @@ class HikAssistantCameraCard extends HTMLElement {
       const stream = await this.request("live", {entry:camera.entry, channel:camera.channel,
         compatible:"auto", quality:this.config?.quality || "auto", lowLatency:true, purpose:"Dashboard live view"});
       token = stream.token;
+      this.streamQuality = stream.quality;
       if (this.liveRequest !== request || !this.isConnected || !this.visible) {
         await this.request("watch_end", {token}).catch(() => {});
         return;
@@ -443,8 +448,8 @@ class HikAssistantCameraEditor extends HTMLElement {
       this.quality = document.createElement("select");
       this.quality.setAttribute("aria-label", "Live video quality");
       this.quality.style.cssText = this.select.style.cssText;
-      this.quality.add(new Option("Automatic stream", "auto"));
-      this.quality.add(new Option("Main stream", "main"));
+      this.quality.add(new Option("SD · Sub stream", "sub"));
+      this.quality.add(new Option("HD · Main stream", "main"));
       this.quality.addEventListener("change", () => {
         this.dispatchEvent(new CustomEvent("config-changed", {
           detail:{config:{...this.config, quality:this.quality.value}}, bubbles:true, composed:true
@@ -453,7 +458,7 @@ class HikAssistantCameraEditor extends HTMLElement {
       this.append(this.quality);
     }
     this.mode.value = this.config.mode === "preview" ? "preview" : "live";
-    this.quality.value = this.config.quality === "main" ? "main" : "auto";
+    this.quality.value = this.config.quality === "main" ? "main" : "sub";
     if (!this.devices) return;
     this.options = this.devices.flatMap(d => d.cameras.filter(c => c.permissions.includes("live"))
       .map(c => ({key:d.id + ":" + c.id, entry:d.id, channel:c.id, name:d.name + " · " + c.name})));

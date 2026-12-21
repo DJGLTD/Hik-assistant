@@ -1204,14 +1204,13 @@ class ExplorerView(HomeAssistantView):
                     })
                 return web.json_response({"ok": True})
             if action == "native_live":
+                from .transcode import quality_stream, stream_quality
+
                 registry = er.async_get(ex.hass)
                 entity_id = None
                 streams = camera.streams
-                if body.get("quality") in ("auto", "sub") and streams:
-                    from .transcode import dashboard_stream
-                    preferred = dashboard_stream(streams)
-                    streams = ([preferred] if body.get("quality") == "sub" else
-                               [preferred, *(s for s in streams if s is not preferred)])
+                if streams:
+                    streams = [quality_stream(streams, body.get("quality", "auto"))]
                 for stream in streams:
                     unique_id = slugify(f"{device.device_info.serial_no.lower()}_{stream.id}")
                     candidate = registry.async_get_entity_id("camera", DOMAIN, unique_id)
@@ -1221,24 +1220,29 @@ class ExplorerView(HomeAssistantView):
                 if not entity_id:
                     raise web.HTTPNotFound()
                 token = ex.watch(user, entry.entry_id, channel, "live", None, body.get("purpose"))
-                return web.json_response({"entity_id": entity_id, "token": token})
+                return web.json_response({"entity_id": entity_id, "token": token,
+                                          "quality": stream_quality(streams[0]),
+                                          "audio": bool(getattr(streams[0], "audio", False)),
+                                          "hasSub": any(getattr(s, "type_id", None) == 2 and s.enabled for s in camera.streams)})
             if action == "live":
                 if not camera.streams:
                     raise ValueError("No stream")
+                from .transcode import needs_h264, quality_stream, stream_quality
+
+                stream = quality_stream(camera.streams, body.get("quality", "auto"))
                 compatibility = body.get("compatible")
                 if compatibility == "auto":
-                    from .transcode import dashboard_stream, needs_h264
-                    stream = dashboard_stream(camera.streams, body.get("quality") != "main")
                     convert = needs_h264(stream.codec)
                 else:
-                    stream = camera.streams[0]
                     convert = bool(compatibility)
                 source = await device.async_stream_source(stream, channel)
                 worker = await ex.play(source, transcode=convert)
                 ex.audit(user, action, entry.entry_id, channel)
                 token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"))
                 ex.active[token]["low_latency"] = body.get("lowLatency") is True
-                return web.json_response({"url": ex.stream_url(token), "token": token})
+                return web.json_response({"url": ex.stream_url(token), "token": token,
+                                          "quality": stream_quality(stream), "audio": bool(getattr(stream, "audio", False)),
+                                          "hasSub": any(getattr(s, "type_id", None) == 2 and s.enabled for s in camera.streams)})
             if action == "viewer_events":
                 # Explicit windows allow the viewer to page through older history.
                 if "start" in body or "end" in body:

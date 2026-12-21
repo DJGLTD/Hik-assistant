@@ -18,6 +18,33 @@ def packet(channel, extension=False):
 
 def test_encryption_marker_validates_rtp_extension():
     assert relay.encrypted_rtp(packet(2, True))
+
+
+async def test_encrypted_video_relay_preserves_clear_audio_only(monkeypatch):
+    upstream = SimpleNamespace(code="verification", on_ready=None, rewrite_urls=lambda value: value)
+    writer = SimpleNamespace(write=Mock(), drain=AsyncMock())
+    session = relay._Session(upstream, writer, writer)
+    session.pending["1"] = (relay.Message("DESCRIBE rtsp://local/stream RTSP/1.0", []), False, False)
+    clear_audio, encrypted_audio = packet(0), packet(0, True)
+    messages = iter([
+        relay.Message("RTSP/1.0 200 OK", [("CSeq", "1")],
+                      b"v=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:trackID=1\r\n"
+                      b"m=audio 0 RTP/AVP 0\r\na=control:trackID=0\r\n"),
+        clear_audio, encrypted_audio,
+    ])
+
+    async def read(_reader):
+        try:
+            return next(messages)
+        except StopIteration:
+            raise EOFError from None
+
+    monkeypatch.setattr(relay, "read_message", read)
+    with pytest.raises(EOFError):
+        await session.responses(None)
+    written = [call.args[0] for call in writer.write.call_args_list]
+    assert b"m=audio" in written[0]
+    assert clear_audio in written and encrypted_audio not in written
     assert not relay.encrypted_rtp(packet(2))
     assert not relay.encrypted_rtp(packet(2, True)[:18])
     assert not relay.encrypted_rtp(b"$\x01\x00\x00")

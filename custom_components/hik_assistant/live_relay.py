@@ -510,6 +510,9 @@ class _Session:
                     raise LiveRejected(
                         "Encrypted video detected; enter the stream verification code in Hik Assistant options"
                     )
+                if not video_packet and self.relay.code and encrypted_rtp(msg):
+                    # Audio encryption is unsupported. Never forward encrypted payload as clear audio.
+                    continue
                 frames = (
                     self.decryptor.feed(msg)
                     if self.decryptor is not None and video_packet
@@ -565,8 +568,7 @@ class _Session:
                 if self.relay.code and ("H264/90000" in video.upper() or "H265/90000" in video.upper()
                                         or "HEVC/90000" in video.upper()):
                     self.decryptor = (H264Decryptor if "H264/90000" in video.upper() else H265Decryptor)(self.relay.code)
-                    # Encrypted audio is outside this implementation.
-                    msg.body = (session + "m=" + video).encode()
+                    # Retain audio tracks so clear audio can pass through unchanged.
                 else:
                     if self.relay.code:
                         raise LiveError("Unsupported encrypted video codec")

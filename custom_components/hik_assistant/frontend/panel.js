@@ -45,7 +45,8 @@ class HikAssistantPanel extends HTMLElement {
   }
   setButtonIcon(button, title) {
     const icons = {
-      Play:"play", Pause:"pause", Unmute:"volume-high", Mute:"volume-off",
+      Play:"play", Pause:"pause", Unmute:"volume-high", Mute:"volume-off", "No audio":"volume-off",
+      SD:"quality-low", HD:"quality-high",
       Rotate:"phone-rotate-landscape", Fullscreen:"fullscreen",
       "Stream format":"tune", Snapshot:"camera", Playback:"history",
       "Live view":"access-point", "Single view":"fullscreen", "Rotate / fullscreen":"phone-rotate-landscape",
@@ -235,9 +236,23 @@ class HikAssistantPanel extends HTMLElement {
     this.audioButton = this.button(this.toolbar, "Unmute", () => {
       const video = this.activeVideo();
       if (!video) return;
-      video.muted = !video.muted;
-      if (this.nativePlayer) this.nativePlayer.muted = video.muted;
-      this.setButtonIcon(this.audioButton, video.muted ? "Unmute" : "Mute");
+      const muted = !video.muted;
+      video.muted = muted;
+      this.video.muted = muted;
+      if (this.nativePlayer) this.nativePlayer.muted = muted;
+      this.setButtonIcon(this.audioButton, muted ? "Unmute" : "Mute");
+      if (!muted && this.nativePlayer?.videoElement?.srcObject &&
+          !this.nativePlayer.videoElement.srcObject.getAudioTracks().length && this.viewerKind === "live") {
+        this.status.textContent = "WebRTC has no audio track. Trying the compatibility stream…";
+        return this.liveView({}, true);
+      }
+      if (!muted && this.streamAudio === false) {
+        this.status.textContent = "The recorder reports no audio on this stream. Try the HD stream.";
+        this.setButtonIcon(this.audioButton, "No audio");
+      }
+      if (!muted) video.play()?.catch(() => {
+        this.status.textContent = "The browser blocked audio. Try unmuting again.";
+      });
     });
     this.button(this.toolbar, "Rotate", () => this.toggleImmersive(this.viewer));
     this.button(this.toolbar, "Grid", () => this.openMultiView(this.entry.value));
@@ -263,11 +278,13 @@ class HikAssistantPanel extends HTMLElement {
     this.orientationMedia.addEventListener("change", this.onOrientationChange);
     this.stage.addEventListener("pointerdown", () => this.revealImmersive(this.viewer));
     this.multiView.addEventListener("pointerdown", () => this.revealImmersive(this.multiView));
-    this.button(this.toolbar, "Stream format", async () => {
-      this.compatible.checked = !this.compatible.checked;
-      if (this.viewerKind === "live") await this.liveView({}, true);
-      this.status.textContent = this.compatible.checked ? "H.264 conversion forced" : "Automatic stream selection enabled";
+    this.liveQuality = "sub";
+    this.qualityButton = this.button(this.toolbar, "SD", async () => {
+      this.liveQuality = this.liveQuality === "sub" ? "main" : "sub";
+      this.updateQualityButton();
+      if (this.viewerKind === "live") await this.liveView();
     });
+    this.updateQualityButton();
     this.button(this.toolbar, "Snapshot", () => this.saveFrame());
     this.playbackButton = this.button(this.toolbar, "Playback", async () => {
       this.timelinePanel.hidden = !this.timelinePanel.hidden;
@@ -718,6 +735,7 @@ class HikAssistantPanel extends HTMLElement {
     this.viewerTitle.textContent = camera.name;
     this.badge.textContent = kind === "live" ? "● Live" : "● Playback";
     this.playbackButton.hidden = !camera.permissions.includes("playback");
+    this.qualityButton.hidden = kind !== "live";
     this.liveButton.hidden = !camera.permissions.includes("live") || kind === "live";
     this.ptzButton.hidden = true;
     this.ptzPanel.hidden = true;
@@ -1565,14 +1583,31 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   activeVideo() {
-    return this.nativePlayer ? this.nativePlayer.videoElement : this.video;
+    return this.nativePlayer?.videoElement || this.video;
+  }
+  updateQualityButton() {
+    if (!this.qualityButton) return;
+    const label = this.liveQuality === "main" ? "HD" : "SD";
+    this.setButtonIcon(this.qualityButton, label);
+    const description = label === "HD" ? "Main stream" : "Sub stream";
+    this.qualityButton.title = "Stream format · " + description;
+    this.qualityButton.setAttribute("aria-label", "Stream format: " + description);
+  }
+  applyStreamQuality(info) {
+    if (!info) return;
+    if (info.quality) this.liveQuality = info.quality;
+    this.streamAudio = typeof info.audio === "boolean" ? info.audio : undefined;
+    if (this.qualityButton) this.qualityButton.disabled = info.hasSub === false;
+    this.updateQualityButton();
+    if (this.audioButton && this.streamAudio === false) this.setButtonIcon(this.audioButton, "No audio");
+    else if (this.audioButton) this.setButtonIcon(this.audioButton, this.video.muted ? "Unmute" : "Mute");
   }
   async liveView(extra = {}, forceHls = false) {
     if (this.timelinePanel) this.timelinePanel.hidden = true;
     if (this.video) this.video.playbackRate = 1;
     await this.endWatch();
     const attempt = this.liveAttempt;
-    const selection = {entry:this.entry.value, channel:Number(this.channel.value), quality:"auto", ...extra};
+    const selection = {entry:this.entry.value, channel:Number(this.channel.value), quality:this.liveQuality || "sub", ...extra};
     let token;
     if (!forceHls && (customElements.get("hik-assistant-realtime") || window.loadCardHelpers) &&
         this._hass?.connection && window.RTCPeerConnection) {
@@ -1591,6 +1626,7 @@ class HikAssistantPanel extends HTMLElement {
         if (attempt !== this.liveAttempt || !this._hass.states[session.entity_id]
             || !caps.frontend_stream_types?.includes("web_rtc")) throw new Error("WebRTC unavailable");
         this.showViewer("live");
+        this.applyStreamQuality(session);
         this.viewCamera = selection;
         this.token = token;
         this.stopViewing.hidden = false;
@@ -1625,6 +1661,11 @@ class HikAssistantPanel extends HTMLElement {
             fallback();
           }
         });
+        player.addEventListener("camera-audio-status", event => {
+          if (this.token !== token || !event.detail.available) return;
+          this.streamAudio = true;
+          this.setButtonIcon(this.audioButton, this.video.muted ? "Unmute" : "Mute");
+        });
         this.liveTimeout = setTimeout(fallback, 20000);
         if (realtime) player.start(this._hass, session.entity_id);
         this.heartbeat = setInterval(() => this.reportPlayback(token, !!this.activeVideo() && !this.activeVideo().paused), 10000);
@@ -1642,6 +1683,7 @@ class HikAssistantPanel extends HTMLElement {
       await this.api("watch_end", {token:stream.token}).catch(() => {});
       return;
     }
+    this.applyStreamQuality(stream);
     await this.watch(stream);
   }
   async endWatch() {

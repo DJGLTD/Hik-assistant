@@ -112,8 +112,18 @@ class HikvisionDevice(ISAPIClient):
         self.registry_device_id = None
 
     async def async_stream_source(self, stream, channel=None):
-        """Return a loopback RTSP relay for authenticated or encrypted streams."""
+        """Use the standard RTSP source for clear streams and a relay for encrypted video."""
         code = verification_code_for_channel(self.entry.options if self.entry else {}, channel)
+        if not code:
+            from urllib.parse import urlsplit, urlunsplit
+
+            source = self.get_stream_source(stream)
+            if self.rtsp_port_forced:
+                parsed = urlsplit(source)
+                host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+                credentials = parsed.netloc.rsplit("@", 1)[0]
+                source = urlunsplit(parsed._replace(netloc=f"{credentials}@{host}:{self.rtsp_port_forced}"))
+            return source
         from .live_relay import LiveRelay
 
         if code and stream.codec.lower() not in (
