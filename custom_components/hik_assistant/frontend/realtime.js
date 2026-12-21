@@ -7,7 +7,10 @@ class HikAssistantRealtime extends HTMLElement {
     this.videoElement = this.shadowRoot.querySelector("video");
     this.generation = 0;
   }
-  set muted(value) { this.videoElement.muted = value; }
+  set muted(value) {
+    this.videoElement.muted = value;
+    if (!value) this.videoElement.play()?.catch(() => {});
+  }
   set fitMode(value) { this.style.setProperty("--hik-fit", value); }
   set aspectRatio(value) { this.style.aspectRatio = String(value); }
   status(detail) {
@@ -39,7 +42,10 @@ class HikAssistantRealtime extends HTMLElement {
         try { if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = 0; } catch (_) {}
         try { if ("playoutDelayHint" in receiver) receiver.playoutDelayHint = 0; } catch (_) {}
         if (!this.videoElement.srcObject) this.videoElement.srcObject = new MediaStream();
-        this.videoElement.srcObject.addTrack(event.track);
+        if (!this.videoElement.srcObject.getTracks().includes(event.track)) this.videoElement.srcObject.addTrack(event.track);
+        if (event.track.kind === "audio") {
+          this.dispatchEvent(new CustomEvent("camera-audio-status", {detail:{available:true}}));
+        }
         this.videoElement.play().catch(() => {});
       };
       pc.onconnectionstatechange = () => {

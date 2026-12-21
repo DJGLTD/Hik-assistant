@@ -4,6 +4,21 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 
+test("quality controls reflect the selected stream and audio metadata", () => {
+  const {panel} = setup();
+  const labels = [];
+  panel.qualityButton = {setAttribute() {}};
+  panel.audioButton = {};
+  panel.setButtonIcon = (_, label) => labels.push(label);
+  panel.video.muted = true;
+  panel.applyStreamQuality({quality:"main", hasSub:false, audio:false});
+  assert.equal(panel.liveQuality, "main");
+  assert.equal(panel.qualityButton.disabled, true);
+  assert.deepEqual(labels, ["HD", "No audio"]);
+  panel.applyStreamQuality({quality:"sub", hasSub:true, audio:true});
+  assert.deepEqual(labels.slice(-2), ["SD", "Unmute"]);
+});
+
 test("older event pages retain their window until the recorder cursor is exhausted", async () => {
   const {panel} = setup();
   const history = {entry:"nvr", channel:1, floor:0, cursor:3600000, windowEnd:7200000,

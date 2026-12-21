@@ -5,7 +5,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from custom_components.hik_assistant.transcode import TranscodeRelay, dashboard_stream, needs_h264
+from custom_components.hik_assistant.transcode import (
+    TranscodeRelay, dashboard_stream, needs_h264, quality_stream, stream_quality,
+)
 
 
 def test_dashboard_stream_prefers_enabled_h264_secondary():
@@ -35,6 +37,17 @@ def test_automatic_view_uses_substream_for_h264_cameras_too():
     assert dashboard_stream([main, sub], prefer_secondary=False) is main
 
 
+def test_quality_selection_reports_the_stream_actually_used():
+    main = SimpleNamespace(type_id=1, enabled=True)
+    sub = SimpleNamespace(type_id=2, enabled=True)
+    assert quality_stream([sub, main], "main") is main
+    assert quality_stream([main, sub], "sub") is sub
+    assert stream_quality(sub) == "sub"
+    sub.enabled = False
+    assert quality_stream([main, sub], "sub") is main
+    assert stream_quality(main) == "main"
+
+
 @pytest.mark.parametrize("codec,expected", [
     ("H.265", True), ("HEVC", True), ("H265+", True), ("H.264", False), (None, False),
 ])
@@ -59,5 +72,6 @@ async def test_conversion_uses_video_only_even_when_decoding_fails(monkeypatch, 
     spawn.assert_awaited_once()
     args = spawn.await_args.args
     assert "rtsp://127.0.0.1/camera" in args
+    assert "0:a:0?" in args and "-an" not in args
     assert "-xerror" not in args and "explode" not in args and "image2pipe" not in args
     writer.close.assert_called_once()
