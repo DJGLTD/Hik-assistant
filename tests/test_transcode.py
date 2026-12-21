@@ -28,6 +28,13 @@ def test_dashboard_stream_prefers_substream_over_transcoded_stream():
     assert dashboard_stream([main, sub, transcoded], prefer_secondary=False) is main
 
 
+def test_automatic_view_uses_substream_for_h264_cameras_too():
+    main = SimpleNamespace(codec="H.264", enabled=True, type_id=1)
+    sub = SimpleNamespace(codec="H.264", enabled=True, type_id=2)
+    assert dashboard_stream([main, sub]) is sub
+    assert dashboard_stream([main, sub], prefer_secondary=False) is main
+
+
 @pytest.mark.parametrize("codec,expected", [
     ("H.265", True), ("HEVC", True), ("H265+", True), ("H.264", False), (None, False),
 ])

@@ -15,14 +15,15 @@ def needs_h264(codec):
 
 
 def dashboard_stream(streams, prefer_secondary=True):
-    """Prefer the recorder's substream for a browser view of an HEVC camera."""
+    """Prefer the recorder's regular substream for automatic browser viewing."""
     main = streams[0]
-    if prefer_secondary and needs_h264(main.codec):
+    if prefer_secondary:
         for stream in streams[1:]:
             if (getattr(stream, "type_id", None) == 2 and stream.enabled
                     and (needs_h264(stream.codec) or str(stream.codec).lower() in
                          ("h264", "h.264", "avc", "h264+", "h.264+"))):
                 return stream
+    if prefer_secondary and needs_h264(main.codec):
         for stream in streams[1:]:
             if stream.enabled and str(stream.codec).lower() in ("h264", "h.264", "avc", "h264+", "h.264+"):
                 return stream
