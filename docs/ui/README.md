@@ -6,6 +6,8 @@ The panel uses Home Assistant's sidebar, authentication and theme variables. The
 
 The workspace uses a quiet surface hierarchy and keeps camera footage prominent. The panel defines `--hik-bg`, `--hik-surface`, `--hik-raised`, `--hik-text`, `--hik-muted`, `--hik-line`, `--hik-accent` and `--hik-soft` from Home Assistant theme colors. The teal brand mark and selected controls provide a consistent visual anchor.
 
+The navigation stays at the bottom of the panel viewport, with space for the mobile safe area. Administrators can open their default Home Assistant dashboard using Edit. Storage-mode dashboards open in edit mode when supported by Home Assistant.
+
 Roboto with system fallbacks, compact headings, rounded surfaces and a consistent outlined SVG icon set establish the hierarchy. Controls have accessible names, keyboard focus styles and responsive touch layouts. The camera overview groups previews by recorder. Single view places controls below footage, and the grid retains camera selection and paging.
 
 The recording timeline keeps its playhead at the centre. Drag the timeline to scrub and release to seek. Seeks within the current playback buffer move the video immediately without opening another recorder session. Buffered seeks are recorded in the activity log after the server verifies the session owner, playback permission and time range. Pinch in any direction, use the zoom buttons, or use the mouse wheel to change the time scale. Drag updates are rendered once per animation frame. Arrow keys seek and plus/minus zoom. Recording and event types use distinct colors with a text legend. PTZ is available in supported live views and hidden while reviewing recordings.
@@ -20,6 +22,7 @@ All footage below is synthetic and the Home Assistant instance is an isolated te
 | --- | --- | --- |
 | Previous camera overview | [Before](screenshots/ha-before-desktop.png) | [Before](screenshots/ha-before-mobile.png) |
 | Camera overview | [Desktop](screenshots/ha-cameras-desktop.png) | [Mobile](screenshots/ha-cameras-mobile.png) |
+| Bottom navigation | [Desktop](screenshots/ha-bottom-nav-desktop.png) | [Mobile](screenshots/ha-bottom-nav-mobile.png) |
 | Dark theme | [Desktop](screenshots/ha-dark-cameras-desktop.png) | [Mobile](screenshots/ha-dark-cameras-mobile.png) |
 | Live view | [Desktop](screenshots/ha-live-desktop.png) | [Mobile](screenshots/ha-live-mobile.png) |
 | Multi-camera grid | [Desktop](screenshots/ha-grid-desktop.png) | [Mobile](screenshots/ha-grid-mobile.png) |
@@ -65,7 +68,7 @@ The existing backend and API contracts remain unchanged. This branch can be reve
 - `frontend/camera-card.js` corrects the HLS latency configuration used by the card.
 - `tests/ui/`, `playwright.config.cjs` and npm files provide the isolated browser fixture and test suite.
 - `tests/test_camera_card.cjs` checks the corrected HLS settings.
-- The manifest version is 1.8.6. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
+- The manifest version is 1.8.7. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
 
 ## Tooling
 

@@ -16,6 +16,31 @@ async function capture(page, name, project) {
   }
 }
 
+test("bottom navigation stays visible and resolves the user's default dashboard", async ({page}, info) => {
+  await openPanel(page);
+  await capture(page, "ha-bottom-nav", info.project.name);
+  const nav = page.getByRole("navigation", {name:"Hik Assistant navigation"});
+  const bounds = await nav.boundingBox();
+  const viewport = page.viewportSize();
+  expect(Math.abs(bounds.y + bounds.height - viewport.height)).toBeLessThanOrEqual(2);
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  const after = await nav.boundingBox();
+  expect(Math.abs(after.y - bounds.y)).toBeLessThanOrEqual(2);
+  await expect(nav.getByRole("button", {name:"Edit dashboard"})).toBeVisible();
+  const paths = await page.locator("hik-assistant-panel").evaluate(panel => {
+    const original = panel._hass;
+    panel._hass = {...original, user:{...original.user, is_admin:true},
+      userData:{default_panel:"my-dashboard"}, systemData:{default_panel:"other"},
+      panels:{"my-dashboard":{component_name:"lovelace"}, other:{component_name:"lovelace"}, home:{}}};
+    const user = panel.defaultDashboardPath();
+    panel._hass.userData = {};
+    const system = panel.defaultDashboardPath();
+    panel._hass = original;
+    return {user, system};
+  });
+  expect(paths).toEqual({user:"/my-dashboard?edit=1", system:"/other?edit=1"});
+});
+
 test("camera workspace and navigation", async ({page}, info) => {
   const errors = [];
   page.on("pageerror", e => {
@@ -65,6 +90,7 @@ test("live view, playback timeline and camera switching", async ({page}, info) =
   for (let i=0; i<5; i++) await page.keyboard.press("ArrowRight");
   await page.keyboard.press("+");
   await page.keyboard.press("-");
+  await timeline.evaluate(el => el.scrollIntoView({block:"center"}));
   const box = await timeline.boundingBox();
   const previousSeeks = seeks.length;
   if (info.project.name === "mobile") {

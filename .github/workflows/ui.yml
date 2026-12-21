@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      refresh_visuals:
+        description: Generate Linux visual baselines for review
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,6 +37,10 @@ jobs:
           trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
           for attempt in {1..120}; do
             if curl --fail --silent http://127.0.0.1:8124/api/hik_ui_fixture/identity > /dev/null; then
+              if [[ "${{ github.event_name == 'workflow_dispatch' && inputs.refresh_visuals }}" == "true" ]]; then
+                npx playwright test visual.spec.cjs --update-snapshots
+                exit 0
+              fi
               npm run test:ui
               exit 0
             fi
@@ -45,6 +54,12 @@ jobs:
           echo "Isolated Home Assistant fixture failed to start"
           cat /tmp/hik-ui-ha.log
           exit 1
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.refresh_visuals
+        with:
+          name: visual-baselines
+          path: tests/ui/visual/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

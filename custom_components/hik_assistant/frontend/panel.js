@@ -52,6 +52,7 @@ class HikAssistantPanel extends HTMLElement {
   }
   icon(title, parent) {
     const paths = {
+      "Edit dashboard":"M4 20l4-1 12-12-3-3L5 16z M14 7l3 3",
       Play:"M8 5l11 7-11 7z", Pause:"M8 5v14M16 5v14",
       "Stop viewing":"M6 6h12v12H6z",
       Unmute:"M3 9h4l5-4v14l-5-4H3z M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 1 0 14",
@@ -352,6 +353,17 @@ class HikAssistantPanel extends HTMLElement {
       @media(prefers-reduced-motion:reduce) {
         *,*::before,*::after { scroll-behavior:auto !important; transition:none !important; animation:none !important }
       }
+      main { padding-bottom:calc(100px + env(safe-area-inset-bottom,0px)) }
+      .bottom-nav { position:fixed; left:var(--hik-nav-left,0px); bottom:0; width:var(--hik-nav-width,100%);
+        z-index:4; display:flex; align-items:stretch; justify-content:center; gap:6px;
+        padding:8px 12px calc(8px + env(safe-area-inset-bottom,0px)); border:0; border-top:1px solid var(--hik-line);
+        border-radius:0; background:var(--hik-surface); margin:0; box-shadow:0 -3px 12px #0002 }
+      .bottom-nav button { flex:0 1 150px; flex-direction:column; gap:3px; min-height:48px; padding:6px 12px }
+      main:has(.immersive) .bottom-nav { display:none }
+      @media(max-width:700px) {
+        .bottom-nav { gap:2px; padding-left:6px; padding-right:6px }
+        .bottom-nav button { flex:1; padding:6px 3px; justify-content:flex-start }
+      }
     `;
     const main = this.el("main", undefined, root);
     const masthead = this.el("header", undefined, main); masthead.className = "workspace-header";
@@ -505,6 +517,20 @@ class HikAssistantPanel extends HTMLElement {
       this.setButtonIcon(b, title);
       this.toolTabs.set(title === "Cameras" ? null : title, b);
     }
+    if (this._hass.user?.is_admin) {
+      const edit = this.button(nav, "Edit dashboard", () => this.editDefaultDashboard());
+      this.setButtonIcon(edit, "Edit dashboard");
+      edit.querySelector("span").textContent = "Edit";
+    }
+    this.updateNavBounds = () => {
+      const bounds = this.getBoundingClientRect();
+      this.style.setProperty("--hik-nav-left", `${Math.max(0, bounds.left)}px`);
+      this.style.setProperty("--hik-nav-width", `${Math.min(bounds.width, window.innerWidth)}px`);
+    };
+    this.navResizeObserver = new ResizeObserver(this.updateNavBounds);
+    this.navResizeObserver.observe(this);
+    window.addEventListener("resize", this.updateNavBounds);
+    this.updateNavBounds();
     const controls = this.el("section", undefined, this.tools);
     this.toolControls = controls;
     controls.hidden = true;
@@ -1399,6 +1425,22 @@ class HikAssistantPanel extends HTMLElement {
     const d = this.devices?.find(x => x.id === this.entry.value);
     for (const c of d?.cameras || []) this.el("option", c.name, this.channel).value = c.id;
     this.searchCameraOptions();
+  }
+  defaultDashboardPath() {
+    const hass = this._hass;
+    let legacy;
+    try { legacy = JSON.parse(window.localStorage.getItem("defaultPanel") || "null"); } catch (_) {}
+    let panel = hass.userData?.default_panel || hass.systemData?.default_panel || legacy || "home";
+    if (panel === "lovelace" && !hass.panels?.lovelace?.config) panel = "home";
+    if (typeof panel !== "string" || !/^[a-zA-Z0-9_-]+$/.test(panel) || !hass.panels?.[panel]) panel = "home";
+    const info = hass.panels?.[panel];
+    const edit = hass.user?.is_admin && info?.component_name === "lovelace";
+    return `/${panel}${edit ? "?edit=1" : ""}`;
+  }
+  editDefaultDashboard() {
+    const path = this.defaultDashboardPath();
+    window.history.pushState(null, "", path);
+    window.dispatchEvent(new CustomEvent("location-changed", {detail:{}}));
   }
   openTool(title, navigate = false) {
     if (navigate && this.status) this.status.textContent = "";
@@ -2478,6 +2520,8 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this.navResizeObserver?.disconnect();
+    if (this.updateNavBounds) window.removeEventListener("resize", this.updateNavBounds);
     this.searchGeneration = (this.searchGeneration || 0) + 1;
     this.cancelPendingSearch();
     this.eventImageObserver?.disconnect();
