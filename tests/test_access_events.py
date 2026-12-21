@@ -1,6 +1,8 @@
 """Tests for the optional AK Access Control bridge."""
 
 from types import SimpleNamespace
+from datetime import UTC, datetime, timedelta
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -24,6 +26,7 @@ def test_normalization_omits_credentials_and_rejects_bad_timestamps():
     assert normalize_event(raw(_t=float("nan"))) is None
     assert normalize_event(raw(_device_id=None)) is None
     assert normalize_event(raw())["id"] == event["id"]
+    assert normalize_event(raw(Type=None, Event="Gate opened", Result="Granted"))["type"] == "Gate opened"
 
 
 def test_history_is_optional_and_filtered():
@@ -82,3 +85,37 @@ async def test_linked_event_captures_and_caches_recorded_frame(hass, monkeypatch
     assert image == "anBlZw=="
     assert await frames.frame(event, entry, 2) == image
     capture.assert_awaited_once_with(hass, device, "recorded-source", 2)
+
+
+async def test_simultaneous_requests_share_one_capture(hass, monkeypatch):
+    frames = AccessFrames(hass, SimpleNamespace())
+    capture = AsyncMock(return_value="image")
+    monkeypatch.setattr(frames, "_capture", capture)
+    event = normalize_event(raw())
+    entry = SimpleNamespace(entry_id="nvr")
+    assert await asyncio.gather(frames.frame(event, entry, 2), frames.frame(event, entry, 2)) == ["image", "image"]
+    capture.assert_awaited_once()
+
+
+async def test_background_batch_continues_after_failure(hass, monkeypatch):
+    now = datetime.now(UTC)
+    events = [raw(_key=f"event:{i}", _t=(now - timedelta(seconds=20 + i)).timestamp()) for i in range(10)]
+    hass.data["akuvox_ac"] = {"access_history": SimpleNamespace(snapshot=lambda: events)}
+    entry = SimpleNamespace(entry_id="nvr", domain="hikvision_next")
+    monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda key: entry)
+    link = {"device": "door", "entry": "nvr", "channel": 2}
+    frames = AccessFrames(hass, SimpleNamespace(data={"access_links": [link]}))
+    calls = []
+
+    async def capture(event, entry, channel):
+        calls.append(event["id"])
+        if len(calls) == 1:
+            raise ValueError("Recording unavailable")
+        frames.frames[frames.key(event["id"], entry.entry_id, channel)] = {"image": "jpeg"}
+
+    monkeypatch.setattr(frames, "frame", capture)
+    await frames.tick(now)
+    assert len(calls) == 8
+    await frames.tick(now + timedelta(seconds=5))
+    assert len(calls) == 10
+    assert len(set(calls)) == 10

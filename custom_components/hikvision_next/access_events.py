@@ -34,7 +34,8 @@ def normalize_event(raw):
         "device": str(device)[:128],
         "device_name": str(raw.get("_device") or device)[:128],
         "category": str(raw.get("_category") or "system")[:32],
-        "type": str(raw.get("EventType") or raw.get("Type") or raw.get("Result") or "Access event")[:96],
+        "type": str(raw.get("EventType") or raw.get("Type") or raw.get("Event")
+                    or raw.get("EventCategory") or raw.get("Result") or "Access event")[:96],
         "time": datetime.fromtimestamp(stamp, UTC).isoformat(),
         "stamp": stamp,
     }
@@ -74,11 +75,13 @@ class AccessFrames:
         self.frames = {}
         self.attempts = {}
         self.since = datetime.now(UTC).timestamp() - 120
-        self.lock = asyncio.Lock()
+        self.tick_lock = asyncio.Lock()
+        self.capture_slots = asyncio.Semaphore(2)
+        self.pending = {}
 
     async def setup(self):
         self.frames = await self.store.async_load() or {}
-        self.unsub = async_track_time_interval(self.hass, self.tick, timedelta(seconds=20))
+        self.unsub = async_track_time_interval(self.hass, self.tick, timedelta(seconds=5))
 
     @staticmethod
     def key(event_id, entry, channel):
@@ -86,14 +89,23 @@ class AccessFrames:
 
     async def frame(self, event, entry, channel):
         """Read a recorded frame, using the same authenticated playback relay as review."""
+        key = self.key(event["id"], entry.entry_id, channel)
+        if key in self.frames:
+            return self.frames[key]["image"]
+        task = self.pending.get(key)
+        if task is None:
+            task = asyncio.create_task(self._capture(key, event, entry, channel))
+            self.pending[key] = task
+            task.add_done_callback(lambda done: self.pending.pop(key, None))
+        return await asyncio.shield(task)
+
+    async def _capture(self, key, event, entry, channel):
+        """Limit simultaneous recorder playback requests across all callers."""
         from .event_frames import extract_frame
         from .explorer import recording_query, safe_rtsp, select_recording, xml_items
         from .hikvision_device import recording_channel
 
-        key = self.key(event["id"], entry.entry_id, channel)
-        if key in self.frames:
-            return self.frames[key]["image"]
-        async with self.lock:
+        async with self.capture_slots:
             if key in self.frames:
                 return self.frames[key]["image"]
             device = getattr(entry, "runtime_data", None)
@@ -119,14 +131,24 @@ class AccessFrames:
 
     async def tick(self, now):
         """Retry recent events after the recorder has had time to index them."""
-        if self.lock.locked():
+        if self.tick_lock.locked():
             return
+        async with self.tick_lock:
+            await self._process_recent(now)
+
+    async def _process_recent(self, now):
+        """Capture a bounded batch, prioritizing events not yet attempted."""
         links = self.explorer.data.get("access_links", [])
         if not links:
             return
         timestamp = now.timestamp()
+        self.attempts = {k: t for k, t in self.attempts.items() if t > timestamp - 300}
+        by_device = {}
+        for link in links:
+            by_device.setdefault(link["device"], []).append(link)
+        candidates = {}
         for event in history_events(self.hass, max(self.since, timestamp - 300), timestamp - 15):
-            for link in links:
+            for link in by_device.get(event["device"], []):
                 if not linked_events([event], [link], link["entry"], link["channel"]):
                     continue
                 entry = self.hass.config_entries.async_get_entry(link["entry"])
@@ -135,13 +157,16 @@ class AccessFrames:
                 key = self.key(event["id"], entry.entry_id, link["channel"])
                 if key in self.frames:
                     continue
-                if self.attempts.get(key, 0) > timestamp - 60:
+                if self.attempts.get(key, 0) > timestamp - 30:
                     continue
-                self.attempts = {k: t for k, t in self.attempts.items() if t > timestamp - 300}
-                self.attempts[key] = timestamp
-                try:
-                    await self.frame(event, entry, link["channel"])
-                except Exception as err:
-                    _LOGGER.debug("Access event frame unavailable (%s)", type(err).__name__)
-                # Process at most one recording per tick to limit recorder load.
-                return
+                candidates[key] = (event, entry, link["channel"])
+
+        async def capture(key, event, entry, channel):
+            self.attempts[key] = timestamp
+            try:
+                await self.frame(event, entry, channel)
+            except Exception as err:
+                _LOGGER.debug("Access event frame unavailable (%s)", type(err).__name__)
+
+        selected = sorted(candidates, key=lambda key: self.attempts.get(key, 0))[:8]
+        await asyncio.gather(*(capture(key, *candidates[key]) for key in selected))
