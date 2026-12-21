@@ -36,7 +36,7 @@ npm ci
 npx playwright install chromium
 npm run ui:scene
 python3.13 -m venv /tmp/hik-ui-venv
-/tmp/hik-ui-venv/bin/pip install homeassistant==2025.12.2 home-assistant-frontend==20251203.2 imageio-ffmpeg
+/tmp/hik-ui-venv/bin/pip install homeassistant==2025.12.2 home-assistant-frontend==20251203.2 imageio-ffmpeg pycares==4.11.0
 HA_PYTHON=/tmp/hik-ui-venv/bin/python bash tests/ui/start-ha.sh
 ```
 

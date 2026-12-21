@@ -22,7 +22,7 @@ jobs:
           python-version: '3.13'
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: pip install homeassistant==2025.12.2 home-assistant-frontend==20251203.2 imageio-ffmpeg
+      - run: pip install homeassistant==2025.12.2 home-assistant-frontend==20251203.2 imageio-ffmpeg pycares==4.11.0
       - name: Test isolated Home Assistant interface
         shell: bash
         run: |
