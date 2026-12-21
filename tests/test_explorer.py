@@ -233,7 +233,8 @@ async def test_transcode_relay_checks_token_and_streams(monkeypatch):
     relay = TranscodeRelay("ffmpeg", "rtsp://127.0.0.1/source")
     reader = SimpleNamespace(readuntil=AsyncMock(return_value=b"GET /wrong HTTP/1.1\r\n\r\n"))
     writer = SimpleNamespace(write=Mock(), drain=AsyncMock(), close=Mock(), wait_closed=AsyncMock())
-    process = SimpleNamespace(returncode=0, stdout=SimpleNamespace(read=AsyncMock(side_effect=[b"ts", b""])))
+    process = SimpleNamespace(returncode=0, stdout=SimpleNamespace(read=AsyncMock(side_effect=[b"ts", b""])),
+                              stderr=SimpleNamespace(read=AsyncMock(return_value=b"")))
     spawn = AsyncMock(return_value=process)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
     await relay._accept(reader, writer)

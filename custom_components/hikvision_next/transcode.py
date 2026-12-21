@@ -2,7 +2,11 @@
 
 import asyncio
 from contextlib import suppress
+import logging
+import re
 import secrets
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class TranscodeRelay:
@@ -24,19 +28,22 @@ class TranscodeRelay:
         task = asyncio.current_task()
         self.tasks.add(task)
         process = None
+        errors = None
         try:
             async with asyncio.timeout(10):
                 request = await reader.readuntil(b"\r\n\r\n")
             if request.split(b"\r\n", 1)[0].split()[:2] != [b"GET", ("/" + self.token).encode()]:
                 return
-            if len(self.tasks) > 1:
+            # Stream clients can reopen while an earlier probe is shutting down.
+            if len(self.tasks) > 4:
                 return
             process = await asyncio.create_subprocess_exec(
                 self.binary, "-nostdin", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", self.source,
                 "-an", "-vf", "scale=w='min(1280,iw)':h=-2", "-c:v", "libx264", "-preset", "veryfast",
                 "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-f", "mpegts", "pipe:1",
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
+            errors = asyncio.create_task(self._read_errors(process.stderr))
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n")
             while chunk := await process.stdout.read(64 * 1024):
                 writer.write(chunk)
@@ -54,10 +61,21 @@ class TranscodeRelay:
                     with suppress(ProcessLookupError):
                         process.kill()
                     await process.wait()
+            if process and errors:
+                await errors
             writer.close()
             with suppress(OSError):
                 await writer.wait_closed()
             self.tasks.discard(task)
+
+    async def _read_errors(self, reader):
+        """Drain FFmpeg diagnostics without exposing stream URLs."""
+        last = b""
+        while chunk := await reader.read(2048):
+            last = (last + chunk)[-2048:]
+        if last:
+            message = re.sub(r"[a-zA-Z]+://\S+", "[stream]", last.decode(errors="replace"))
+            _LOGGER.warning("Camera conversion ended: %s", message.strip())
 
     async def close(self):
         if self.server:
