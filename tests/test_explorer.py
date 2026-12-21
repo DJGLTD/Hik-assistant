@@ -340,6 +340,31 @@ async def test_recorder_anpr_search_uses_event_index(monkeypatch):
     assert result[0]["image"]["filePath"] == "/picture?id=1"
 
 
+async def test_recorder_anpr_pagination_keeps_search_id_and_channel(monkeypatch):
+    """Continue from the recorder's raw position, including filtered targets."""
+    request = AsyncMock(side_effect=[
+        {"EventSearchResult": {"totalMatches": 3, "Targets": [
+            {"channel": 2, "vehicleMatchResult": {"plateNo": "FIRST"}},
+            {"channel": 3, "vehicleMatchResult": {"plateNo": "OTHER"}},
+        ]}},
+        {"EventSearchResult": {"totalMatches": 3, "Targets": [
+            {"channel": 2, "vehicleMatchResult": {"plateNo": "LAST"}},
+        ]}},
+    ])
+    monkeypatch.setattr(explorer, "json_request", request)
+    start = parse_time("2026-01-01T12:00:00Z")
+    end = start.replace(minute=1)
+    first, page = await explorer.recorder_plates(object(), 2, start, end, {})
+    assert [p["licensePlate"] for p in first] == ["FIRST"]
+    assert page["offset"] == 2
+    last, next_page = await explorer.recorder_plates(object(), 2, start, end, page)
+    assert [p["licensePlate"] for p in last] == ["LAST"]
+    assert next_page is None
+    descriptions = [call.args[2]["EventSearchDescription"] for call in request.await_args_list]
+    assert descriptions[0]["searchID"] == descriptions[1]["searchID"] == page["id"]
+    assert descriptions[1]["searchResultPosition"] == 2
+
+
 def test_plate_events_merge_alert_and_recorder_images():
     events = explorer.merge_plate_events([
         {"licensePlate": " Ab123 ", "picTime": "2026-01-01T12:00:00Z", "snapshotToken": "token"},

@@ -327,6 +327,10 @@ class HikAssistantPanel extends HTMLElement {
       if (plate.entry_id === this.entry.value && Number(plate.channel_id) === Number(this.channel.value)) {
         this.status.textContent = "New plate detected";
         if (this.showingPlates) {
+          if (this.platePageLoaded) {
+            this.button(this.status, "Refresh detections", () => this.search("plates"));
+            return;
+          }
           const end = new Date(this.end.value).getTime();
           if (Math.abs(Date.now() - end) < 120000) {
             const now = new Date(Date.now() + 60000);
@@ -765,12 +769,15 @@ class HikAssistantPanel extends HTMLElement {
     const end = Math.min(Date.parse(range.end), Date.parse(item.endTime || range.end));
     return {start:new Date(start).toISOString(), end:new Date(end).toISOString()};
   }
-  async search(action) {
-    const selectedEntry = this.entry.value, selectedChannel = Number(this.channel.value);
+  async search(action, continuation = null) {
+    const generation = continuation?.generation ?? (this.searchGeneration = (this.searchGeneration || 0) + 1);
+    const selectedEntry = continuation?.entry || this.entry.value;
+    const selectedChannel = continuation?.channel ?? Number(this.channel.value);
     this.showingMarks = action === "marks";
     this.showingPlates = action === "plates";
-    const range = this.range();
+    const range = continuation?.range || this.range();
     const extra = {...range};
+    if (continuation) Object.assign(extra, {entry:selectedEntry, channel:selectedChannel, page:continuation.page});
     if (action === "seek" || action === "search") {
       const channels = [...this.searchChannels.selectedOptions].map(o => Number(o.value));
       if (!channels.length) throw new Error("Select at least one intelligent search camera.");
@@ -778,9 +785,28 @@ class HikAssistantPanel extends HTMLElement {
       extra.channels = channels;
     }
     const data = await this.api(action, extra);
-    this.results.replaceChildren();
-    this.el("h2", "Results", this.results);
-    const items = action === "marks" ? data.marks : data.result;
+    if (generation !== this.searchGeneration) return;
+    this.platePageLoaded = Boolean(continuation);
+    let target = this.results;
+    if (continuation) {
+      continuation.button.remove();
+      target = this.el("section", undefined, this.results);
+    } else {
+      this.results.replaceChildren();
+      this.el("h2", "Results", this.results);
+    }
+    const seen = continuation?.seen || new Set();
+    let items = action === "marks" ? data.marks : data.result;
+    if (action === "plates") {
+      items = items.filter(item => {
+        const stamp = item.picTime || item.captureTime;
+        const time = Date.parse(stamp);
+        const key = `${String(item.licensePlate || item.plateNo || "").trim().toUpperCase()}|${Number.isFinite(time) ? time : stamp}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    }
     if (action === "events") {
       for (const event of items) {
         const row = this.el("div", undefined, this.results);
@@ -825,9 +851,9 @@ class HikAssistantPanel extends HTMLElement {
         });
       }
     } else if (action === "plates") {
-      const cards = this.el("div", undefined, this.results);
+      const cards = this.el("div", undefined, target);
       cards.className = "cards";
-      this.plateLabels = new Map();
+      if (!continuation) this.plateLabels = new Map();
       for (const item of items) {
         const card = this.el("article", undefined, cards);
         const plate = item.licensePlate || item.plateNo || "Unknown plate";
@@ -886,8 +912,15 @@ class HikAssistantPanel extends HTMLElement {
           });
         }
       }
-      if (!items.length) this.el("p", "No plates found in this period.", this.results);
-      this.button(this.results, "Show review marks", () => this.search("marks"));
+      if (!items.length && !continuation && !data.nextPage) this.el("p", "No plates found in this period.", target);
+      if (data.nextPage) {
+        const button = this.button(target, "Load more detections", async () => {
+          button.disabled = true;
+          try { await this.search("plates", {entry:selectedEntry, channel:selectedChannel, range, page:data.nextPage, seen, button, generation}); }
+          finally { button.disabled = false; }
+        });
+      }
+      if (!continuation) this.button(target, "Show review marks", () => this.search("marks"));
     } else {
       if (action === "seek" || action === "search") {
         const cards = this.el("div", undefined, this.results);

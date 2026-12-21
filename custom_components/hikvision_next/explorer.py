@@ -10,7 +10,7 @@ import re
 import httpx
 from time import monotonic
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 from xml.etree import ElementTree as ET
 
 from aiohttp import web
@@ -275,16 +275,20 @@ async def seek_capabilities(device, channel):
             "maxText": limits.get("text", {}).get("@max", 256), "engines": engines}
 
 
-async def recorder_plates(device, channel, start, end):
+async def recorder_plates(device, channel, start, end, page=None):
     """Search recorder event history using the web client's event API."""
     description = {
-        "searchID": str(uuid4()), "searchResultPosition": 0, "maxResults": 100,
+        "searchID": str(UUID(page["id"])) if page and page.get("id") else str(uuid4()),
+        "searchResultPosition": int(page.get("offset", 0)) if page else 0, "maxResults": 100,
         "timeSpanList": [{"startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
                           "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}],
         "type": "all", "channels": [channel], "eventType": "vehicleMatchResult",
     }
     plates = []
-    for _ in range(5):
+    if not 0 <= description["searchResultPosition"] <= 1_000_000:
+        raise ValueError("Invalid search position")
+    next_page = None
+    for _ in range(1 if page is not None else 5):
         response = await json_request(device, "ContentMgmt/eventRecordSearch",
                                       {"EventSearchDescription": description})
         result = response["EventSearchResult"]
@@ -292,6 +296,8 @@ async def recorder_plates(device, channel, start, end):
         if isinstance(targets, dict):
             targets = [targets]
         for target in targets:
+            if target.get("channel") is not None and str(target["channel"]) != str(channel):
+                continue
             vehicle = target.get("vehicleMatchResult") or {}
             plate = vehicle.get("plateNo")
             if not plate:
@@ -306,10 +312,13 @@ async def recorder_plates(device, channel, start, end):
                     picture = picture[picture.rfind("/picture"):]
                 item["image"] = {"filePath": picture + ("?" + parsed.query if parsed.query else "")}
             plates.append(item)
-        if not targets or description["searchResultPosition"] + len(targets) >= int(result.get("totalMatches", 0)):
+        position = description["searchResultPosition"] + len(targets)
+        total = result.get("totalMatches")
+        if not targets or (total is not None and position >= int(total)) or position > 1_000_000:
             break
-        description["searchResultPosition"] += len(targets)
-    return plates
+        description["searchResultPosition"] = position
+        next_page = {"id": description["searchID"], "offset": position}
+    return (plates, next_page) if page is not None else plates
 
 
 def merge_plate_events(items):
@@ -532,6 +541,7 @@ class Explorer:
         self.live_previews = {}
         self.live_preview_locks = {}
         self.plate_locks = {}
+        self.plate_pages = {}
         self.preview_cache = {}
         self.preview_locks = {}
         self.ptz_locks = {}
@@ -1177,8 +1187,18 @@ class ExplorerView(HomeAssistantView):
                     item.pop("playbackURI", None)
             elif action == "plates":
                 plate_filter = str(body.get("plate", "")).strip().casefold()[:32]
+                page = body.get("page")
+                scope = (user.id, entry.entry_id, channel, start, end, plate_filter)
+                ex.plate_pages = {k: v for k, v in ex.plate_pages.items() if v[0] > monotonic()}
+                if page is not None:
+                    saved = ex.plate_pages.get(page.get("id")) if isinstance(page, dict) and isinstance(page.get("id"), str) else None
+                    if (not isinstance(page, dict) or not isinstance(page.get("id"), str)
+                            or not saved or saved[1] != scope or type(page.get("offset")) is not int
+                            or not 0 < page["offset"] <= saved[2]):
+                        raise ValueError("Search page expired. Run the search again.")
+                next_page = None
                 labels = {p.strip().casefold(): label for p, label in ex.data["marks"].get(key, {}).items()}
-                result = [{"licensePlate": p["plate"], "picTime": p["time"],
+                result = [] if page else [{"licensePlate": p["plate"], "picTime": p["time"],
                            "label": labels.get(p["plate"].strip().casefold(), ""),
                            "snapshotToken": p.get("snapshot")}
                           for p in reversed(ex.data["plates"])
@@ -1186,8 +1206,16 @@ class ExplorerView(HomeAssistantView):
                           and start <= parse_time(p["time"]) <= end
                           and plate_filter in p["plate"].casefold()]
                 try:
-                    result.extend(await recorder_plates(device, channel, start, end))
+                    found, next_page = await recorder_plates(device, channel, start, end, page or {})
+                    result.extend(found)
+                    if next_page:
+                        if len(ex.plate_pages) >= 1024:
+                            ex.plate_pages.pop(next(iter(ex.plate_pages)))
+                        previous = ex.plate_pages.get(next_page["id"], (0, None, 0))[2]
+                        ex.plate_pages[next_page["id"]] = (monotonic() + 300, scope, max(previous, next_page["offset"]))
                 except Exception as err:
+                    if page:
+                        raise
                     _LOGGER.debug("Recorder ANPR search unavailable (%s)", type(err).__name__)
                     root = ET.Element("AfterTime", version="2.0", xmlns=NAMESPACE)
                     ET.SubElement(root, "picTime").text = start.isoformat().replace("+00:00", "Z")
@@ -1254,7 +1282,7 @@ class ExplorerView(HomeAssistantView):
                 result = normalize_search_rows(result, set(channels), target.get("type") if target else None)
                 result = restrict_search_results(result, set(channels))
                 ex.attach_images(result, user, entry.entry_id, channel, permission, target, set(channels))
-            return web.json_response({"result": result})
+            return web.json_response({"result": result, **({"nextPage": next_page} if action == "plates" else {})})
         except web.HTTPException:
             raise
         except DeviceSearchError as err:
