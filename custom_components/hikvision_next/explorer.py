@@ -1626,25 +1626,32 @@ async def update_recorder_plate(hass, device, plate, group):
         return response.content
 
     original = await export()
-    await hass.async_add_executor_job(plate_entries, original)
+    existing = await hass.async_add_executor_job(plate_entries, original)
+    if existing.get(plate.strip().casefold()) == group:
+        return
     updated, rows = await hass.async_add_executor_job(update_plate_list, original, plate, group)
     expected = await hass.async_add_executor_job(plate_entries, updated)
     latest = await export()
     latest_rows = (await hass.async_add_executor_job(read_plate_list, latest))[3]
     if latest_rows != rows:
         raise web.HTTPConflict(reason="Recorder plate list changed. Refresh and try again.")
-    response = await device._session.put(url, content=updated, auth=device._auth_method,
-        headers={"Content-Type": "application/octet-stream"}, timeout=60, follow_redirects=False)
-    response.raise_for_status()
-    if response.content:
-        root = ET.fromstring(response.content)
-        status = next((n.text for n in root.iter() if n.tag.rsplit("}", 1)[-1] == "statusCode"), None)
-        if status != "1":
-            raise web.HTTPBadGateway(reason="Recorder rejected the plate list.")
-    verified = await export()
-    entries = await hass.async_add_executor_job(plate_entries, verified)
-    if any(entries.get(p) != g for p, g in expected.items()):
-        raise web.HTTPBadGateway(reason="Recorder update could not be verified.")
+    try:
+        response = await device._session.put(url, content=updated, auth=device._auth_method,
+            headers={"Content-Type": "application/octet-stream"}, timeout=60, follow_redirects=False)
+        response.raise_for_status()
+        if response.content:
+            root = ET.fromstring(response.content)
+            status = next((n.text for n in root.iter() if n.tag.rsplit("}", 1)[-1] == "statusCode"), None)
+            if status != "1":
+                raise ValueError("Recorder rejected the plate list")
+        verified = await export()
+        entries = await hass.async_add_executor_job(plate_entries, verified)
+        if any(entries.get(p) != g for p, g in expected.items()):
+            raise ValueError("Recorder update could not be verified")
+    except (httpx.HTTPError, ValueError, ET.ParseError):
+        # A timeout or malformed readback can occur after the recorder accepted the PUT.
+        # Never retry the write automatically when its outcome is unknown.
+        raise web.HTTPBadGateway(reason="Recorder update could not be verified.") from None
 
 
 async def text_search(device, payload, similarity=60):

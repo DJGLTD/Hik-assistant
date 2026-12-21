@@ -780,6 +780,41 @@ async def test_recorder_plate_update_rejects_concurrent_changes():
             await explorer.update_recorder_plate(hass, device, "TEST3", 1)
 
 
+async def test_recorder_plate_update_skips_unchanged_entry():
+    async def handler(request):
+        assert request.method == "GET"
+        return httpx.Response(200, content=plate_workbook([("TEST1", 1)]))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        hass = SimpleNamespace(async_add_executor_job=lambda fn, *args: asyncio.to_thread(fn, *args))
+        await explorer.update_recorder_plate(hass, device, "test1", 1)
+
+
+@pytest.mark.parametrize("failure", ["timeout", "invalid_readback"])
+async def test_recorder_plate_update_reports_uncertain_write(failure):
+    from aiohttp import web
+
+    written = False
+    async def handler(request):
+        nonlocal written
+        if request.method == "PUT":
+            written = True
+            if failure == "timeout":
+                raise httpx.ReadTimeout("timeout", request=request)
+            return httpx.Response(200, content=b"<ResponseStatus><statusCode>1</statusCode></ResponseStatus>")
+        return httpx.Response(200, content=b"invalid" if written else plate_workbook([("TEST1", 0)]))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        hass = SimpleNamespace(async_add_executor_job=lambda fn, *args: asyncio.to_thread(fn, *args))
+        with pytest.raises(web.HTTPBadGateway, match="could not be verified"):
+            await explorer.update_recorder_plate(hass, device, "TEST2", 1)
+    assert written
+
+
 @pytest.mark.parametrize("fails", [False, True])
 async def test_combined_plate_mark_waits_for_recorder_verification(monkeypatch, fails):
     user = SimpleNamespace(id="admin", is_admin=True)
