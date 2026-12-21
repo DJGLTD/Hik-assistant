@@ -144,7 +144,10 @@ class HikAssistantCameraCard extends HTMLElement {
   stopLive() {
     this.liveRequest = null;
     clearInterval(this.liveHeartbeat);
+    clearInterval(this.progressTimer);
     clearTimeout(this.liveRetry);
+    this.progress = null;
+    this.hasPlayed = false;
     if (this.hls) { this.hls.destroy(); this.hls = null; }
     if (this.video) {
       this.video.onplaying = this.video.onpause = null;
@@ -158,6 +161,30 @@ class HikAssistantCameraCard extends HTMLElement {
       this.token = null;
       this.request("watch_end", {token}).catch(() => {});
     }
+  }
+  checkLiveProgress(token, camera) {
+    if (this.token !== token || !this.visible || !this.isConnected) return;
+    const video = this.video;
+    if (!video || !this.hasPlayed || video.seeking || document.hidden) {
+      this.progress = null;
+      return;
+    }
+    const time = video.currentTime;
+    const quality = video.getVideoPlaybackQuality?.();
+    const frames = quality?.totalVideoFrames > 0
+      ? quality.totalVideoFrames - (quality.droppedVideoFrames || 0) : undefined;
+    const previous = this.progress;
+    if (!previous || !video.paused && time > previous.time + 0.05 &&
+        (frames === undefined || previous.frames === undefined || frames > previous.frames)) {
+      this.progress = {time, frames, stalled:0};
+      return;
+    }
+    this.progress = {time, frames, stalled:previous.stalled + 1};
+    if (this.progress.stalled < 3) return;
+    this.stopLive();
+    this.message.hidden = false;
+    this.message.textContent = "Live video stalled. Reconnecting…";
+    this.liveRetry = setTimeout(() => this.startLive(camera), 15000);
   }
   async startLive(camera) {
     if (this.token || this.liveRequest || !this.visible) return;
@@ -208,10 +235,12 @@ class HikAssistantCameraCard extends HTMLElement {
       this.hls.on(window.Hls.Events.ERROR, (_, data) => { if (data.fatal) fail(); });
       this.hls.on(window.Hls.Events.MANIFEST_PARSED, () => this.video.play().catch(() => {}));
       this.video.onplaying = () => {
+        this.hasPlayed = true;
         clearTimeout(this.liveRetry);
         this.message.hidden = true;
         this.video.hidden = false;
       };
+      this.progressTimer = setInterval(() => this.checkLiveProgress(token, camera), 5000);
       this.video.onpause = () => this.request("heartbeat", {token, playing:false}).catch(() => {});
       this.liveHeartbeat = setInterval(() => {
         this.request("heartbeat", {token, playing:!this.video.paused}).catch(fail);

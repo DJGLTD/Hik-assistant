@@ -10,7 +10,8 @@ function loadCard() {
     HTMLElement: class {},
     window: {},
     customElements: {get: name => classes[name], define: (name, cls) => { classes[name] = cls; }},
-    clearInterval, clearTimeout, setInterval, setTimeout, URL, Symbol, location: {href:"http://ha/", origin:"http://ha"}
+    clearInterval, clearTimeout, setInterval, setTimeout: () => 0, document: {hidden:false},
+    URL, Symbol, location: {href:"http://ha/", origin:"http://ha"}
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,
     "../custom_components/hikvision_next/frontend/camera-card.js"), "utf8"), context);
@@ -30,6 +31,41 @@ test("stopping a live card closes its stream and ends its session", () => {
   assert.equal(card.video.hidden, true);
   assert.equal(calls[0], "destroy");
   assert.deepEqual(calls[1], ["watch_end", "session"]);
+});
+
+test("live video reconnects when decoded frames stop despite an advancing clock", () => {
+  const card = Object.create(loadCard());
+  card.token = "session";
+  card.visible = card.isConnected = card.hasPlayed = true;
+  card.message = {};
+  let frames = 20, stopped = 0;
+  card.video = {currentTime:1, paused:false, getVideoPlaybackQuality: () => ({totalVideoFrames:frames})};
+  card.stopLive = () => { stopped++; };
+  card.checkLiveProgress("session", {});
+  for (let i = 0; i < 2; i++) {
+    card.video.currentTime++;
+    card.checkLiveProgress("session", {});
+  }
+  assert.equal(stopped, 0);
+  frames++;
+  card.video.currentTime++;
+  card.checkLiveProgress("session", {});
+  for (let i = 0; i < 3; i++) {
+    card.video.currentTime++;
+    card.checkLiveProgress("session", {});
+  }
+  assert.equal(stopped, 1);
+  assert.match(card.message.textContent, /stalled/);
+});
+
+test("live watchdog ignores startup and paused browser tabs", () => {
+  const card = Object.create(loadCard());
+  card.token = "session";
+  card.visible = card.isConnected = true;
+  card.video = {currentTime:0, paused:true};
+  card.stopLive = () => assert.fail("unexpected reconnect");
+  for (let i = 0; i < 5; i++) card.checkLiveProgress("session", {});
+  assert.equal(card.progress, null);
 });
 
 test("a stream returned after the card leaves view is closed", async () => {

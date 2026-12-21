@@ -45,6 +45,8 @@ entity: camera.your_hik_camera
 
 Add `mode: preview` for an hourly still image. Live video is the default. Automatic quality prefers an enabled H.264 secondary stream when the main stream uses HEVC. Set `quality: main` to use the main stream. HEVC sources require H.264 conversion for the card. Each visible live card uses a stream.
 
+The live card monitors playback time and decoded frame counts where the browser exposes them. If playback stalls, it closes the session and reconnects. Hourly preview mode remains a still image.
+
 The custom card is loaded automatically with the integration. Native Home Assistant camera cards, device previews and the more-info player also use the camera integration. Select the camera entity in a Picture Entity card and set its camera view to Live for continuous video. No custom card or stream URL is required. H.265 streams are converted to H.264 for browser playback using Home Assistant's FFmpeg integration. The native stream now tolerates recoverable HEVC startup errors and stops if video conversion fails. It never substitutes a sequence of JPEG snapshots.
 
 * Select a recorder and channel, then a time range of up to 24 hours. **AcuSeek status** reads the recorder's consent state, advertised search limits and assigned analysis engines.
