@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import suppress
 import datetime
 from http import HTTPStatus
@@ -158,7 +159,6 @@ class ISAPIClient:
                     input_port=channel_id,
                     connection_type=CONNECTION_TYPE_DIRECT,
                     ip_addr=self.device_info.ip_address,
-                    streams=await self.get_camera_streams(channel_id),
                 )
                 self.cameras.append(camera)
         else:
@@ -192,7 +192,6 @@ class ISAPIClient:
                             connection_type=CONNECTION_TYPE_PROXIED,
                             ip_addr=source.get("ipAddress"),
                             ip_port=source.get("managePortNo"),
-                            streams=await self.get_camera_streams(camera_id),
                         )
                     )
 
@@ -216,9 +215,17 @@ class ISAPIClient:
                             serial_no=device_serial_no,
                             input_port=int(analog_camera.get("inputPort")),
                             connection_type=CONNECTION_TYPE_DIRECT,
-                            streams=await self.get_camera_streams(camera_id),
                         )
                     )
+
+        # Limit concurrent requests to avoid overwhelming the recorder on startup.
+        semaphore = asyncio.Semaphore(4)
+
+        async def load_streams(camera):
+            async with semaphore:
+                camera.streams = await self.get_camera_streams(camera.id)
+
+        await asyncio.gather(*(load_streams(camera) for camera in self.cameras))
 
     async def get_protocols(self):
         """Get protocols and ports."""
@@ -368,7 +375,7 @@ class ISAPIClient:
                     name=stream_info["channelName"],
                     type_id=stream_type_id,
                     type=stream_type,
-                    enabled=stream_info["enabled"],
+                    enabled=str(stream_info.get("enabled", "false")).lower() == "true",
                     codec=deep_get(stream_info, "Video.videoCodecType"),
                     width=deep_get(stream_info, "Video.videoResolutionWidth", 0),
                     height=deep_get(stream_info, "Video.videoResolutionHeight", 0),

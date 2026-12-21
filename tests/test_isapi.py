@@ -2,9 +2,48 @@
 
 import respx
 import httpx
+import asyncio
 from contextlib import suppress
+from unittest.mock import AsyncMock
+import pytest
 from custom_components.hikvision_next.isapi import StorageInfo
 from tests.conftest import mock_endpoint, load_fixture
+
+
+@pytest.mark.parametrize("value,expected", [("false", False), ("true", True), (False, False), (True, True)])
+async def test_stream_enabled_is_boolean(mock_isapi, value, expected):
+    mock_isapi.request = AsyncMock(return_value={"StreamingChannel": {
+        "id": "101", "channelName": "Main", "enabled": value,
+        "Video": {"videoCodecType": "H.264"},
+    }})
+    streams = await mock_isapi.get_camera_streams(1)
+    assert streams and all(stream.enabled is expected for stream in streams)
+
+
+async def test_camera_stream_discovery_is_bounded_and_preserves_order(mock_isapi):
+    client = mock_isapi
+    client.device_info.is_nvr = True
+    client.capabilities.digital_cameras_inputs = 8
+    client.capabilities.analog_cameras_inputs = 0
+    rows = [{"id": str(i), "name": f"Camera {i}",
+             "sourceInputPortDescriptor": {"serialNumber": str(i), "srcInputPort": "1"}}
+            for i in range(1, 9)]
+    client.request = AsyncMock(return_value={"InputProxyChannelList": {"InputProxyChannel": rows}})
+    active = peak = 0
+
+    async def streams(channel):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return [channel]
+
+    client.get_camera_streams = streams
+    await client.get_cameras()
+    assert 1 < peak <= 4
+    assert [camera.id for camera in client.cameras] == list(range(1, 9))
+    assert [camera.streams for camera in client.cameras] == [[i] for i in range(1, 9)]
 
 
 @respx.mock
