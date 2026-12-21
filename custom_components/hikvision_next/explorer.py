@@ -800,8 +800,8 @@ class ExplorerView(HomeAssistantView):
         try:
             body = await request.json()
             action = body["action"]
-            if action in ("access_links", "save_access_links"):
-                from .access_events import AK_DOMAIN, history_events
+            if action in ("access_links", "save_access_links", "test_access_link"):
+                from .access_events import AK_DOMAIN, history_events, linked_events
                 if not user.is_admin:
                     raise web.HTTPForbidden()
                 events = history_events(ex.hass)
@@ -810,8 +810,8 @@ class ExplorerView(HomeAssistantView):
                     devices[config.entry_id] = config.title
                 for event in events:
                     devices.setdefault(event["device"], event["device_name"])
-                if action == "save_access_links":
-                    links = body.get("links")
+                if action in ("save_access_links", "test_access_link"):
+                    links = body.get("links") if action == "save_access_links" else [body.get("link")]
                     if not isinstance(links, list) or len(links) > 500:
                         raise ValueError("Invalid access links")
                     cleaned = []
@@ -831,6 +831,22 @@ class ExplorerView(HomeAssistantView):
                                 "category": category, "type": event_type}
                         if item not in cleaned:
                             cleaned.append(item)
+                    if action == "test_access_link":
+                        if len(cleaned) != 1:
+                            raise ValueError("Choose one link")
+                        link = cleaned[0]
+                        matches = linked_events(events, cleaned, link["entry"], link["channel"])
+                        ex.audit(user, action, link["entry"], link["channel"], link["device"])
+                        if not matches:
+                            return web.json_response({"event": None, "image": None})
+                        event = max(matches, key=lambda item: item["stamp"])
+                        config = ex.hass.config_entries.async_get_entry(link["entry"])
+                        try:
+                            image = await ex.access_frames.frame(event, config, link["channel"])
+                        except Exception as err:
+                            _LOGGER.debug("Access link preview frame unavailable (%s)", type(err).__name__)
+                            image = None
+                        return web.json_response({"event": event, "image": image})
                     ex.data["access_links"] = cleaned
                     ex.audit(user, action, "", 0)
                 return web.json_response({

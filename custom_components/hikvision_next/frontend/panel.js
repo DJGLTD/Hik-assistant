@@ -1037,6 +1037,20 @@ class HikAssistantPanel extends HTMLElement {
           link.entry ? link.entry + ":" + link.channel : undefined);
         const category = select("Category", ["all", "access", "call", "system"].map(v => [v, v]), link.category || "all");
         const type = select("Event type", [["all", "All types"], ...data.types.filter(t => t !== "all").map(t => [t, t])], link.type || "all");
+        const preview = this.el("div", undefined, row);
+        this.button(row, "Test pairing", async () => {
+          preview.replaceChildren();
+          const result = await this.api("test_access_link", {link:row.readLink()});
+          if (!result.event) { this.el("p", "No retained events match this pairing.", preview); return; }
+          const event = result.event;
+          this.el("p", `${event.device_name} · ${event.type} · ${new Date(event.time).toLocaleString()}`, preview);
+          if (result.image) {
+            const image = this.el("img", undefined, preview);
+            image.alt = "Recorded frame for the access event";
+            image.style.maxWidth = "min(100%, 480px)";
+            image.src = "data:image/jpeg;base64," + result.image;
+          } else this.el("p", "No recorded frame could be retrieved for this event.", preview);
+        });
         this.button(row, "Remove link", () => row.remove());
         row.readLink = () => {
           const split = camera.value.lastIndexOf(":");

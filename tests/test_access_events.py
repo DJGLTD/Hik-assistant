@@ -3,7 +3,8 @@
 from types import SimpleNamespace
 from datetime import UTC, datetime, timedelta
 import asyncio
-from unittest.mock import AsyncMock
+import json
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -119,3 +120,33 @@ async def test_background_batch_continues_after_failure(hass, monkeypatch):
     await frames.tick(now + timedelta(seconds=5))
     assert len(calls) == 10
     assert len(set(calls)) == 10
+
+
+async def test_preview_pairing_does_not_save_link(hass, monkeypatch):
+    from aiohttp import web
+    from custom_components.hikvision_next import explorer
+
+    event = raw()
+    hass.data["akuvox_ac"] = {"access_history": SimpleNamespace(snapshot=lambda: [event])}
+    config = SimpleNamespace(entry_id="nvr", domain="hikvision_next",
+                             runtime_data=SimpleNamespace(get_camera_by_id=lambda channel: channel == 2))
+    monkeypatch.setattr(hass.config_entries, "async_entries", lambda domain: [])
+    monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda key: config if key == "nvr" else None)
+    ex = SimpleNamespace(hass=hass, data={"access_links": []}, audit=Mock(),
+                         access_frames=SimpleNamespace(frame=AsyncMock(return_value="anBlZw==")))
+    link = {"device": "door", "entry": "nvr", "channel": 2}
+
+    class Request(dict):
+        async def json(self):
+            return {"action": "test_access_link", "link": link}
+
+    request = Request({explorer.KEY_HASS_USER: SimpleNamespace(is_admin=False)})
+    view = explorer.ExplorerView(ex)
+    with pytest.raises(web.HTTPForbidden):
+        await view.post(request)
+    request[explorer.KEY_HASS_USER] = SimpleNamespace(is_admin=True)
+    response = await view.post(request)
+    data = json.loads(response.text)
+    assert data["event"]["device"] == "door" and data["image"] == "anBlZw=="
+    assert ex.data["access_links"] == []
+    ex.access_frames.frame.assert_awaited_once()
