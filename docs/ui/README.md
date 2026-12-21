@@ -67,3 +67,9 @@ The existing backend and API contracts remain unchanged. This branch can be reve
 UI/UX Pro Max is bundled locally under `.agents/skills/ui-ux-pro-max/` from [Next Level Builder](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill), under its included MIT license. Design searches run locally. [Microsoft Playwright MCP](https://github.com/microsoft/playwright-mcp) was configured in Codex using `codex mcp add playwright -- npx -y @playwright/mcp@latest`. A new Codex session may be needed to expose it. The automated suite uses the Playwright test runner directly.
 
 Mobbin and MagicPath were omitted because the local design guidance and existing application supplied sufficient references without sharing private material.
+
+### Recorder media check
+
+A read-only check against the authorized recorder decoded 30 frames each from an H.264 and an H.265 stream through the integration's loopback relay. Both FFmpeg processes exited successfully and the relay reported no failure. Decoder warnings about missing parameter sets occurred during startup before frames were available.
+
+This check did not exercise encrypted streams, browser WebRTC, audio, playback seeking or PTZ on the physical recorder. Those remain separate hardware checks. No recorder settings were changed.
