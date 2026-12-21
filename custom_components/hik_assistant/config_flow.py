@@ -105,7 +105,10 @@ class HikvisionConfigFlow(ConfigFlow, domain=DOMAIN):
                 # add new device
                 await self.async_set_unique_id(device.device_info.serial_no)
                 self._abort_if_unique_id_configured()
-                return self.async_create_entry(title=device.device_info.name, data=user_input_validated)
+                # Standard HA camera endpoints cannot enforce per-network Hik Assistant
+                # permissions or record the viewer. Administrators can opt in later.
+                return self.async_create_entry(title=device.device_info.name, data=user_input_validated,
+                                               options={"panel_only": True})
 
         # show form
         schema = await self.get_schema(user_input)

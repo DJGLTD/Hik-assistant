@@ -326,6 +326,10 @@ class HikAssistantPanel extends HTMLElement {
       .timeline-actions .timeline-play span { display:none }
       .timeline-panel > p { text-align:center; font-weight:650; font-variant-numeric:tabular-nums; margin:12px 0 4px }
       .timeline-hint { display:block; font-size:12px; color:var(--hik-muted); text-align:center; margin:6px 0 }
+      .camera-access-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px;
+        padding:10px 0; border-bottom:1px solid var(--hik-line) }
+      .camera-access-row span { color:var(--hik-muted); flex:1 1 140px }
+      .camera-access-row button { min-height:44px; margin:0 }
       .timeline-legend { color:var(--hik-muted) }
       .timeline-tools input { width:auto }
       .panel-status:not(:empty) { padding:10px 13px; border:1px solid var(--hik-line); border-radius:10px; background:var(--hik-surface) }
@@ -2439,9 +2443,32 @@ class HikAssistantPanel extends HTMLElement {
     this.el("p", "Administrators have full access in Hik Assistant. Other users see no dashboard cameras until you grant permissions. Native Home Assistant camera entities use Home Assistant access and are not tracked here.", section);
     const editor = this.el("textarea", undefined, section);
     editor.rows = 10;
+    const cameraAccess = this.el("div", undefined, section);
+    cameraAccess.className = "camera-access";
     this.button(section, "Load settings and activity", async () => {
       const data = await this.api("settings");
       editor.value = JSON.stringify(data.policy, null, 2);
+      cameraAccess.replaceChildren();
+      this.el("h3", "Camera access enforcement", cameraAccess);
+      this.el("p", "Restricted mode removes standard Hik Assistant camera and image entities after the recorder integration reloads. Use the Hik Assistant camera card and sidebar for policy-controlled viewing.", cameraAccess);
+      for (const recorder of data.recorders || []) {
+        const row = this.el("div", undefined, cameraAccess);
+        row.className = "camera-access-row";
+        this.el("strong", recorder.name, row);
+        this.el("span", recorder.panel_only ? " · Hik Assistant only" : " · Standard entities enabled", row);
+        this.button(row, recorder.panel_only ? "Restore standard entities" : "Restrict to Hik Assistant", async () => {
+          const restricted = !recorder.panel_only;
+          const message = restricted
+            ? "Reload this recorder integration and remove its standard camera and image entities? Existing standard cards may stop working."
+            : "Reload this recorder integration and restore standard entities? Their access follows Home Assistant permissions and is outside Hik Assistant's audit log.";
+          if (!window.confirm(message)) return;
+          await this.api("set_camera_access", {recorder:recorder.id, panel_only:restricted});
+          recorder.panel_only = restricted;
+          this.status.textContent = "Recorder access setting saved. The integration is reloading.";
+          row.children[1].textContent = restricted ? " · Hik Assistant only" : " · Standard entities enabled";
+          row.querySelector("button").textContent = restricted ? "Restore standard entities" : "Restrict to Hik Assistant";
+        });
+      }
       const users = await this._hass.callWS({type:"config/auth/list"});
       form.replaceChildren();
       const networks = this.field(form, "Local networks (CIDR, comma separated)");

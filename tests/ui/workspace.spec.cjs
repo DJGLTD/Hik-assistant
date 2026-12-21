@@ -16,6 +16,42 @@ async function capture(page, name, project) {
   }
 }
 
+test("recorder access enforcement explains and saves the change", async ({page}, info) => {
+  await configureFixture(page);
+  const changes = [];
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action === "set_camera_access") {
+      changes.push(body);
+      return route.fulfill({json:{ok:true}});
+    }
+    if (body?.action !== "settings") return route.continue();
+    const response = await route.fetch();
+    const data = await response.json();
+    data.recorders = [{id:"recorder", name:"Test recorder", panel_only:false}];
+    return route.fulfill({response, json:data});
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Settings", exact:true}).click();
+  await page.getByRole("button", {name:"Load settings and activity"}).click();
+  const restrict = page.getByRole("button", {name:"Restrict to Hik Assistant"});
+  await expect(restrict).toBeVisible();
+  if (process.env.CAPTURE_UI === "1" && info.project.name !== "tablet") {
+    await page.locator(".camera-access").evaluate(el => el.scrollIntoView({block:"center"}));
+    await page.locator(".camera-access").screenshot({
+      path:path.join("docs/ui/screenshots", `ha-camera-access-${info.project.name}.png`)
+    });
+  }
+  page.once("dialog", async dialog => {
+    expect(dialog.message()).toContain("Existing standard cards may stop working");
+    await dialog.accept();
+  });
+  await restrict.click();
+  await expect(page.getByRole("button", {name:"Restore standard entities"})).toBeVisible();
+  expect(changes).toHaveLength(1);
+  expect(changes[0]).toMatchObject({recorder:"recorder", panel_only:true});
+});
+
 test("bottom navigation stays visible and resolves the user's default dashboard", async ({page}, info) => {
   await openPanel(page);
   await capture(page, "ha-bottom-nav", info.project.name);

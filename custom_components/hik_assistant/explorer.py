@@ -1082,13 +1082,31 @@ class ExplorerView(HomeAssistantView):
                            "playing": s.get("playing_since") is not None, "viewing": ex.watch_detail(s)}
                           for s in ex.active.values()]
                 cameras = []
+                recorders = []
                 for entry in ex.hass.config_entries.async_entries(DOMAIN):
                     device = getattr(entry, "runtime_data", None)
+                    recorders.append({"id": entry.entry_id, "name": entry.title,
+                                      "panel_only": bool(entry.options.get("panel_only", False))})
                     for camera in getattr(device, "cameras", []):
                         cameras.append({"key": f"{entry.entry_id}:{camera.id}",
                                         "name": f"{entry.title} · {camera.name}"})
                 return web.json_response({"policy": ex.data["policy"],
-                                          "active": active, "cameras": cameras})
+                                          "active": active, "cameras": cameras, "recorders": recorders})
+            if action == "set_camera_access":
+                if not user.is_admin:
+                    raise web.HTTPForbidden()
+                entry = ex.hass.config_entries.async_get_entry(body.get("recorder", ""))
+                if not entry or entry.domain != DOMAIN or not hasattr(entry, "runtime_data"):
+                    raise web.HTTPNotFound()
+                restricted = body.get("panel_only")
+                if type(restricted) is not bool:
+                    raise ValueError("Invalid camera access setting")
+                if bool(entry.options.get("panel_only", False)) != restricted:
+                    ex.hass.config_entries.async_update_entry(
+                        entry, options={**entry.options, "panel_only": restricted})
+                    ex.audit(user, action, entry.entry_id, 0,
+                             "Hik Assistant only" if restricted else "Native camera access enabled")
+                return web.json_response({"ok": True})
             if action in ("audit_page", "audit_export"):
                 if not user.is_admin:
                     raise web.HTTPForbidden()

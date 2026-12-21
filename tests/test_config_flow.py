@@ -69,6 +69,7 @@ async def test_successful_config_flow_for_nvr(hass, mock_isapi_device):
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert result["data"] == TEST_CONFIG
+    assert result["result"].options["panel_only"] is True
     assert result["title"] == "nvr"
     assert result["result"].unique_id == "DS-7608NXI-I0/0P/S0000000000CCRRJ00000000WCVU"
 
@@ -86,6 +87,7 @@ async def test_successful_config_flow_for_ipc(hass, mock_isapi_device):
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert result["data"] == TEST_CONFIG
+    assert result["result"].options["panel_only"] is True
     assert result["title"] == "yard"
     assert result["result"].unique_id == "DS-2CD2386G2-IU00000000AAWRJ00000000"
 

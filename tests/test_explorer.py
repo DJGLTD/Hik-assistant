@@ -858,6 +858,31 @@ def test_administrators_have_full_access_even_with_existing_rules():
     assert not permitted(policy, admin, 1, "unknown", "127.0.0.1", "rec")
 
 
+async def test_camera_access_setting_is_admin_only_and_preserves_options():
+    from aiohttp import web
+    from homeassistant.components.http.const import KEY_HASS_USER
+
+    entry = SimpleNamespace(entry_id="rec", domain=explorer.DOMAIN, runtime_data=object(),
+                            options={"verification_code": "example"})
+    update = Mock()
+    ex = SimpleNamespace(hass=SimpleNamespace(config_entries=SimpleNamespace(
+        async_get_entry=lambda key: entry if key == "rec" else None, async_update_entry=update)), audit=Mock())
+
+    class Request(dict):
+        async def json(self):
+            return {"action": "set_camera_access", "recorder": "rec", "panel_only": True}
+
+    view = explorer.ExplorerView(ex)
+    with pytest.raises(web.HTTPForbidden):
+        await view.post(Request({KEY_HASS_USER: SimpleNamespace(is_admin=False)}))
+    update.assert_not_called()
+    admin = SimpleNamespace(is_admin=True)
+    response = await view.post(Request({KEY_HASS_USER: admin}))
+    assert response.status == 200
+    update.assert_called_once_with(entry, options={"verification_code": "example", "panel_only": True})
+    ex.audit.assert_called_once()
+
+
 def test_notification_selects_recording_containing_event():
     recordings = [
         {"startTime": "2026-01-01T12:00:00Z", "endTime": "2026-01-01T12:00:10Z",
