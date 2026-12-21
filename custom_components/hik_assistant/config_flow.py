@@ -138,6 +138,12 @@ class HikOptionsFlow(OptionsFlow):
             if not errors:
                 return self.async_create_entry(title="", data={**self.config_entry.options, **user_input})
         options = self.config_entry.options
+        device = getattr(self.config_entry, "runtime_data", None)
+        cameras = [{"value": str(camera.id), "label": camera.name}
+                   for camera in getattr(device, "cameras", [])]
+        from .isapi.const import EVENTS
+        event_choices = [{"value": key, "label": value["label"]} for key, value in EVENTS.items()]
+        event_choices.append({"value": "anpr", "label": "ANPR"})
         schema = vol.Schema({
             vol.Optional("verification_code", default=options.get("verification_code", "")):
                 selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
@@ -145,6 +151,13 @@ class HikOptionsFlow(OptionsFlow):
                 selector.EntitySelector(selector.EntitySelectorConfig(
                     domain=["person", "device_tracker", "binary_sensor"], multiple=True)),
             vol.Optional("notify_service", default=options.get("notify_service", "")): str,
+            vol.Optional("notification_channels", default=options.get("notification_channels", [])):
+                selector.SelectSelector(selector.SelectSelectorConfig(options=cameras, multiple=True)),
+            vol.Optional("notification_events", default=options.get("notification_events", [])):
+                selector.SelectSelector(selector.SelectSelectorConfig(options=event_choices, multiple=True)),
+            vol.Optional("notification_cooldown", default=options.get("notification_cooldown", 30)):
+                selector.NumberSelector(selector.NumberSelectorConfig(min=0, max=3600, step=1,
+                    unit_of_measurement="seconds", mode=selector.NumberSelectorMode.BOX)),
             vol.Optional("configure_camera_codes", default=False): bool,
         })
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

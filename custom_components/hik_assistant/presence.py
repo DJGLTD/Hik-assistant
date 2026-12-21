@@ -3,6 +3,7 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 import logging
+from time import monotonic
 
 from homeassistant.helpers import entity_registry as er
 
@@ -51,6 +52,8 @@ def all_away(hass, entities):
 
 def setup_presence(hass, entry, device):
     """Subscribe once per entry and remove the listener on unload."""
+    last_sent = {}
+
     async def notify(event):
         if event.data.get("entry_id") != entry.entry_id:
             return
@@ -59,6 +62,21 @@ def setup_presence(hass, entry, device):
         if not service.startswith("notify.") or not all_away(hass, options.get("presence_entities", [])):
             return
         channel = event.data.get("channel_id")
+        channels = options.get("notification_channels", [])
+        events = options.get("notification_events", [])
+        event_id = str(event.data.get("event_id", ""))
+        if not channel or (channels and str(channel) not in channels) or (events and event_id not in events):
+            return
+        cooldown = max(0, min(3600, int(options.get("notification_cooldown", 30))))
+        now = monotonic()
+        key = (channel, event_id, event.data.get("detection_target"))
+        if key in last_sent and now - last_sent[key] < cooldown:
+            return
+        # Reserve before awaiting image extraction so simultaneous alerts are deduplicated.
+        last_sent[key] = now
+        for old_key, sent_at in list(last_sent.items()):
+            if now - sent_at > 3600:
+                del last_sent[old_key]
         camera = device.get_camera_by_id(channel) if channel else None
         entity_id = None
         if camera and camera.streams:
@@ -95,10 +113,14 @@ def setup_presence(hass, entry, device):
                 _LOGGER.debug("CCTV notification snapshot unavailable")
         elif entity_id:
             data["image"] = f"/api/camera_proxy/{entity_id}"
+        if data.get("image"):
+            # iOS needs an explicit type for API URLs without a file extension.
+            data["attachment"] = {"url": data["image"], "content-type": "jpeg"}
         try:
             await hass.services.async_call("notify", service.split(".", 1)[1],
                 {"title": "CCTV alert", "message": f"{event.data.get('camera_name', '')}: {event.data.get('event_id', '')}",
                  "data": data}, blocking=True)
         except Exception:
+            last_sent.pop(key, None)
             _LOGGER.warning("CCTV notification delivery failed")
     entry.async_on_unload(hass.bus.async_listen(HIKVISION_EVENT, notify))
