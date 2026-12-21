@@ -610,6 +610,8 @@ class Explorer:
         self.stream_relays = {}
         self.active = {}
         self.images = {}
+        from .recorded_previews import RecordedPreviews
+        self.recorded_previews = RecordedPreviews(hass)
         self.snapshots = EventSnapshots(Store(hass, 1, f"{DOMAIN}.event_snapshots"))
         self.live_previews = {}
         self.live_preview_locks = {}
@@ -870,6 +872,23 @@ class Explorer:
                     else:
                         visit(item, target, image_channel)
         visit(value, target)
+
+    def attach_recorded_previews(self, events, user, entry, channel, permission):
+        """Provide a recorded-frame fallback when the recorder supplies no picture."""
+        for event in events:
+            stamp = event.get("time")
+            if not stamp:
+                continue
+            existing = event.get("image", {}).get("previewToken")
+            if existing:
+                if existing in self.images:
+                    self.images[existing]["recorded_time"] = stamp
+                continue
+            token = str(uuid4())
+            self.images[token] = {"user": user.id, "entry": entry, "channel": channel,
+                "permission": permission, "recorded_time": stamp, "requires_playback": True,
+                "expires": monotonic() + 300}
+            event["image"] = {"previewToken": token}
 
     async def play(self, source, relay=None, transcode=False):
         from homeassistant.components import stream
@@ -1363,6 +1382,7 @@ class ExplorerView(HomeAssistantView):
                             raise
                         _LOGGER.debug("Recorder event search unavailable (%s)", type(err).__name__)
                     ex.attach_images(result, user, entry.entry_id, channel, permission, require_playback=True)
+                    ex.attach_recorded_previews(result, user, entry.entry_id, channel, permission)
                 for event in linked if not (body.get("page") or {}).get("offset") else []:
                     result.append({"time": event["time"], "type": event["type"], "accessEventId": event["id"],
                                    "source": "AK Access Control", "deviceName": event["device_name"]})
@@ -1597,9 +1617,12 @@ class ExplorerImageView(HomeAssistantView):
         if not entry or not hasattr(entry, "runtime_data"):
             raise web.HTTPNotFound()
         device = entry.runtime_data
-        if not device._auth_method:
-            await device._detect_auth_method()
+        if "recorded_time" in ref:
+            if "path" not in ref:
+                return await self.recorded_response(entry, ref)
         try:
+            if not device._auth_method:
+                await device._detect_auth_method()
             async with device._session.stream("GET", device.host + ref["path"],
                     auth=device._auth_method, timeout=15, follow_redirects=False) as response:
                 if response.status_code != 200 or not response.headers.get("content-type", "").startswith("image/"):
@@ -1612,9 +1635,22 @@ class ExplorerImageView(HomeAssistantView):
                 return web.Response(body=bytes(data), content_type=response.headers["content-type"].split(";")[0],
                                     headers={"Cache-Control": "no-store"})
         except web.HTTPException:
+            if "recorded_time" in ref:
+                return await self.recorded_response(entry, ref)
             raise
         except Exception:
+            if "recorded_time" in ref:
+                return await self.recorded_response(entry, ref)
             raise web.HTTPBadGateway() from None
+
+    async def recorded_response(self, entry, ref):
+        """Serve a recording frame when the recorder has no usable picture."""
+        try:
+            image = await self.explorer.recorded_previews.frame(entry, ref["channel"], ref["recorded_time"])
+        except Exception as err:
+            _LOGGER.debug("Recorded event preview unavailable (%s)", type(err).__name__)
+            raise web.HTTPNotFound() from None
+        return web.Response(body=image, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 class ExplorerSnapshotView(HomeAssistantView):

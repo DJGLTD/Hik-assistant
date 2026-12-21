@@ -222,7 +222,8 @@ async def test_automatic_viewer_updates_require_matching_session(hass, monkeypat
     monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda key: config)
     monkeypatch.setattr(explorer, "indexed_events", AsyncMock(return_value=[]))
     ex = SimpleNamespace(hass=hass, data={"policy": {}, "access_links": []}, audit=Mock(),
-                         cached_events=AsyncMock(return_value=[]), attach_images=Mock(), access_frames=AccessFrames(hass, None),
+                         cached_events=AsyncMock(return_value=[]), attach_images=Mock(), attach_recorded_previews=Mock(),
+                         access_frames=AccessFrames(hass, None),
                          active={"token": {"user": user, "entry": "nvr", "channel": 2}})
 
     class Request(dict):
