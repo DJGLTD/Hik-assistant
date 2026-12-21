@@ -87,6 +87,14 @@ test("live view, playback timeline and camera switching", async ({page}, info) =
     await cdp.send("Input.dispatchTouchEvent", {type:"touchEnd",touchPoints:[]});
     await cdp.detach();
     await expect.poll(() => panel.evaluate(p => p.timelineWindow)).toBeLessThan(before);
+    const verticalBefore = await panel.evaluate(p => p.timelineWindow);
+    const vertical = await page.context().newCDPSession(page);
+    const vx = box.x + box.width * .2, vy = box.y + 8;
+    await vertical.send("Input.dispatchTouchEvent", {type:"touchStart",touchPoints:[{x:vx,y:vy,id:1},{x:vx,y:vy+15,id:2}]});
+    await vertical.send("Input.dispatchTouchEvent", {type:"touchMove",touchPoints:[{x:vx,y:vy,id:1},{x:vx,y:vy+45,id:2}]});
+    await vertical.send("Input.dispatchTouchEvent", {type:"touchEnd",touchPoints:[]});
+    await vertical.detach();
+    await expect.poll(() => panel.evaluate(p => p.timelineWindow)).toBeLessThan(verticalBefore);
   }
   await expect(page.locator(".ptz-panel")).toBeHidden();
   await expect.poll(() => page.locator("hik-assistant-panel").evaluate(p => p.viewerKind)).toBe("playback");

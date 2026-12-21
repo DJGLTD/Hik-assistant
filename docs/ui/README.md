@@ -8,7 +8,7 @@ The workspace uses a quiet surface hierarchy and keeps camera footage prominent.
 
 Roboto with system fallbacks, compact headings, rounded surfaces and a consistent outlined SVG icon set establish the hierarchy. Controls have accessible names, keyboard focus styles and responsive touch layouts. The camera overview groups previews by recorder. Single view places controls below footage, and the grid retains camera selection and paging.
 
-The recording timeline keeps its playhead at the centre. Drag the timeline to scrub and release to seek. Pinch, use the zoom buttons, or use the mouse wheel to change the time scale. Arrow keys seek and plus/minus zoom. Recording and event types use distinct colors with a text legend. PTZ is available in supported live views and hidden while reviewing recordings.
+The recording timeline keeps its playhead at the centre. Drag the timeline to scrub and release to seek. Pinch in any direction, use the zoom buttons, or use the mouse wheel to change the time scale. Drag updates are rendered once per animation frame. Arrow keys seek and plus/minus zoom. Recording and event types use distinct colors with a text legend. PTZ is available in supported live views and hidden while reviewing recordings.
 
 ## Screenshots
 
@@ -46,7 +46,7 @@ The suite exercises the actual Home Assistant shell and panel with synthetic API
 
 Run existing tests with `node --test tests/*.cjs` and `python -m pytest -q` in the project test environment.
 
-The interface workflow runs the isolated browser suite on pushes and pull requests. Local validation passed 18 browser tests, 244 Python tests and the JavaScript unit suite. The browser tests include synthetic stream failures and dark-theme and immersive controls.
+The interface workflow runs the isolated browser suite on pushes and pull requests. The standard local run passed 15 browser tests with 3 optional baseline captures skipped, alongside 244 Python tests and the JavaScript unit suite. The browser tests include synthetic stream failures and dark-theme and immersive controls.
 
 ## Scope and limitations
 
@@ -60,7 +60,7 @@ The existing backend and API contracts remain unchanged. This branch can be reve
 - `frontend/camera-card.js` corrects the HLS latency configuration used by the card.
 - `tests/ui/`, `playwright.config.cjs` and npm files provide the isolated browser fixture and test suite.
 - `tests/test_camera_card.cjs` checks the corrected HLS settings.
-- The manifest version is 1.8.0. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
+- The manifest version is 1.8.1. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
 
 ## Tooling
 

@@ -1147,10 +1147,20 @@ class HikAssistantPanel extends HTMLElement {
   bindTimelineGestures() {
     const bar = this.timelineBar, pointers = new Map();
     let distance = 0, originX = 0, originTime = 0, moved = false, pinched = false;
-    const separation = () => { const p = [...pointers.values()]; return p.length > 1 ? Math.abs(p[0] - p[1]) : 0; };
+    let frame = 0;
+    const separation = () => {
+      const [a, b] = pointers.values();
+      return b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+    };
+    const renderNextFrame = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; this.renderTimeline(); });
+    };
+    const flush = () => {
+      if (frame) { cancelAnimationFrame(frame); frame = 0; this.renderTimeline(); }
+    };
     bar.onpointerdown = e => {
       if (e.target.closest("button")) return;
-      pointers.set(e.pointerId, e.clientX); bar.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId, {x:e.clientX, y:e.clientY}); bar.setPointerCapture(e.pointerId);
       if (pointers.size === 1) {
         originX = e.clientX; originTime = Number(this.timelineSlider.value);
         moved = false; pinched = false; this.timelineDragging = true;
@@ -1159,9 +1169,10 @@ class HikAssistantPanel extends HTMLElement {
     };
     bar.onpointermove = e => {
       if (!pointers.has(e.pointerId)) return;
-      pointers.set(e.pointerId, e.clientX);
+      pointers.set(e.pointerId, {x:e.clientX, y:e.clientY});
       if (pointers.size > 1) { const next = separation(); if (next > 0 && distance > 0 && Math.abs(next-distance) > 3) {
-        this.zoomTimeline(distance / next); distance = next;
+        this.timelineWindow = Math.max(30, Math.min(86400, (this.timelineWindow || 3600) * distance / next));
+        renderNextFrame(); distance = next;
       }} else if (!pinched) {
         const width = bar.getBoundingClientRect().width, dx = e.clientX - originX;
         if (!width) return;
@@ -1169,7 +1180,7 @@ class HikAssistantPanel extends HTMLElement {
         if (moved) {
           this.timelineSlider.value = Math.max(0, Math.min(86399,
             Math.round(originTime - dx / width * this.timelineWindow)));
-          this.renderTimeline();
+          renderNextFrame();
         }
       }
     };
@@ -1177,12 +1188,15 @@ class HikAssistantPanel extends HTMLElement {
       if (!pointers.has(e.pointerId)) return;
       pointers.delete(e.pointerId);
       if (!pointers.size) this.timelineDragging = false;
-      if (!pointers.size && moved && !pinched) this.scheduleTimelineSeek();
+      if (!pointers.size) {
+        flush();
+        if (moved) this.scheduleTimelineSeek();
+      }
       distance = separation();
     };
     bar.onpointercancel = e => {
       pointers.delete(e.pointerId);
-      if (!pointers.size) { moved = false; pinched = false; this.timelineDragging = false; }
+      if (!pointers.size) { flush(); moved = false; pinched = false; this.timelineDragging = false; }
     };
     bar.onwheel = e => { e.preventDefault(); this.zoomTimeline(e.deltaY > 0 ? 1.4 : 0.7); };
     bar.onkeydown = e => {
