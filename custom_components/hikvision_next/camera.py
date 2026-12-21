@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.core import HomeAssistant
@@ -12,6 +13,8 @@ from homeassistant.util import slugify
 from . import HikvisionConfigEntry
 from .hikvision_device import HikvisionDevice
 from .isapi import AnalogCamera, CameraStreamInfo, IPCamera
+
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
@@ -33,6 +36,11 @@ class HikvisionCamera(Camera):
     """An implementation of a Hikvision IP camera."""
 
     _attr_supported_features: CameraEntityFeature = CameraEntityFeature.STREAM
+
+    @property
+    def available(self) -> bool:
+        """Keep working snapshots available when the separate video worker fails."""
+        return self._attr_available
 
     def __init__(
         self,
@@ -73,7 +81,11 @@ class HikvisionCamera(Camera):
 
                 if not await async_setup_component(self.hass, "ffmpeg", {}):
                     return None
-                converter = TranscodeRelay(get_ffmpeg_manager(self.hass).binary, source)
+                converter = TranscodeRelay(
+                    get_ffmpeg_manager(self.hass).binary,
+                    source,
+                    snapshot=lambda: self.device.get_camera_image(self.stream_info, 1280, 720),
+                )
                 url = await converter.start()
                 self._native_converter = (converter, url)
             return self._native_converter[1]
@@ -87,4 +99,21 @@ class HikvisionCamera(Camera):
 
     async def async_camera_image(self, width: int | None = None, height: int | None = None) -> bytes | None:
         """Return a still image response from the camera."""
-        return await self.device.get_camera_image(self.stream_info, width, height)
+        try:
+            image = await self.device.get_camera_image(self.stream_info, width, height)
+            if image and image.startswith(b"\xff\xd8\xff"):
+                return image
+        except (OSError, TimeoutError):
+            _LOGGER.debug("Snapshot request failed for %s", self.entity_id)
+
+        # Some devices return an ISAPI error document instead of an image.
+        # Try the alternate picture endpoint before falling back to a video frame.
+        if not self.stream_info.use_alternate_picture_url:
+            self.stream_info.use_alternate_picture_url = True
+            try:
+                image = await self.device.get_camera_image(self.stream_info, width, height)
+                if image and image.startswith(b"\xff\xd8\xff"):
+                    return image
+            except (OSError, TimeoutError):
+                _LOGGER.debug("Alternate snapshot request failed for %s", self.entity_id)
+        return None

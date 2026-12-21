@@ -40,13 +40,26 @@ async def test_native_camera_uses_standard_stream(hass, init_integration, monkey
     """Native cameras expose their stream and stills to Home Assistant."""
     entity = get_camera_from_entity_id(hass, "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101")
     source = AsyncMock(return_value="rtsp://127.0.0.1/test")
-    image = AsyncMock(return_value=b"jpeg")
+    image = AsyncMock(return_value=b"\xff\xd8\xffimage")
     monkeypatch.setattr(entity.device, "async_stream_source", source)
     monkeypatch.setattr(entity.device, "get_camera_image", image)
     assert await entity.stream_source() == "rtsp://127.0.0.1/test"
-    assert await entity.async_camera_image() == b"jpeg"
+    assert await entity.async_camera_image() == b"\xff\xd8\xffimage"
     assert type(entity).async_create_stream is not None
     assert er.async_get(hass).async_get(entity.entity_id).hidden_by is None
+
+
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+async def test_snapshot_remains_available_when_video_fails(hass, init_integration, monkeypatch):
+    """A failed video worker must not hide a working JPEG preview."""
+    entity = get_camera_from_entity_id(hass, "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101")
+    entity.stream = SimpleNamespace(available=False)
+    assert entity.available
+    image = AsyncMock(side_effect=[b"<error/>", b"\xff\xd8\xffimage"])
+    monkeypatch.setattr(entity.device, "get_camera_image", image)
+    assert await entity.async_camera_image() == b"\xff\xd8\xffimage"
+    assert entity.stream_info.use_alternate_picture_url
+    entity.stream = None
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
@@ -120,9 +133,9 @@ async def test_camera_snapshot(hass: HomeAssistant, init_integration: MockConfig
     camera_entity = get_camera_from_entity_id(hass, entity_id)
 
     image_url = f"{TEST_HOST}/ISAPI/Streaming/channels/101/picture"
-    respx.get(image_url).respond(content=b"binary image data")
+    respx.get(image_url).respond(content=b"\xff\xd8\xffimage")
     image = await camera_entity.async_camera_image()
-    assert image == b"binary image data"
+    assert image == b"\xff\xd8\xffimage"
 
 
 @respx.mock
@@ -139,10 +152,10 @@ async def test_camera_snapshot_device_error(hass: HomeAssistant, init_integratio
     route.side_effect = [
         httpx.Response(200, content=error_response),
         httpx.Response(200, content=error_response),
-        httpx.Response(200, content=b"binary image data"),
+        httpx.Response(200, content=b"\xff\xd8\xffimage"),
     ]
     image = await camera_entity.async_camera_image()
-    assert image == b"binary image data"
+    assert image == b"\xff\xd8\xffimage"
 
 
 @respx.mock
@@ -157,9 +170,9 @@ async def test_camera_snapshot_alternate_url(hass: HomeAssistant, init_integrati
     image_url = f"{TEST_HOST}/ISAPI/Streaming/channels/101/picture"
     respx.get(image_url).respond(content=error_response)
     image_url = f"{TEST_HOST}/ISAPI/ContentMgmt/StreamingProxy/channels/101/picture"
-    respx.get(image_url).respond(content=b"binary image data")
+    respx.get(image_url).respond(content=b"\xff\xd8\xffimage")
     image = await camera_entity.async_camera_image()
-    assert image == b"binary image data"
+    assert image == b"\xff\xd8\xffimage"
 
 
 device_data = {
