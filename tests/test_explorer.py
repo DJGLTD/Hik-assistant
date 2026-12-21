@@ -130,6 +130,18 @@ async def test_text_task_polls_and_releases(monkeypatch):
     assert request.await_args_list[-1].args[1] == "ContentMgmt/DeleteAsynSearchByTextTask"
 
 
+async def test_text_search_allows_slow_recorders(monkeypatch):
+    """AcuSeek can take more than a minute to finish on the recorder."""
+    request = AsyncMock(side_effect=[
+        {"taskID": "slow"}, *[{"progress": 0}] * 75,
+        {"runStatus": "completed", "progress": 100}, {},
+    ])
+    monkeypatch.setattr(explorer, "json_request", request)
+    monkeypatch.setattr(explorer.asyncio, "sleep", AsyncMock())
+    assert (await explorer.text_search(object(), {"text": "person"}))["progress"] == 100
+    assert request.await_args_list[-1].args[1] == "ContentMgmt/DeleteAsynSearchByTextTask"
+
+
 async def test_seek_capabilities_reads_consent_and_limits():
     async def handler(request):
         if "capabilities" in request.url.path:
