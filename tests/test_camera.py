@@ -113,6 +113,7 @@ async def test_lovelace_camera_resolution_checks_permissions(hass, init_integrat
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
 async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, monkeypatch) -> None:
     """Test camera initialization."""
+    monkeypatch.setattr(LiveRelay, "start", AsyncMock(return_value="rtsp://127.0.0.1:12345/test"))
 
     assert len(hass.states.async_entity_ids(CAMERA_DOMAIN)) == 3
 
@@ -213,6 +214,7 @@ device_data = {
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2", "DS-7616NI-Q2"], indirect=True)
 async def test_camera_stream_info(hass: HomeAssistant, init_integration: MockConfigEntry, monkeypatch) -> None:
     """Test camera snapshot with alternate url."""
+    monkeypatch.setattr(LiveRelay, "start", AsyncMock(return_value="rtsp://127.0.0.1:12345/test"))
 
     data = device_data[init_integration.title]
     entity_id = data["entity_id"]
