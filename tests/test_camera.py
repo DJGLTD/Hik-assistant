@@ -113,6 +113,7 @@ async def test_lovelace_camera_resolution_checks_permissions(hass, init_integrat
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
 async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, monkeypatch) -> None:
     """Test camera initialization."""
+    monkeypatch.setattr(LiveRelay, "start", AsyncMock(return_value="rtsp://127.0.0.1:12345/test"))
 
     assert len(hass.states.async_entity_ids(CAMERA_DOMAIN)) == 3
 
@@ -126,9 +127,9 @@ async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, mo
     stream_url = await camera_entity.stream_source()
     from urllib.parse import urlsplit
     parsed = urlsplit(stream_url)
-    assert parsed.hostname == "1.0.0.255" and parsed.port == 10554
-    assert parsed.path.endswith("/" + str(camera_entity.stream_info.id))
-    assert not camera_entity.device.live_relays
+    assert parsed.hostname == "127.0.0.1"
+    relay = camera_entity.device.live_relays[camera_entity.stream_info.id]
+    assert relay.upstream.endswith(":" + str(relay.port) + "/Streaming/Channels/" + str(camera_entity.stream_info.id))
 
     entity_registry = er.async_get(hass)
     entity_id = "camera.hik_assistant_ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_102"
@@ -213,6 +214,7 @@ device_data = {
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2", "DS-7616NI-Q2"], indirect=True)
 async def test_camera_stream_info(hass: HomeAssistant, init_integration: MockConfigEntry, monkeypatch) -> None:
     """Test camera snapshot with alternate url."""
+    monkeypatch.setattr(LiveRelay, "start", AsyncMock(return_value="rtsp://127.0.0.1:12345/test"))
 
     data = device_data[init_integration.title]
     entity_id = data["entity_id"]
@@ -225,8 +227,9 @@ async def test_camera_stream_info(hass: HomeAssistant, init_integration: MockCon
     stream_url = await camera_entity.device.async_stream_source(camera_entity.stream_info, camera_entity.channel_id)
     from urllib.parse import urlsplit
     parsed = urlsplit(stream_url)
-    assert parsed.hostname == "1.0.0.255" and parsed.port == data["rtsp_port"]
-    assert not camera_entity.device.live_relays
+    assert parsed.hostname == "127.0.0.1"
+    relay = camera_entity.device.live_relays[camera_entity.stream_info.id]
+    assert str(relay.port) == str(data["rtsp_port"])
 
 @pytest.mark.parametrize("init_integration", ["DS-2TD1228-2-QA"], indirect=True)
 async def test_camera_multichannel(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:

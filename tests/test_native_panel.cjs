@@ -146,6 +146,24 @@ test("panel closes unsupported native session and falls back to HLS", async () =
   assert.deepEqual(calls, ["native_live", "watch_end", "live", "live"]);
 });
 
+test("live startup retries with conversion when the direct request fails", async () => {
+  const {panel} = setup();
+  const attempts = [];
+  panel.api = async (action, body) => {
+    if (action === "native_live") throw new Error("Entity disabled");
+    if (action === "live") {
+      attempts.push(body.compatible);
+      if (body.compatible === "auto") throw new Error("Stream unavailable");
+      return {token:"converted"};
+    }
+  };
+  let played;
+  panel.watch = async stream => { played = stream.token; };
+  await panel.liveView();
+  assert.deepEqual(attempts, ["auto", true]);
+  assert.equal(played, "converted");
+});
+
 test("search diagnostics respect individual permissions and distinguish camera-side AI", async () => {
   const {panel} = setup();
   panel.devices = [{id:"nvr", cameras:[

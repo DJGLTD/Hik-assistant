@@ -753,8 +753,12 @@ class HikAssistantPanel extends HTMLElement {
     }
     this.eventList.replaceChildren();
     const camera = this.devices.find(d => d.id === entry).cameras.find(c => c.id === channel);
-    if (camera.permissions.includes("live")) this.liveView().catch(() => {
-      if (this.entry.value === entry && Number(this.channel.value) === channel) this.badge.textContent = "Live video unavailable";
+    if (camera.permissions.includes("live")) this.liveView().catch(error => {
+      if (this.entry.value === entry && Number(this.channel.value) === channel) {
+        this.badge.textContent = "Live video unavailable";
+        this.status.textContent = error.message;
+        this.liveButton.hidden = false;
+      }
     });
     else this.badge.textContent = "Live access unavailable";
     if (camera.permissions.includes("acusearch") && camera.permissions.includes("playback"))
@@ -1606,7 +1610,7 @@ class HikAssistantPanel extends HTMLElement {
     if (this.timelinePanel) this.timelinePanel.hidden = true;
     if (this.video) this.video.playbackRate = 1;
     await this.endWatch();
-    const attempt = this.liveAttempt;
+    let attempt = this.liveAttempt;
     const selection = {entry:this.entry.value, channel:Number(this.channel.value), quality:this.liveQuality || "sub", ...extra};
     let token;
     if (!forceHls && (customElements.get("hik-assistant-realtime") || window.loadCardHelpers) &&
@@ -1678,13 +1682,32 @@ class HikAssistantPanel extends HTMLElement {
       }
     }
     if (attempt !== this.liveAttempt) return;
-    const stream = await this.api("live", selection);
-    if (attempt !== this.liveAttempt) {
-      await this.api("watch_end", {token:stream.token}).catch(() => {});
-      return;
+    // A direct stream can fail before the player starts (for example when the
+    // stream integration cannot initialise). Try the browser-compatible relay.
+    let lastError;
+    for (const compatible of ["auto", true]) {
+      let stream;
+      try {
+        stream = await this.api("live", {...selection, compatible});
+        if (attempt !== this.liveAttempt) {
+          await this.api("watch_end", {token:stream.token}).catch(() => {});
+          return;
+        }
+        this.applyStreamQuality(stream);
+        this.liveCompatible = compatible === true;
+        await this.watch(stream);
+        return;
+      } catch (error) {
+        lastError = error;
+        if (stream) {
+          if (this.token === stream.token) await this.endWatch();
+          else await this.api("watch_end", {token:stream.token}).catch(() => {});
+          attempt = this.liveAttempt;
+        }
+        if (attempt !== this.liveAttempt && !stream) return;
+      }
     }
-    this.applyStreamQuality(stream);
-    await this.watch(stream);
+    throw new Error("Live video could not start. " + (lastError?.message || "Check the recorder stream configuration."));
   }
   async endWatch() {
     this.liveAttempt = (this.liveAttempt || 0) + 1;
@@ -1837,13 +1860,15 @@ class HikAssistantPanel extends HTMLElement {
     if (this.token !== token || this.fallbackToken === token) return;
     this.fallbackToken = token;
     clearTimeout(this.liveTimeout);
-    if (!this.compatible.checked) {
+    if (!this.liveCompatible) {
       try {
-        this.compatible.checked = true;
+        this.liveCompatible = true;
         this.status.textContent = "Retrying with browser-compatible video.";
         await this.watch(await this.api("live", {...this.viewCamera, compatible:true}));
         return;
-      } catch (_) {}
+      } catch (error) {
+        this.status.textContent = "Compatible stream failed. " + error.message;
+      }
     }
     if (this.token !== token) return;
     this.badge.textContent = "Video unavailable";
