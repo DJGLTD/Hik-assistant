@@ -228,6 +228,22 @@ async def test_seek_model_error_is_actionable():
             await explorer.json_request(device, "ContentMgmt/AsynSearchByTextTask", {"text": "person"})
 
 
+async def test_seek_model_error_includes_reported_engine_state(monkeypatch):
+    monkeypatch.setattr(explorer, "json_request", AsyncMock(side_effect=explorer.AcuSeekModelError("Model data unavailable.")))
+    monkeypatch.setattr(explorer, "seek_capabilities", AsyncMock(return_value={
+        "consent": "authorized", "engines": [{"mode": "openSearch", "state": "analyzing"}]
+    }))
+    with pytest.raises(explorer.AcuSeekModelError, match=r"consent: authorized.*openSearch \(analyzing\)"):
+        await explorer.text_search(object(), {"channelList": [1], "text": "person"})
+
+
+async def test_seek_model_error_survives_unavailable_diagnostics(monkeypatch):
+    monkeypatch.setattr(explorer, "json_request", AsyncMock(side_effect=explorer.AcuSeekModelError("Model data unavailable.")))
+    monkeypatch.setattr(explorer, "seek_capabilities", AsyncMock(side_effect=ValueError()))
+    with pytest.raises(explorer.AcuSeekModelError, match="Model data unavailable"):
+        await explorer.text_search(object(), {"channelList": [1], "text": "person"})
+
+
 async def test_recorder_error_with_successful_http_status_is_reported():
     async def handler(request):
         return httpx.Response(200, json={"statusCode": 6, "subStatusCode": "badParameters"})
