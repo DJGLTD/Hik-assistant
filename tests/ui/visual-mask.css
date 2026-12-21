@@ -1,0 +1,4 @@
+/* Preserve layout while masking footage and clock-dependent content. */
+.camera-tile img, .stage img, .stage video { visibility: hidden !important; }
+.stage .badge, .timeline > *, .timeline-panel > p,
+.timeline-panel input[type="date"], .viewer-events { visibility: hidden !important; }

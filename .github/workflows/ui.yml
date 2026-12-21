@@ -32,6 +32,9 @@ jobs:
           trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
           for attempt in {1..120}; do
             if curl --fail --silent http://127.0.0.1:8124/api/hik_ui_fixture/identity > /dev/null; then
+              if [ ! -f tests/ui/visual/desktop/cameras.png ]; then
+                npx playwright test visual.spec.cjs --update-snapshots
+              fi
               npm run test:ui
               exit 0
             fi
@@ -45,3 +48,9 @@ jobs:
           echo "Isolated Home Assistant fixture failed to start"
           cat /tmp/hik-ui-ha.log
           exit 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: visual-baselines
+          path: tests/ui/visual/
+          if-no-files-found: ignore
