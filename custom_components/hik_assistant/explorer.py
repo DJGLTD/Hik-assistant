@@ -1896,13 +1896,21 @@ async def text_search(device, payload, similarity=60):
                         result["matchResults"] = []
                     result["resultLimitReached"] = int(result.get("totalMatches", 0)) > SEARCH_RESULT_LIMIT
                     result["resultLimit"] = SEARCH_RESULT_LIMIT
-                    for position in range(101, min(int(result.get("totalMatches", 0)), SEARCH_RESULT_LIMIT) + 1, 100):
-                        page = await json_request(device, "ContentMgmt/SearchTextTaskStatus",
-                            {"taskID": task_id, "searchResultPosition": position, "maxResults": 100, "similarity": similarity})
-                        result.setdefault("matchResults", []).extend(page.get("matchResults") or [])
-                        if not page.get("matchResults"):
+                    target = min(int(result.get("totalMatches", 0)), SEARCH_RESULT_LIMIT)
+                    matches = result["matchResults"]
+                    while len(matches) < target:
+                        position = len(matches) + 1
+                        if position == 1:
                             result["resultsIncomplete"] = True
                             break
+                        page = await json_request(device, "ContentMgmt/SearchTextTaskStatus",
+                            {"taskID": task_id, "searchResultPosition": position,
+                             "maxResults": min(100, target - len(matches)), "similarity": similarity})
+                        rows = page.get("matchResults") or []
+                        if not rows:
+                            result["resultsIncomplete"] = True
+                            break
+                        matches.extend(rows[:target - len(matches)])
                     return result
                 await asyncio.sleep(2)
     except TimeoutError:

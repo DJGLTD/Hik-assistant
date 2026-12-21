@@ -339,8 +339,8 @@ async def test_text_search_collects_multiple_pages(monkeypatch):
 @pytest.mark.parametrize("total,limited", [(5000, False), (5001, True)])
 async def test_text_search_reports_result_limit(monkeypatch, total, limited):
     request = AsyncMock(side_effect=[{"taskID": "task"},
-        {"runStatus": "completed", "totalMatches": total, "matchResults": []},
-        *[{"matchResults": [{"channelID": 1}]} for _ in range(49)], {}])
+        {"runStatus": "completed", "totalMatches": total, "matchResults": [{"channelID": 1}] * 100},
+        *[{"matchResults": [{"channelID": 1}] * 100} for _ in range(49)], {}])
     monkeypatch.setattr(explorer, "json_request", request)
     result = await explorer.text_search(object(), {"text": "person"})
     assert result["resultLimitReached"] is limited
@@ -350,7 +350,7 @@ async def test_text_search_reports_result_limit(monkeypatch, total, limited):
 
 async def test_text_search_reports_missing_page(monkeypatch):
     request = AsyncMock(side_effect=[{"taskID": "task"},
-        {"runStatus": "completed", "totalMatches": 201, "matchResults": []},
+        {"runStatus": "completed", "totalMatches": 201, "matchResults": [{"channelID": 1}]},
         {"matchResults": []}, {}])
     monkeypatch.setattr(explorer, "json_request", request)
     result = await explorer.text_search(object(), {"text": "person"})
@@ -360,12 +360,26 @@ async def test_text_search_reports_missing_page(monkeypatch):
 async def test_text_search_forwards_similarity_to_each_page(monkeypatch):
     """Use the selected similarity consistently while polling and paging."""
     request = AsyncMock(side_effect=[{"taskID": "task"},
-        {"runStatus": "completed", "totalMatches": 101, "matchResults": []},
+        {"runStatus": "completed", "totalMatches": 101, "matchResults": [{"channelID": 1}] * 100},
         {"matchResults": []}, {}])
     monkeypatch.setattr(explorer, "json_request", request)
     await explorer.text_search(object(), {"text": "vehicle"}, 85)
     assert request.await_args_list[1].args[2]["similarity"] == 85
     assert request.await_args_list[2].args[2]["similarity"] == 85
+
+
+async def test_text_search_collects_short_recorder_pages(monkeypatch):
+    request = AsyncMock(side_effect=[
+        {"taskID": "task"},
+        {"runStatus": "completed", "totalMatches": 5, "matchResults": [{"id": 1}, {"id": 2}]},
+        {"matchResults": [{"id": 3}, {"id": 4}]},
+        {"matchResults": [{"id": 5}]},
+        {},
+    ])
+    monkeypatch.setattr(explorer, "json_request", request)
+    result = await explorer.text_search(object(), {"text": "person"})
+    assert [row["id"] for row in result["matchResults"]] == [1, 2, 3, 4, 5]
+    assert [call.args[2]["searchResultPosition"] for call in request.await_args_list[1:4]] == [1, 3, 5]
 
 
 def test_search_results_respect_selected_channels():
