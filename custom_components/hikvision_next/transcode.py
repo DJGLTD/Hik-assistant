@@ -14,6 +14,16 @@ def needs_h264(codec):
     return str(codec).lower() in ("h265", "h.265", "hevc", "h265+", "h.265+")
 
 
+def dashboard_stream(streams, prefer_secondary=True):
+    """Prefer an enabled H.264 secondary stream when the main stream uses HEVC."""
+    main = streams[0]
+    if prefer_secondary and needs_h264(main.codec):
+        for stream in streams[1:]:
+            if stream.enabled and str(stream.codec).lower() in ("h264", "h.264", "avc", "h264+", "h.264+"):
+                return stream
+    return main
+
+
 class TranscodeRelay:
     """Serve a single browser-compatible MPEG-TS stream over loopback HTTP."""
 

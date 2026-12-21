@@ -5,7 +5,17 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from custom_components.hikvision_next.transcode import TranscodeRelay, needs_h264
+from custom_components.hikvision_next.transcode import TranscodeRelay, dashboard_stream, needs_h264
+
+
+def test_dashboard_stream_prefers_enabled_h264_secondary():
+    main = SimpleNamespace(codec="H.265", enabled=True)
+    disabled = SimpleNamespace(codec="H.264", enabled=False)
+    secondary = SimpleNamespace(codec="H.264", enabled=True)
+    assert dashboard_stream([main, disabled, secondary]) is secondary
+    assert dashboard_stream([main, disabled]) is main
+    assert dashboard_stream([main, secondary], prefer_secondary=False) is main
+    assert dashboard_stream([secondary, main]) is secondary
 
 
 @pytest.mark.parametrize("codec,expected", [

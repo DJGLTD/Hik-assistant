@@ -168,7 +168,7 @@ class HikAssistantCameraCard extends HTMLElement {
     let token;
     try {
       const stream = await this.request("live", {entry:camera.entry, channel:camera.channel,
-        compatible:"auto", purpose:"Dashboard live view"});
+        compatible:"auto", quality:this.config?.quality || "auto", purpose:"Dashboard live view"});
       token = stream.token;
       if (this.liveRequest !== request || !this.isConnected || !this.visible) {
         await this.request("watch_end", {token}).catch(() => {});
@@ -280,8 +280,20 @@ class HikAssistantCameraEditor extends HTMLElement {
         }));
       });
       this.append(this.mode);
+      this.quality = document.createElement("select");
+      this.quality.setAttribute("aria-label", "Live video quality");
+      this.quality.style.cssText = this.select.style.cssText;
+      this.quality.add(new Option("Automatic stream", "auto"));
+      this.quality.add(new Option("Main stream", "main"));
+      this.quality.addEventListener("change", () => {
+        this.dispatchEvent(new CustomEvent("config-changed", {
+          detail:{config:{...this.config, quality:this.quality.value}}, bubbles:true, composed:true
+        }));
+      });
+      this.append(this.quality);
     }
     this.mode.value = this.config.mode === "preview" ? "preview" : "live";
+    this.quality.value = this.config.quality === "main" ? "main" : "auto";
     if (!this.devices) return;
     this.options = this.devices.flatMap(d => d.cameras.filter(c => c.permissions.includes("live"))
       .map(c => ({key:d.id + ":" + c.id, entry:d.id, channel:c.id, name:d.name + " · " + c.name})));

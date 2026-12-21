@@ -43,7 +43,7 @@ type: custom:hik-assistant-camera
 entity: camera.your_hik_camera
 ```
 
-Add `mode: preview` for an hourly still image. Live video is the default. Each visible live card uses a stream, and HEVC cameras require H.264 conversion.
+Add `mode: preview` for an hourly still image. Live video is the default. Automatic quality prefers an enabled H.264 secondary stream when the main stream uses HEVC. Set `quality: main` to use the main stream. HEVC sources require H.264 conversion for the card. Each visible live card uses a stream.
 
 The custom card is loaded automatically with the integration. Native Home Assistant camera cards, device previews and the more-info player also use the camera integration. Select the camera entity in a Picture Entity card and set its camera view to Live for continuous video. No custom card or stream URL is required. H.265 streams are converted to H.264 for browser playback using Home Assistant's FFmpeg integration. The native stream now tolerates recoverable HEVC startup errors and stops if video conversion fails. It never substitutes a sequence of JPEG snapshots.
 
