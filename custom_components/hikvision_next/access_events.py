@@ -14,6 +14,8 @@ _LOGGER = logging.getLogger(__name__)
 AK_DOMAIN = "akuvox_ac"
 MAX_FRAMES = 100
 MAX_BYTES = 32 * 1024 * 1024
+MAX_EVENTS = 5000
+EVENT_RETENTION = 30 * 86400
 
 
 def normalize_event(raw):
@@ -79,6 +81,9 @@ class AccessFrames:
         self.hass = hass
         self.explorer = explorer
         self.store = Store(hass, 1, "hikvision_next.access_frames")
+        self.event_store = Store(hass, 1, "hikvision_next.linked_access_events")
+        self.events = {}
+        self.last_archive = None
         self.frames = {}
         self.attempts = {}
         self.since = datetime.now(UTC).timestamp() - 120
@@ -88,7 +93,35 @@ class AccessFrames:
 
     async def setup(self):
         self.frames = await self.store.async_load() or {}
+        self.events = await self.event_store.async_load() or {}
         self.unsub = async_track_time_interval(self.hass, self.tick, timedelta(seconds=5))
+
+    def history(self, start=None, end=None):
+        """Combine retained linked events with AK's current history."""
+        events = {event["id"]: event for event in self.events.values()
+                  if (start is None or event["stamp"] >= start)
+                  and (end is None or event["stamp"] <= end)}
+        events.update({event["id"]: event for event in history_events(self.hass, start, end)})
+        return list(events.values())
+
+    def _archive(self, events, links, timestamp):
+        """Retain only explicitly paired events within the retention window."""
+        by_device = {}
+        for link in links:
+            by_device.setdefault(link.get("device"), []).append(link)
+        retained = {key: event for key, event in self.events.items()
+                    if timestamp - EVENT_RETENTION <= event["stamp"] <= timestamp}
+        for event in events:
+            if any(link.get("category", "all") in ("all", event["category"])
+                   and link.get("type", "all") in ("all", event["type"])
+                   for link in by_device.get(event["device"], [])):
+                retained[event["id"]] = event
+        if len(retained) > MAX_EVENTS:
+            retained = dict(sorted(retained.items(), key=lambda item: item[1]["stamp"],
+                                   reverse=True)[:MAX_EVENTS])
+        if retained != self.events:
+            self.events = retained
+            self.event_store.async_delay_save(lambda: self.events, 5)
 
     @staticmethod
     def key(event_id, entry, channel):
@@ -146,9 +179,14 @@ class AccessFrames:
     async def _process_recent(self, now):
         """Capture a bounded batch, prioritizing events not yet attempted."""
         links = self.explorer.data.get("access_links", [])
+        timestamp = now.timestamp()
+        if self.last_archive is None or timestamp - self.last_archive >= 60:
+            start = (timestamp - EVENT_RETENTION if self.last_archive is None
+                     else self.last_archive - 120)
+            self._archive(history_events(self.hass, start, timestamp), links, timestamp)
+            self.last_archive = timestamp
         if not links:
             return
-        timestamp = now.timestamp()
         self.attempts = {k: t for k, t in self.attempts.items() if t > timestamp - 300}
         by_device = {}
         for link in links:

@@ -56,6 +56,33 @@ def test_access_signature_ignores_order_and_duplicates():
     assert access_signature([first]) != access_signature([first, second])
 
 
+def test_archive_retains_only_paired_events_and_respects_retention(hass, monkeypatch):
+    frames = AccessFrames(hass, SimpleNamespace())
+    monkeypatch.setattr(frames.event_store, "async_delay_save", Mock())
+    event = normalize_event(raw())
+    unrelated = normalize_event(raw(_key="other", _device_id="other"))
+    link = {"device": "door", "entry": "nvr", "channel": 2, "type": "Card"}
+    frames._archive([event, unrelated], [link], 1700000010)
+    assert frames.history() == [event]
+    assert linked_events(frames.history(), [], "nvr", 2) == []
+    assert linked_events(frames.history(), [link], "nvr", 2) == [event]
+    frames.event_store.async_delay_save.assert_called_once()
+    frames._archive([], [], 1700000010 + 31 * 86400)
+    assert frames.history() == []
+
+
+async def test_archive_restored_without_ak(hass, monkeypatch):
+    event = normalize_event(raw())
+    frames = AccessFrames(hass, SimpleNamespace())
+    monkeypatch.setattr(frames.store, "async_load", AsyncMock(return_value={}))
+    monkeypatch.setattr(frames.event_store, "async_load", AsyncMock(return_value={event["id"]: event}))
+    monkeypatch.setattr("custom_components.hikvision_next.access_events.async_track_time_interval",
+                        lambda *args: lambda: None)
+    await frames.setup()
+    assert frames.history(1699999999, 1700000001) == [event]
+    assert frames.history(1700000001) == []
+
+
 async def test_cached_frame_is_reused_without_recorder_access(hass):
     frames = AccessFrames(hass, SimpleNamespace())
     event = normalize_event(raw())
@@ -140,7 +167,8 @@ async def test_preview_pairing_does_not_save_link(hass, monkeypatch):
     monkeypatch.setattr(hass.config_entries, "async_entries", lambda domain=None: [])
     monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda key: config if key == "nvr" else None)
     ex = SimpleNamespace(hass=hass, data={"access_links": []}, audit=Mock(),
-                         access_frames=SimpleNamespace(frame=AsyncMock(return_value="anBlZw==")))
+                         access_frames=SimpleNamespace(history=lambda: [normalize_event(event)],
+                                                       frame=AsyncMock(return_value="anBlZw==")))
     link = {"device": "door", "entry": "nvr", "channel": 2}
 
     class Request(dict):
@@ -169,7 +197,8 @@ async def test_automatic_viewer_updates_require_matching_session(hass, monkeypat
     monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda key: config)
     monkeypatch.setattr(explorer, "indexed_events", AsyncMock(return_value=[]))
     ex = SimpleNamespace(hass=hass, data={"policy": {}, "access_links": []}, audit=Mock(),
-                         attach_images=Mock(), active={"token": {"user": user, "entry": "nvr", "channel": 2}})
+                         attach_images=Mock(), access_frames=AccessFrames(hass, None),
+                         active={"token": {"user": user, "entry": "nvr", "channel": 2}})
 
     class Request(dict):
         remote = "127.0.0.1"

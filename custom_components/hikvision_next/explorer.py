@@ -831,10 +831,10 @@ class ExplorerView(HomeAssistantView):
             body = await request.json()
             action = body["action"]
             if action in ("access_links", "save_access_links", "test_access_link"):
-                from .access_events import AK_DOMAIN, history_events, linked_events
+                from .access_events import AK_DOMAIN, linked_events
                 if not user.is_admin:
                     raise web.HTTPForbidden()
-                events = history_events(ex.hass)
+                events = ex.access_frames.history()
                 devices = {}
                 for config in ex.hass.config_entries.async_entries(AK_DOMAIN):
                     devices[config.entry_id] = config.title
@@ -878,6 +878,7 @@ class ExplorerView(HomeAssistantView):
                             image = None
                         return web.json_response({"event": event, "image": image})
                     ex.data["access_links"] = cleaned
+                    ex.access_frames.last_archive = None
                     ex.audit(user, action, "", 0)
                 return web.json_response({
                     "installed": bool(ex.hass.config_entries.async_entries(AK_DOMAIN)) or AK_DOMAIN in ex.hass.data,
@@ -1042,14 +1043,14 @@ class ExplorerView(HomeAssistantView):
                         or session["channel"] != channel):
                     raise web.HTTPForbidden()
                 if action == "access_revision":
-                    from .access_events import access_signature, history_events, linked_events
+                    from .access_events import access_signature, linked_events
                     now = datetime.now(UTC).timestamp()
-                    matches = linked_events(history_events(ex.hass, now - 86400, now),
+                    matches = linked_events(ex.access_frames.history(now - 86400, now),
                                             ex.data["access_links"], entry.entry_id, channel)
                     return web.json_response({"signature": access_signature(matches)})
             if action == "access_frame":
-                from .access_events import history_events, linked_events
-                matches = linked_events(history_events(ex.hass), ex.data["access_links"], entry.entry_id, channel)
+                from .access_events import linked_events
+                matches = linked_events(ex.access_frames.history(), ex.data["access_links"], entry.entry_id, channel)
                 event = next((e for e in matches if e["id"] == body.get("eventId")), None)
                 if not event:
                     raise web.HTTPNotFound()
@@ -1163,8 +1164,8 @@ class ExplorerView(HomeAssistantView):
                 for selected in channels:
                     ex.audit(user, action, entry.entry_id, selected, detail)
             if action in ("events", "viewer_events", "access_events"):
-                from .access_events import access_signature, history_events, linked_events
-                linked = linked_events(history_events(ex.hass, start.timestamp(), end.timestamp()),
+                from .access_events import access_signature, linked_events
+                linked = linked_events(ex.access_frames.history(start.timestamp(), end.timestamp()),
                                        ex.data["access_links"], entry.entry_id, channel)
                 result = []
                 if action in ("events", "viewer_events"):
