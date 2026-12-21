@@ -395,9 +395,15 @@ def merge_plate_events(items):
     return merged
 
 
-async def indexed_events(device, channel, start, end, max_pages=5):
+async def indexed_events(device, channel, start, end, max_pages=5, page=None):
     """Return event times, types and recorder image references for the selected camera."""
-    description = {"searchID": str(uuid4()), "searchResultPosition": 0, "maxResults": 100,
+    if page is not None:
+        if not isinstance(page, dict) or type(page.get("offset")) is not int or not 0 <= page["offset"] <= 1000000:
+            raise ValueError("Invalid event page")
+        search_id = str(UUID(page["id"])) if page["offset"] else str(uuid4())
+    else:
+        search_id = str(uuid4())
+    description = {"searchID": search_id, "searchResultPosition": page["offset"] if page else 0, "maxResults": 100,
         "timeSpanList": [{"startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
                           "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}],
         "type": "all", "channels": [channel], "eventType": "all"}
@@ -434,6 +440,10 @@ async def indexed_events(device, channel, start, end, max_pages=5):
         description["searchResultPosition"] += len(targets)
         if not targets or description["searchResultPosition"] >= int(result.get("totalMatches", 0)):
             break
+    if page is not None:
+        position = description["searchResultPosition"]
+        next_page = {"id": search_id, "offset": position} if targets and position < int(result.get("totalMatches", 0)) else None
+        return events, next_page
     return events
 
 
@@ -1112,7 +1122,7 @@ class ExplorerView(HomeAssistantView):
                 if action == "access_revision":
                     from .access_events import access_signature, linked_events
                     now = datetime.now(UTC).timestamp()
-                    matches = linked_events(ex.access_frames.history(now - 86400, now),
+                    matches = linked_events(ex.access_frames.history(now - 172800, now),
                                             ex.data["access_links"], entry.entry_id, channel)
                     return web.json_response({"signature": access_signature(matches)})
             if action == "access_frame":
@@ -1230,10 +1240,13 @@ class ExplorerView(HomeAssistantView):
                 ex.active[token]["low_latency"] = body.get("lowLatency") is True
                 return web.json_response({"url": ex.stream_url(token), "token": token})
             if action == "viewer_events":
-                # Share the same rolling search window between concurrent viewers.
-                now = datetime.now(UTC).timestamp()
-                end = datetime.fromtimestamp((int(now) // 60 + 1) * 60, UTC)
-                start = end - timedelta(days=1)
+                # Explicit windows allow the viewer to page through older history.
+                if "start" in body or "end" in body:
+                    start, end = parse_time(body["start"]), parse_time(body["end"])
+                else:
+                    now = datetime.now(UTC).timestamp()
+                    end = datetime.fromtimestamp((int(now) // 60 + 1) * 60, UTC)
+                    start = end - timedelta(hours=1)
             else:
                 start, end = parse_time(body["start"]), parse_time(body["end"])
             max_days = 7 if action in ("seek", "search", "plates", "events", "access_events") else 1
@@ -1257,19 +1270,24 @@ class ExplorerView(HomeAssistantView):
                 linked = linked_events(ex.access_frames.history(start.timestamp(), end.timestamp()),
                                        ex.data["access_links"], entry.entry_id, channel)
                 result = []
+                next_page = None
                 if action in ("events", "viewer_events"):
                     try:
-                        result = await ex.cached_events(entry, device, channel, start, end,
-                                                        quick=action == "viewer_events" or body.get("quick") is True)
+                        if "page" in body:
+                            result, next_page = await indexed_events(device, channel, start, end, 1, body["page"])
+                        else:
+                            result = await ex.cached_events(entry, device, channel, start, end,
+                                                            quick=action == "viewer_events" or body.get("quick") is True)
                     except Exception as err:
                         if not linked:
                             raise
                         _LOGGER.debug("Recorder event search unavailable (%s)", type(err).__name__)
                     ex.attach_images(result, user, entry.entry_id, channel, permission, require_playback=True)
-                for event in linked:
+                for event in linked if not (body.get("page") or {}).get("offset") else []:
                     result.append({"time": event["time"], "type": event["type"], "accessEventId": event["id"],
                                    "source": "AK Access Control", "deviceName": event["device_name"]})
-                return web.json_response({"result": result, "accessSignature": access_signature(linked)})
+                return web.json_response({"result": result, "accessSignature": access_signature(linked),
+                                          "nextPage": next_page})
             elif action in ("recordings", "play"):
                 raw = await device.request("POST", "ContentMgmt/search", present="xml",
                                            data=recording_query(channel, start, end))

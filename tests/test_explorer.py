@@ -467,6 +467,29 @@ async def test_indexed_events_only_returns_selected_channel_and_times(monkeypatc
     assert request.await_args.args[2]["EventSearchDescription"]["eventType"] == "all"
 
 
+async def test_indexed_event_pages_keep_search_id_and_advance(monkeypatch):
+    descriptions = []
+
+    async def record_request(device, endpoint, payload):
+        descriptions.append(dict(payload["EventSearchDescription"]))
+        return {"EventSearchResult": {"totalMatches": 3, "Targets": [
+            {"channel": 1, "alarmStartTime": "2026-01-01T12:00:00Z", "eventType": "VMD"},
+        ]}}
+
+    request = AsyncMock(side_effect=record_request)
+    monkeypatch.setattr(explorer, "json_request", request)
+    start = parse_time("2026-01-01T11:59:00Z")
+    end = start.replace(hour=12, minute=1)
+    events, page = await explorer.indexed_events(object(), 1, start, end, 1, {"offset": 0})
+    assert len(events) == 1 and page["offset"] == 1
+    _, next_page = await explorer.indexed_events(object(), 1, start, end, 1, page)
+    description = descriptions[-1]
+    assert description["searchID"] == page["id"]
+    assert description["searchResultPosition"] == 1 and next_page["offset"] == 2
+    _, final = await explorer.indexed_events(object(), 1, start, end, 1, next_page)
+    assert final is None
+
+
 async def test_indexed_event_images_become_scoped_search_references(monkeypatch):
     request = AsyncMock(return_value={"EventSearchResult": {"totalMatches": 1, "Targets": [{
         "channel": 1, "alarmStartTime": "2026-01-01T12:00:00Z", "eventType": "peopleDetection",
