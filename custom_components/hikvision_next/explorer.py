@@ -78,7 +78,6 @@ def search_error_hint(code):
     return {
         "lowPrivilege": "The configured recorder account lacks permission for this search. Check its search and channel permissions on the recorder.",
         "analysisEnginesAbnormaError": "The recorder reported an abnormal analysis engine. Check its AI engine status on the recorder.",
-        "deviceBusy": "The recorder is busy. Check its AI search status and retry later.",
     }.get(code)
 
 
@@ -637,8 +636,8 @@ class Explorer:
         seconds = session.get("played_seconds", 0)
         if session.get("playing_since") is not None:
             seconds += monotonic() - session["playing_since"]
-        media = f' Â· {session["media"]}' if session.get("media") else ""
-        return f'{session["kind"]} Â· {session["purpose"]}{media} Â· {int(seconds)}s viewed'
+        media = f' · {session["media"]}' if session.get("media") else ""
+        return f'{session["kind"]} · {session["purpose"]}{media} · {int(seconds)}s viewed'
 
     def watch_activity(self, session, playing):
         """Record playback transitions and exclude paused time from viewing duration."""
@@ -681,7 +680,7 @@ class Explorer:
                               "playing_since": None, "played_seconds": 0,
                               "started_at": datetime.now(UTC).isoformat(), "purpose": purpose,
                               "media": str(media)[:100], "worker": worker}
-        self.audit(user, "watch_start", entry, channel, f"{kind} Â· {purpose}" + (f" Â· {media}" if media else ""))
+        self.audit(user, "watch_start", entry, channel, f"{kind} · {purpose}" + (f" · {media}" if media else ""))
         from homeassistant.helpers.event import async_call_later
 
         @callback
@@ -832,7 +831,7 @@ class ExplorerView(HomeAssistantView):
                     device = getattr(entry, "runtime_data", None)
                     for camera in getattr(device, "cameras", []):
                         cameras.append({"key": f"{entry.entry_id}:{camera.id}",
-                                        "name": f"{entry.title} Â· {camera.name}"})
+                                        "name": f"{entry.title} · {camera.name}"})
                 return web.json_response({"policy": ex.data["policy"],
                                           "active": active, "cameras": cameras})
             if action in ("audit_page", "audit_export"):
@@ -997,7 +996,7 @@ class ExplorerView(HomeAssistantView):
                 image = await extract_frame(ex.hass, device, safe_rtsp(device, uri, moment, end), channel)
                 token = ex.captured_image(image, user, entry.entry_id, channel, kind)
                 ex.audit(user, "capture", entry.entry_id, channel,
-                         f'{moment.isoformat()} Â· {str(body.get("purpose") or "Event review")[:128]}')
+                         f'{moment.isoformat()} · {str(body.get("purpose") or "Event review")[:128]}')
                 return web.json_response({"token": token})
             channels = [channel]
             if action in ("seek", "search"):
@@ -1041,7 +1040,7 @@ class ExplorerView(HomeAssistantView):
                 lock = ex.plate_locks.setdefault(entry.entry_id, asyncio.Lock())
                 async with lock:
                     await update_recorder_plate(ex.hass, device, plate, group)
-                ex.audit(user, action, entry.entry_id, channel, f"{plate} Â· {'allow' if group else 'block'}")
+                ex.audit(user, action, entry.entry_id, channel, f"{plate} · {'allow' if group else 'block'}")
                 ex.hass.bus.async_fire(f"{DOMAIN}_plate_mark", {
                     "entry_id": entry.entry_id, "channel": channel,
                 })
@@ -1060,16 +1059,16 @@ class ExplorerView(HomeAssistantView):
             max_days = 7 if action in ("seek", "search", "plates", "events", "access_events") else 1
             if end <= start or end - start > timedelta(days=max_days):
                 raise ValueError(f"Choose a time range of up to {max_days} day(s)")
-            detail = f"{start.isoformat()} â€“ {end.isoformat()}"
+            detail = f"{start.isoformat()} – {end.isoformat()}"
             if action == "seek":
-                detail += f' Â· {str(body.get("type", "all"))[:32]} Â· {str(body.get("text", ""))[:128]}'
+                detail += f' · {str(body.get("type", "all"))[:32]} · {str(body.get("text", ""))[:128]}'
             elif action == "plates" and body.get("plate"):
-                detail += f' Â· Plate filter {str(body["plate"])[:32]}'
+                detail += f' · Plate filter {str(body["plate"])[:32]}'
             if action == "search":
                 image_ref = ex.images.get(body.get("imageToken"), {})
-                detail = f"Image {image_ref.get('target', {}).get('imageUUID') if image_ref.get('target') else 'unknown'} Â· {detail}"
+                detail = f"Image {image_ref.get('target', {}).get('imageUUID') if image_ref.get('target') else 'unknown'} · {detail}"
             if purpose := str(body.get("purpose") or "").strip()[:128]:
-                detail = f"{detail} Â· {purpose}"
+                detail = f"{detail} · {purpose}"
             for selected in channels:
                 ex.audit(user, action, entry.entry_id, selected, detail)
             if action in ("events", "access_events"):
@@ -1106,7 +1105,7 @@ class ExplorerView(HomeAssistantView):
                     except Exception:
                         await relay.close()
                         raise
-                    media = f"{playback_from.isoformat()} â€“ {end.isoformat()}"
+                    media = f"{playback_from.isoformat()} – {end.isoformat()}"
                     token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"), media)
                     return web.json_response({"url": ex.stream_url(token), "token": token})
                 for item in result:
