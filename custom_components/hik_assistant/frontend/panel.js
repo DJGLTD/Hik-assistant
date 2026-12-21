@@ -1362,8 +1362,52 @@ class HikAssistantPanel extends HTMLElement {
     const end = Math.min(Date.parse(range.end), Date.parse(item.endTime || range.end));
     return {start:new Date(start).toISOString(), end:new Date(end).toISOString()};
   }
+  cancelPendingSearch() {
+    const token = this.pendingSearch;
+    this.pendingSearch = null;
+    if (token) this.api("search_cancel", {token}).catch(() => {});
+  }
+  async backgroundSearch(action, extra, generation) {
+    const started = await this.api(action, {...extra, background:true});
+    const token = started.token;
+    if (!token) throw new Error("Recorder search did not start.");
+    if (generation !== this.searchGeneration) {
+      this.api("search_cancel", {token}).catch(() => {});
+      return {};
+    }
+    this.pendingSearch = token;
+    const status = this.el("div", undefined, this.results);
+    const message = this.el("p", "Searching the recorder…", status);
+    const start = Date.now();
+    this.button(status, "Cancel search", async () => {
+      this.searchGeneration++;
+      this.cancelPendingSearch();
+      status.remove();
+      this.status.textContent = "Search cancelled.";
+    });
+    try {
+      while (generation === this.searchGeneration && this.isConnected) {
+        const data = await this.api("search_poll", {token});
+        if (data.status === "complete") {
+          if (this.pendingSearch === token) this.pendingSearch = null;
+          return data;
+        }
+        if (data.status === "cancelled") throw new Error("Search cancelled.");
+        message.textContent = `Searching the recorder… ${Math.floor((Date.now() - start) / 1000)}s`;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      return {};
+    } catch (error) {
+      if (generation !== this.searchGeneration) return {};
+      throw error;
+    } finally {
+      if (this.pendingSearch === token) this.cancelPendingSearch();
+      status.remove();
+    }
+  }
   async search(action, continuation = null) {
     const generation = continuation?.generation ?? (this.searchGeneration = (this.searchGeneration || 0) + 1);
+    if (!continuation) this.cancelPendingSearch();
     const selectedEntry = continuation?.entry || this.entry.value;
     const selectedChannel = continuation?.channel ?? Number(this.channel.value);
     this.showingMarks = action === "marks";
@@ -1377,7 +1421,8 @@ class HikAssistantPanel extends HTMLElement {
       extra.channel = channels[0];
       extra.channels = channels;
     }
-    const data = await this.api(action, extra);
+    const data = action === "seek" || action === "search"
+      ? await this.backgroundSearch(action, extra, generation) : await this.api(action, extra);
     if (generation !== this.searchGeneration) return;
     this.platePageLoaded = Boolean(continuation);
     let target = this.results;
@@ -2127,6 +2172,8 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this.searchGeneration = (this.searchGeneration || 0) + 1;
+    this.cancelPendingSearch();
     this.eventImageObserver?.disconnect();
     this.accessFrameObserver?.disconnect();
     this.historyObserver?.disconnect();

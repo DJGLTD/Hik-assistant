@@ -26,6 +26,7 @@ from homeassistant.util import slugify
 from .const import DOMAIN
 from .event_snapshots import EventSnapshots
 from .hikvision_device import recording_channel, verification_code_for_channel
+from .search_jobs import SearchBusyError, SearchJobs
 
 _LOGGER = logging.getLogger(__name__)
 PERMISSIONS = {"live", "playback", "anpr", "acusearch", "acuseek", "mark", "ptz"}
@@ -602,6 +603,7 @@ class Explorer:
         self.live_previews = {}
         self.live_preview_locks = {}
         self.plate_locks = {}
+        self.search_jobs = SearchJobs()
         self.plate_pages = {}
         self.preview_cache = {}
         self.preview_locks = {}
@@ -718,6 +720,18 @@ class Explorer:
 
     def save(self):
         self.store.async_delay_save(lambda: self.data, 1)
+
+    def start_search(self, user, factory, entry, channel, channels, permission, target=None, source=None):
+        """Start a search with the permission scopes needed to retrieve it."""
+        scopes = [(entry, c, permission) for c in channels]
+        if source:
+            scopes.append((source["entry"], source["channel"], source["permission"]))
+            if "image" in source or source.get("requires_playback"):
+                scopes.append((source["entry"], source["channel"], "playback"))
+        return self.search_jobs.start(user.id, factory, {
+            "entry": entry, "channel": channel, "channels": channels,
+            "permission": permission, "target": target, "scopes": scopes,
+        })
 
     def audit(self, user, action, entry, channel, detail=""):
         self.data["audit"].append({
@@ -898,6 +912,30 @@ class ExplorerView(HomeAssistantView):
         try:
             body = await request.json()
             action = body["action"]
+            if action in ("search_poll", "search_cancel"):
+                token = body.get("token")
+                job = ex.search_jobs.get(token, user.id)
+                if not job:
+                    raise web.HTTPNotFound()
+                if action == "search_cancel":
+                    ex.search_jobs.remove(token)
+                    ex.audit(user, "search_cancel", job["entry"], job["channel"])
+                    return web.json_response({"ok": True})
+                if any(not permitted(ex.data["policy"], user, c, p, request.remote, e)
+                       for e, c, p in job["scopes"]):
+                    ex.search_jobs.remove(token)
+                    raise web.HTTPForbidden()
+                task = job["task"]
+                if not task.done():
+                    return web.json_response({"status": "running"})
+                ex.search_jobs.remove(token)
+                if task.cancelled():
+                    return web.json_response({"status": "cancelled"})
+                target = job["target"]
+                result = normalize_search_rows(task.result(), set(job["channels"]), target.get("type") if target else None)
+                result = restrict_search_results(result, set(job["channels"]))
+                ex.attach_images(result, user, job["entry"], job["channel"], job["permission"], target, set(job["channels"]))
+                return web.json_response({"status": "complete", "result": result})
             if action in ("access_links", "save_access_links", "test_access_link"):
                 from .access_events import AK_DOMAIN, access_event_types, linked_events
                 if not user.is_admin:
@@ -1401,6 +1439,10 @@ class ExplorerView(HomeAssistantView):
                     payload.update(scenario="exampleTerm", key=example["key"])
                 if body.get("type") in ("human", "vehicle", "nonmotorVehicle", "item", "animal"):
                     payload["type"] = [body["type"]]
+                if body.get("background") is True:
+                    token = ex.start_search(user, lambda: text_search(device, payload, similarity),
+                                            entry.entry_id, channel, channels, permission)
+                    return web.json_response({"status": "running", "token": token})
                 result = await text_search(device, payload, similarity)
             elif action == "search":
                 ref = ex.images.get(body.get("imageToken"))
@@ -1418,6 +1460,10 @@ class ExplorerView(HomeAssistantView):
                     from .event_frames import normalized_rect
                     ref = {**ref, "target": {**ref["target"],
                            "rect": normalized_rect(body.get("rect", ref["target"]["rect"]))}}
+                if body.get("background") is True:
+                    token = ex.start_search(user, lambda: picture_search(device, ref, channels, start, end, similarity),
+                                            entry.entry_id, channel, channels, permission, ref.get("target"), ref)
+                    return web.json_response({"status": "running", "token": token})
                 result = await picture_search(device, ref, channels, start, end, similarity)
             else:
                 raise ValueError("Unknown action")
@@ -1429,6 +1475,8 @@ class ExplorerView(HomeAssistantView):
             return web.json_response({"result": result, **({"nextPage": next_page} if action == "plates" else {})})
         except web.HTTPException:
             raise
+        except SearchBusyError as err:
+            return web.json_response({"error": str(err)}, status=429)
         except DeviceSearchError as err:
             return web.json_response({"error": str(err)}, status=502)
         except httpx.TimeoutException:
@@ -1752,6 +1800,8 @@ async def setup_explorer(hass):
         raise RuntimeError("Custom panel support unavailable")
     ex = Explorer(hass)
     await ex.load()
+    from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, lambda _event: ex.search_jobs.close())
     from homeassistant.helpers.event import async_track_time_interval
 
     @callback
