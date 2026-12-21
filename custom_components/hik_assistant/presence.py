@@ -81,11 +81,14 @@ def setup_presence(hass, entry, device):
             return
         cooldown = max(0, min(3600, int(options.get("notification_cooldown", 30))))
         now = monotonic()
-        key = (channel, event_id, event.data.get("detection_target"))
-        if key in last_sent and now - last_sent[key] < cooldown:
+        event_key = (channel, event_id, event.data.get("detection_target"))
+        recipients = [service for service in services
+                      if now - last_sent.get((*event_key, service), float("-inf")) >= cooldown]
+        if not recipients:
             return
-        # Reserve before awaiting image extraction so simultaneous alerts are deduplicated.
-        last_sent[key] = now
+        # Reserve each recipient before extracting images to deduplicate concurrent alerts.
+        for service in recipients:
+            last_sent[(*event_key, service)] = now
         for old_key, sent_at in list(last_sent.items()):
             if now - sent_at > 3600:
                 del last_sent[old_key]
@@ -146,7 +149,9 @@ def setup_presence(hass, entry, device):
                 _LOGGER.warning("CCTV notification delivery failed for a configured service")
                 return False
 
-        delivered = await asyncio.gather(*(deliver(service) for service in services))
-        if not any(delivered) and last_sent.get(key) == now:
-            last_sent.pop(key, None)
+        delivered = await asyncio.gather(*(deliver(service) for service in recipients))
+        for service, success in zip(recipients, delivered):
+            key = (*event_key, service)
+            if not success and last_sent.get(key) == now:
+                last_sent.pop(key, None)
     entry.async_on_unload(hass.bus.async_listen(HIKVISION_EVENT, notify))

@@ -155,6 +155,8 @@ Open the integration's Configure dialog. Select presence entities and one or mor
 
 Optionally select notification cameras and event types in Configure. An empty selection includes all cameras or event types respectively. The repeat alert cooldown defaults to 30 seconds per camera, event type and detection target. Set it to zero to receive every alert. Mobile notifications include an Android image and an iOS JPEG attachment when a snapshot is available.
 
+Cooldown is tracked separately for each notification service. If one service fails, a subsequent alert can retry that recipient while successful recipients remain within their cooldown.
+
 Tapping the notification opens event playback. The notification also includes **Play event** and **Live view** actions. Event links use the recorder's timestamp, including when the panel is already open. Incoming alerts are forwarded even when the matching binary sensor is disabled. When the recorder includes a JPEG in the alert, the notification uses that event image. Otherwise it attempts to extract the frame at the event time from the matching recording, then falls back to a current camera snapshot if the recording is unavailable. Notification images are retained across restarts for up to 24 hours, with a limit of 512 images and 64 MiB of JPEG data. Older images are evicted first. Image access follows the explorer camera permissions. Alerts are checked against the configured recorder address. Mobile operating systems control long-press behavior and may expand the notification before showing actions. Notification delivery and image display depend on the mobile app and HA connectivity.
 
 ## Encrypted streams

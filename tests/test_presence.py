@@ -16,8 +16,11 @@ def test_notification_services_migrate_and_validate_selections():
 
 
 async def test_multiple_notification_services_are_independent_and_deduplicated():
+    failures = 1
     async def send(domain, service, data, blocking):
-        if service == "mobile_app_b":
+        nonlocal failures
+        if service == "mobile_app_b" and failures:
+            failures -= 1
             raise ValueError("offline")
 
     hass = SimpleNamespace(
@@ -33,7 +36,9 @@ async def test_multiple_notification_services_are_independent_and_deduplicated()
     event = SimpleNamespace(data={"entry_id": "entry", "channel_id": 1, "event_id": "motion"})
     await listener(event)
     await listener(event)
-    assert [call.args[1] for call in hass.services.async_call.await_args_list] == ["mobile_app_a", "mobile_app_b"]
+    await listener(event)
+    assert [call.args[1] for call in hass.services.async_call.await_args_list] == [
+        "mobile_app_a", "mobile_app_b", "mobile_app_b"]
 
 
 @pytest.mark.parametrize(
