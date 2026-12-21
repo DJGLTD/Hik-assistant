@@ -1,0 +1,7 @@
+{
+  "domain": "hik_ui_fixture",
+  "name": "Hik Assist UI fixture",
+  "version": "1.0.0",
+  "dependencies": ["frontend", "http", "panel_custom"],
+  "codeowners": []
+}

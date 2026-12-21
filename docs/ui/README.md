@@ -1,0 +1,69 @@
+# Hik Assist interface
+
+The panel uses Home Assistant's sidebar, authentication and theme variables. The interface remains a native custom element with a shadow root and uses the existing explorer API. Camera cards share the existing live player and permission checks.
+
+## Design system
+
+The workspace uses a quiet surface hierarchy and keeps camera footage prominent. The panel defines `--hik-bg`, `--hik-surface`, `--hik-raised`, `--hik-text`, `--hik-muted`, `--hik-line`, `--hik-accent` and `--hik-soft` from Home Assistant theme colors. The teal brand mark and selected controls provide a consistent visual anchor.
+
+Roboto with system fallbacks, compact headings, rounded surfaces and a consistent outlined SVG icon set establish the hierarchy. Controls have accessible names, keyboard focus styles and responsive touch layouts. The camera overview groups previews by recorder. Single view places controls below footage, and the grid retains camera selection and paging.
+
+The recording timeline keeps its playhead at the centre. Drag the timeline to scrub and release to seek. Pinch, use the zoom buttons, or use the mouse wheel to change the time scale. Arrow keys seek and plus/minus zoom. Recording and event types use distinct colors with a text legend. PTZ is available in supported live views and hidden while reviewing recordings.
+
+## Screenshots
+
+All footage below is synthetic and the Home Assistant instance is an isolated test fixture.
+
+| Screen | Desktop | Mobile |
+| --- | --- | --- |
+| Previous camera overview | [Before](screenshots/ha-before-desktop.png) | [Before](screenshots/ha-before-mobile.png) |
+| Camera overview | [Desktop](screenshots/ha-cameras-desktop.png) | [Mobile](screenshots/ha-cameras-mobile.png) |
+| Dark theme | [Desktop](screenshots/ha-dark-cameras-desktop.png) | [Mobile](screenshots/ha-dark-cameras-mobile.png) |
+| Live view | [Desktop](screenshots/ha-live-desktop.png) | [Mobile](screenshots/ha-live-mobile.png) |
+| Multi-camera grid | [Desktop](screenshots/ha-grid-desktop.png) | [Mobile](screenshots/ha-grid-mobile.png) |
+| Recording timeline | [Desktop](screenshots/ha-playback-desktop.png) | [Mobile](screenshots/ha-playback-mobile.png) |
+| Smart Search | [Desktop](screenshots/ha-search-desktop.png) | [Mobile](screenshots/ha-search-mobile.png) |
+| Settings | [Desktop](screenshots/ha-settings-desktop.png) | [Mobile](screenshots/ha-settings-mobile.png) |
+
+The baseline serves the original panel from `origin/main` inside the same fixture. Set `HIK_UI_BASELINE_REF` to another Git ref when needed.
+
+## Browser validation
+
+Install Node.js, Chromium and Python 3.13 in a Linux or WSL environment. Install the test dependencies in a virtual environment.
+
+```bash
+npm ci
+npx playwright install chromium
+npm run ui:scene
+python3.13 -m venv /tmp/hik-ui-venv
+/tmp/hik-ui-venv/bin/pip install homeassistant==2025.12.2 home-assistant-frontend==20251203.2 imageio-ffmpeg
+HA_PYTHON=/tmp/hik-ui-venv/bin/python bash tests/ui/start-ha.sh
+```
+
+In a second terminal, run `npm run test:ui`. Set `CAPTURE_UI=1 CAPTURE_BASELINE=1` to regenerate the screenshots. The fixture creates a temporary configuration, binds to loopback port 8124, and uses synthetic HLS footage. The onboarding script checks the fixture identity before creating its test account. The browser blocks non-loopback requests and stubs the optional service-description response required by the minimal Home Assistant installation.
+
+The suite exercises the actual Home Assistant shell and panel with synthetic API responses, desktop, tablet and mobile Chromium layouts, multiple HLS streams, camera switching, navigation, timeline dragging, keyboard controls and mobile pinch zoom. It checks that release triggers a playback request and PTZ stays hidden during review.
+
+Run existing tests with `node --test tests/*.cjs` and `python -m pytest -q` in the project test environment.
+
+The interface workflow runs the isolated browser suite on pushes and pull requests. Local validation passed 18 browser tests, 244 Python tests and the JavaScript unit suite. The browser tests include synthetic stream failures and dark-theme and immersive controls.
+
+## Scope and limitations
+
+The fixture exercises the frontend with synthetic streams and responses. Real NVR playback, WebRTC negotiation, camera audio, encryption, permissions and device-specific PTZ still require authorized hardware validation. Native iOS and Android companion app behavior needs physical-device testing. Browser emulation covers touch gestures and viewport sizes.
+
+The existing backend and API contracts remain unchanged. This branch can be reverted independently of the production installation.
+
+## Changed areas
+
+- `frontend/panel.js` provides the responsive workspace, controls and timeline interactions.
+- `frontend/camera-card.js` corrects the HLS latency configuration used by the card.
+- `tests/ui/`, `playwright.config.cjs` and npm files provide the isolated browser fixture and test suite.
+- `tests/test_camera_card.cjs` checks the corrected HLS settings.
+- The manifest version is 1.8.0. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
+
+## Tooling
+
+UI/UX Pro Max is bundled locally under `.agents/skills/ui-ux-pro-max/` from [Next Level Builder](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill), under its included MIT license. Design searches run locally. [Microsoft Playwright MCP](https://github.com/microsoft/playwright-mcp) was configured in Codex using `codex mcp add playwright -- npx -y @playwright/mcp@latest`. A new Codex session may be needed to expose it. The automated suite uses the Playwright test runner directly.
+
+Mobbin and MagicPath were omitted because the local design guidance and existing application supplied sufficient references without sharing private material.

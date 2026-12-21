@@ -1,0 +1,146 @@
+const {test, expect} = require("@playwright/test");
+const {configureFixture} = require("./fixture-browser.cjs");
+const path = require("node:path");
+
+async function openPanel(page, baseline = false) {
+  await configureFixture(page, baseline);
+  await page.goto("/hik-assistant");
+  await expect(page.locator(".camera-tile img[src]").first()).toBeVisible({timeout:30000});
+}
+
+async function capture(page, name, project) {
+  if (process.env.CAPTURE_UI === "1" && project !== "tablet") {
+    const options = {path:path.join("docs/ui/screenshots", `${name}-${project}.png`)};
+    if (name === "ha-playback") await page.locator(".viewer").screenshot(options);
+    else await page.screenshot(options);
+  }
+}
+
+test("camera workspace and navigation", async ({page}, info) => {
+  const errors = [];
+  page.on("pageerror", e => errors.push(String(e)));
+  await openPanel(page);
+  await expect(page.locator(".camera-tile")).toHaveCount(4);
+  await expect(page.getByRole("button",{name:"Cameras",exact:true})).toHaveAttribute("aria-pressed","true");
+  await capture(page, "ha-cameras", info.project.name);
+  await page.getByRole("button",{name:"Smart Search",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Smart Search"})).toBeVisible();
+  await page.getByRole("button",{name:"AcuSeek",exact:true}).click();
+  await expect(page.getByText("AcuSeek description")).toBeVisible();
+  await capture(page, "ha-search", info.project.name);
+  await page.getByRole("button",{name:"Settings",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Access and activity"})).toBeVisible();
+  await capture(page, "ha-settings", info.project.name);
+  await page.getByRole("button",{name:"Cameras",exact:true}).click();
+  await expect(page.locator(".camera-tile")).toHaveCount(4);
+  expect(errors).toEqual([]);
+});
+
+test("live view, playback timeline and camera switching", async ({page}, info) => {
+  const seeks = [];
+  page.on("request", request => {
+    if (request.url().endsWith("/api/hik_assistant/explorer")) {
+      const body = request.postDataJSON();
+      if (body?.action === "play") seeks.push(body);
+    }
+  });
+  await openPanel(page);
+  await page.getByRole("button",{name:"View North entrance live"}).click();
+  await expect(page.locator(".viewer")).toBeVisible();
+  await expect.poll(() => page.locator(".stage video").evaluate(v => v.readyState), {timeout:30000}).toBeGreaterThan(1);
+  await capture(page, "ha-live", info.project.name);
+  await page.locator(".toolbar").getByRole("button",{name:"Playback",exact:true}).click();
+  const timeline = page.getByRole("group",{name:/Recording timeline/});
+  await expect(timeline).toBeVisible();
+  await expect(page.getByRole("button",{name:"Play selected time"})).toHaveCount(0);
+  await expect(page.locator(".timeline .playhead")).toHaveCSS("left", /.+/);
+  await expect(page.locator(".toolbar").getByRole("button",{name:"PTZ"})).toBeHidden();
+  await expect(page.locator(".timeline button")).toHaveCount(4);
+  await capture(page, "ha-playback", info.project.name);
+  await timeline.focus();
+  for (let i=0; i<5; i++) await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("+");
+  await page.keyboard.press("-");
+  const box = await timeline.boundingBox();
+  const previousSeeks = seeks.length;
+  if (info.project.name === "mobile") {
+    const cdp = await page.context().newCDPSession(page);
+    const x = box.x + box.width * .3, y = box.y + 20;
+    await cdp.send("Input.dispatchTouchEvent", {type:"touchStart",touchPoints:[{x,y}]});
+    await cdp.send("Input.dispatchTouchEvent", {type:"touchMove",touchPoints:[{x:x+box.width*.3,y}]});
+    await cdp.send("Input.dispatchTouchEvent", {type:"touchEnd",touchPoints:[]});
+    await cdp.detach();
+  } else {
+    await page.mouse.move(box.x + box.width * .3, box.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * .6, box.y + 20, {steps:8});
+    await page.mouse.up();
+  }
+  await expect.poll(() => seeks.length).toBeGreaterThan(previousSeeks);
+  if (info.project.name === "mobile") {
+    const panel = page.locator("hik-assistant-panel");
+    const before = await panel.evaluate(p => p.timelineWindow);
+    const cdp = await page.context().newCDPSession(page);
+    const x = box.x + box.width * .5, y = box.y + 20;
+    await cdp.send("Input.dispatchTouchEvent", {type:"touchStart",touchPoints:[{x:x-20,y,id:1},{x:x+20,y,id:2}]});
+    await cdp.send("Input.dispatchTouchEvent", {type:"touchMove",touchPoints:[{x:x-45,y,id:1},{x:x+45,y,id:2}]});
+    await cdp.send("Input.dispatchTouchEvent", {type:"touchEnd",touchPoints:[]});
+    await cdp.detach();
+    await expect.poll(() => panel.evaluate(p => p.timelineWindow)).toBeLessThan(before);
+  }
+  await expect(page.locator(".ptz-panel")).toBeHidden();
+  await expect.poll(() => page.locator("hik-assistant-panel").evaluate(p => p.viewerKind)).toBe("playback");
+  await expect(page.locator(".toolbar").getByRole("button",{name:"PTZ"})).toBeHidden();
+  await page.getByRole("button",{name:"Cameras",exact:true}).click();
+  await page.getByRole("button",{name:"View Courtyard live"}).click();
+  await expect(page.locator(".viewer-head h2")).toHaveText("Courtyard");
+});
+
+test("multi-camera layout and selection", async ({page}, info) => {
+  await openPanel(page);
+  await page.getByRole("button",{name:"Live grid"}).click();
+  await expect(page.locator(".live-grid hik-assistant-camera")).toHaveCount(4);
+  await expect.poll(() => page.locator(".live-grid hik-assistant-camera").evaluateAll(
+    cards => cards.filter(c => c.shadowRoot?.querySelector("video")?.readyState > 1).length
+  ), {timeout:30000}).toBeGreaterThanOrEqual(2);
+  await page.getByLabel("Cameras per page").selectOption("8");
+  await expect.poll(() => page.locator(".live-grid hik-assistant-camera").evaluateAll(
+    cards => cards.filter(c => c.shadowRoot?.querySelector("video")?.readyState > 1).length
+  ), {timeout:30000}).toBeGreaterThanOrEqual(2);
+  await page.locator(".live-grid hik-assistant-camera").nth(1).getByRole("button").click();
+  await expect(page.locator(".split-actions")).toContainText("Courtyard");
+  await capture(page, "ha-grid", info.project.name);
+  await page.getByRole("button",{name:"Cameras",exact:true}).click();
+  await expect(page.locator(".camera-tile")).toHaveCount(4);
+});
+
+test("stream failure is visible and navigation recovers", async ({page}) => {
+  await openPanel(page);
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (["native_live", "live"].includes(body?.action))
+      return route.fulfill({status:503, json:{error:"Synthetic stream unavailable"}});
+    return route.fallback();
+  });
+  await page.getByRole("button",{name:"View North entrance live"}).click();
+  await expect(page.locator(".stage .badge")).toHaveText(/unavailable/i);
+  await expect(page.getByRole("status")).toContainText(/unavailable/i);
+  await page.getByRole("button",{name:"Cameras",exact:true}).click();
+  await expect(page.locator(".camera-tile")).toHaveCount(4);
+});
+
+test("dark theme and immersive controls", async ({page}, info) => {
+  await page.emulateMedia({colorScheme:"dark"});
+  await openPanel(page);
+  await capture(page, "ha-dark-cameras", info.project.name);
+  await page.getByRole("button",{name:"View North entrance live"}).click();
+  await expect(page.locator(".stage video")).toBeVisible();
+  await page.locator(".toolbar").getByRole("button",{name:"Rotate",exact:true}).click();
+  await expect(page.locator(".viewer")).toHaveClass(/immersive/);
+});
+
+test("capture original interface", async ({page}, info) => {
+  test.skip(process.env.CAPTURE_BASELINE !== "1", "Optional baseline capture");
+  await openPanel(page, true);
+  await capture(page, "ha-before", info.project.name);
+});

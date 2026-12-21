@@ -5,11 +5,12 @@ class HikAssistantCameraCard extends HTMLElement {
     this.attachShadow({mode: "open"});
     this.shadowRoot.innerHTML = `
       <style>
-        ha-card { overflow:hidden; display:block }
+        :host { display:block; min-width:0 }
+        ha-card { overflow:hidden; display:block; border-radius:var(--ha-card-border-radius,14px) }
         button { display:block; width:100%; padding:0; border:0; background:#171717;
           color:white; cursor:pointer; text-align:left; font:inherit }
         button:focus-visible { outline:2px solid var(--primary-color); outline-offset:-2px }
-        .frame { position:relative; aspect-ratio:16/9; display:grid; place-items:center }
+        .frame { position:relative; aspect-ratio:16/9; display:grid; place-items:center; background:#18212a }
         img,video { width:100%; height:100%; position:absolute; inset:0; object-fit:cover }
         ha-camera-stream, hik-assistant-realtime { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
         .transport { position:absolute; top:8px; left:8px; z-index:2; background:#111c;
@@ -333,7 +334,7 @@ class HikAssistantCameraCard extends HTMLElement {
       this.hls = new window.Hls({
         lowLatencyMode: true,
         maxLiveSyncPlaybackRate: 1.05,
-        liveMaxLatencyDurationCount: 4,
+        liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 4,
         maxBufferLength: 12,
         maxMaxBufferLength: 20,
         backBufferLength: 10,

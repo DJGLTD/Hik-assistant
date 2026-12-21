@@ -207,3 +207,26 @@ test("access pairing filters types by device and category and preserves saved ty
     JSON.stringify(["Card", "Older"]));
   assert.equal(JSON.stringify(panel.accessTypeChoices(events, "gate", "all")), JSON.stringify(["Card", "Ring"]));
 });
+
+test("a superseded timeline seek closes its returned session", async () => {
+  const {panel} = setup();
+  panel.timelineStart = 0;
+  panel.timelineSlider = {value:"5"};
+  panel.timelineItems = [{startTime:new Date(0).toISOString(), endTime:new Date(60000).toISOString()}];
+  panel.timelinePanel = {hidden:false};
+  panel.timelineSeekGeneration = 1;
+  const calls = [];
+  panel.api = async (action, data) => {
+    calls.push([action, data]);
+    if (action === "play") {
+      panel.timelineSeekGeneration = 2;
+      return {token:"stale"};
+    }
+    return {};
+  };
+  panel.watch = () => assert.fail("A stale seek must not start playback");
+  await panel.playTimeline(1);
+  assert.equal(calls[0][0], "play");
+  assert.equal(calls[1][0], "watch_end");
+  assert.equal(calls[1][1].token, "stale");
+});
