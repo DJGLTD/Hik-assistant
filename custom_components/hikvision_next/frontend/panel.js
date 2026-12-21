@@ -315,6 +315,7 @@ class HikAssistantPanel extends HTMLElement {
       if (mark.entry_id === this.entry.value && Number(mark.channel) === Number(this.channel.value)) {
         this.status.textContent = "Review marks updated";
         if (this.showingMarks) this.search("marks").catch(() => {});
+        if (this.showingPlates) this.refreshPlateLabels().catch(() => {});
         else if (this.showingPlates) this.search("plates").catch(() => {});
       }
     }, "hikvision_next_plate_mark").catch(() => null);
@@ -800,6 +801,7 @@ class HikAssistantPanel extends HTMLElement {
     } else if (action === "plates") {
       const cards = this.el("div", undefined, this.results);
       cards.className = "cards";
+      this.plateLabels = new Map();
       for (const item of items) {
         const card = this.el("article", undefined, cards);
         const plate = item.licensePlate || item.plateNo || "Unknown plate";
@@ -826,9 +828,14 @@ class HikAssistantPanel extends HTMLElement {
           img.alt = "ANPR event";
           this.loadImage(img, item.previewToken);
         }
+        let label;
         if (permissions.includes("mark")) {
-          const label = this.field(card, "Review label");
+          label = this.field(card, "Review label");
           label.value = item.label || "";
+          label.oninput = () => { label.dataset.dirty = "true"; };
+          const fields = this.plateLabels.get(plate.toUpperCase()) || [];
+          fields.push(label);
+          this.plateLabels.set(plate.toUpperCase(), fields);
           this.button(card, "Save mark", async () => {
             this.selectCamera(selectedEntry, selectedChannel);
             await this.api("mark", {plate, label:label.value});
@@ -842,6 +849,14 @@ class HikAssistantPanel extends HTMLElement {
           this.button(card, "Update NVR list", async () => {
             this.selectCamera(selectedEntry, selectedChannel);
             if (await this.updateNvrList(plate, Number(group.value))) await this.search("plates");
+          });
+          this.button(card, "Save mark and update NVR", async () => {
+            const selectedGroup = Number(group.value);
+            const listName = selectedGroup ? "allowlist" : "blocklist";
+            if (!window.confirm(`Save the review mark and add ${plate} to the recorder-wide ${listName}? This can affect connected access-control rules.`)) return;
+            await this.api("mark_and_nvr", {entry:selectedEntry, channel:selectedChannel, plate,
+              group:selectedGroup, label:label?.value || ""});
+            await this.search("plates");
           });
         }
       }
@@ -909,6 +924,15 @@ class HikAssistantPanel extends HTMLElement {
     if (!window.confirm("Update the recorder-wide plate list? This can affect connected access-control rules.")) return false;
     await this.api("nvr_mark", {plate, group});
     return true;
+  }
+  async refreshPlateLabels() {
+    const entry = this.entry.value, channel = Number(this.channel.value);
+    const data = await this.api("marks", {entry, channel});
+    if (this.entry.value !== entry || Number(this.channel.value) !== channel || !this.showingPlates) return;
+    const marks = new Map(Object.entries(data.marks || {}).map(([plate, label]) => [plate.toUpperCase(), label]));
+    for (const [plate, fields] of this.plateLabels || []) {
+      for (const field of fields) if (!field.dataset.dirty) field.value = marks.get(plate) || "";
+    }
   }
   async endWatch() {
     clearInterval(this.heartbeat);

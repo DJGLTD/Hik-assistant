@@ -715,6 +715,37 @@ async def test_recorder_plate_update_rejects_concurrent_changes():
             await explorer.update_recorder_plate(hass, device, "TEST3", 1)
 
 
+@pytest.mark.parametrize("fails", [False, True])
+async def test_combined_plate_mark_waits_for_recorder_verification(monkeypatch, fails):
+    user = SimpleNamespace(id="admin", is_admin=True)
+    device = SimpleNamespace(get_camera_by_id=lambda channel: True)
+    config = SimpleNamespace(entry_id="nvr", domain="hikvision_next", runtime_data=device)
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda key: config),
+                           bus=SimpleNamespace(async_fire=Mock()))
+    ex = SimpleNamespace(hass=hass, data={"policy": {}, "marks": {"nvr:2": {"test1": "Old"}}},
+                         plate_locks={}, audit=Mock())
+    update = AsyncMock(side_effect=ValueError("Verification failed") if fails else None)
+    monkeypatch.setattr(explorer, "update_recorder_plate", update)
+
+    class Request(dict):
+        remote = "127.0.0.1"
+
+        async def json(self):
+            return {"action": "mark_and_nvr", "entry": "nvr", "channel": 2,
+                    "plate": "test1", "group": 1, "label": "Visitor"}
+
+    response = await explorer.ExplorerView(ex).post(Request({explorer.KEY_HASS_USER: user}))
+    update.assert_awaited_once_with(hass, device, "TEST1", 1)
+    if fails:
+        assert response.status == 400
+        assert ex.data["marks"]["nvr:2"] == {"test1": "Old"}
+        hass.bus.async_fire.assert_not_called()
+    else:
+        assert response.status == 200
+        assert ex.data["marks"]["nvr:2"] == {"TEST1": "Visitor"}
+        hass.bus.async_fire.assert_called_once()
+
+
 async def test_anpr_alert_is_forwarded_without_a_sensor():
     from custom_components.hikvision_next.notifications import EventNotificationsView
 

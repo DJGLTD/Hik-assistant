@@ -966,7 +966,7 @@ class ExplorerView(HomeAssistantView):
             permission = {"seek": "acuseek", "seek_status": "acuseek", "search": "acusearch",
                           "viewer_events": "acusearch", "access_revision": "acusearch",
                           "events": "acusearch", "access_events": "acusearch", "access_frame": "acusearch", "capture": "acusearch", "plates": "anpr",
-                          "mark": "mark", "nvr_mark": "mark", "marks": "anpr", "recordings": "playback",
+                          "mark": "mark", "nvr_mark": "mark", "mark_and_nvr": "mark", "marks": "anpr", "recordings": "playback",
                           "play": "playback", "live": "live", "ptz": "ptz",
                           "ptz_status": "ptz", "ptz_preset": "ptz"}.get(action)
             if not permitted(ex.data["policy"], user, channel, permission, request.remote, entry.entry_id):
@@ -1069,30 +1069,29 @@ class ExplorerView(HomeAssistantView):
                 label = str(body["label"]).strip()[:64]
                 if not plate:
                     raise ValueError("Plate required")
-                marks = ex.data["marks"].setdefault(key, {})
-                if label:
-                    marks[plate] = label
-                else:
-                    marks.pop(plate, None)
-                ex.audit(user, action, entry.entry_id, channel, plate)
-                ex.hass.bus.async_fire(f"{DOMAIN}_plate_mark", {
-                    "entry_id": entry.entry_id, "channel": channel,
-                })
+                save_plate_mark(ex, user, entry.entry_id, channel, plate, label)
                 return web.json_response({"ok": True})
-            if action == "nvr_mark":
+            if action in ("nvr_mark", "mark_and_nvr"):
                 if not user.is_admin:
                     raise web.HTTPForbidden()
                 plate = str(body["plate"]).strip().upper()
                 group = int(body["group"])
                 if not plate or len(plate) > 32 or any(ord(c) < 32 for c in plate) or group not in (0, 1):
                     raise ValueError("Invalid plate or group")
+                label = str(body.get("label") or "").strip()[:64]
                 lock = ex.plate_locks.setdefault(entry.entry_id, asyncio.Lock())
                 async with lock:
-                    await update_recorder_plate(ex.hass, device, plate, group)
+                    try:
+                        await update_recorder_plate(ex.hass, device, plate, group)
+                    except (httpx.HTTPError, web.HTTPBadGateway, ET.ParseError):
+                        return web.json_response({"error": "Recorder update could not be verified. Check the NVR list before retrying."}, status=502)
                 ex.audit(user, action, entry.entry_id, channel, f"{plate} · {'allow' if group else 'block'}")
-                ex.hass.bus.async_fire(f"{DOMAIN}_plate_mark", {
-                    "entry_id": entry.entry_id, "channel": channel,
-                })
+                if action == "mark_and_nvr":
+                    save_plate_mark(ex, user, entry.entry_id, channel, plate, label or ("Allowlist" if group else "Blocklist"))
+                else:
+                    ex.hass.bus.async_fire(f"{DOMAIN}_plate_mark", {
+                        "entry_id": entry.entry_id, "channel": channel,
+                    })
                 return web.json_response({"ok": True})
             if action == "live":
                 if not camera.streams:
@@ -1173,8 +1172,9 @@ class ExplorerView(HomeAssistantView):
                     item.pop("playbackURI", None)
             elif action == "plates":
                 plate_filter = str(body.get("plate", "")).strip().casefold()[:32]
+                labels = {p.strip().casefold(): label for p, label in ex.data["marks"].get(key, {}).items()}
                 result = [{"licensePlate": p["plate"], "picTime": p["time"],
-                           "label": ex.data["marks"].get(key, {}).get(p["plate"], ""),
+                           "label": labels.get(p["plate"].strip().casefold(), ""),
                            "snapshotToken": p.get("snapshot")}
                           for p in reversed(ex.data["plates"])
                           if p.get("entry_id") == entry.entry_id and p.get("channel_id") == channel
@@ -1212,7 +1212,7 @@ class ExplorerView(HomeAssistantView):
                     item.pop("picURL", None)
                     plate = item.get("licensePlate") or item.get("plateNo")
                     if plate:
-                        item["label"] = ex.data["marks"].get(key, {}).get(plate, "")
+                        item["label"] = labels.get(str(plate).strip().casefold(), "")
             elif action == "seek":
                 detail = str(body.get("text", "")).strip()
                 language = body.get("language", "English")
@@ -1452,6 +1452,19 @@ class ExplorerStreamView(HomeAssistantView):
                 ex.watch_activity(session, True)
         response.headers["Cache-Control"] = "no-store"
         return response
+
+
+def save_plate_mark(explorer, user, entry, channel, plate, label):
+    """Save a review label and notify connected dashboard sessions."""
+    marks = explorer.data["marks"].setdefault(f"{entry}:{channel}", {})
+    plate = plate.strip().upper()
+    for existing in list(marks):
+        if existing.strip().casefold() == plate.casefold():
+            del marks[existing]
+    if label:
+        marks[plate] = label
+    explorer.audit(user, "mark", entry, channel, f"{plate} · {label or 'removed'}")
+    explorer.hass.bus.async_fire(f"{DOMAIN}_plate_mark", {"entry_id": entry, "channel": channel})
 
 
 async def update_recorder_plate(hass, device, plate, group):
