@@ -387,6 +387,8 @@ def image_search_json(response):
     if response.is_error or data.get("statusCode", 1) != 1:
         code = str(data.get("subStatusCode", ""))
         code = code if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", code) else ""
+        if "get target info timeout" in str(data.get("errorMsg", "")).lower():
+            raise DeviceSearchError("The recorder timed out reading the target image. Try a different event image.")
         if hint := search_error_hint(code):
             raise DeviceSearchError(hint)
         raise DeviceSearchError(f"Recorder rejected the image search (HTTP {response.status_code}"
@@ -394,103 +396,108 @@ def image_search_json(response):
     return data
 
 
-async def picture_model(device, kind, image, rect):
-    """Build a target model using the recorder web client's multipart format."""
+def picture_search_rect(value, recorded=False):
+    """Convert panel coordinates to the fractional rectangle used by picture search."""
     from .event_frames import normalized_rect
 
-    rect_json = json.dumps(normalized_rect(rect))
-    if kind == "human":
-        path = "Intelligent/humanModel"
-        fields = {"Rect": (None, json.dumps({"Rect": rect_json})),
-                  "picData": ("picture.jpg", bytes(image), "image/jpeg")}
-        response_key = None
-    elif kind == "vehicle":
-        path = "Intelligent/analysisImage/vehicle"
-        fields = {"vehicle": (None, json.dumps({"algorithmType": "VehicleStructMode", "Rect": rect_json})),
-                  "imageData": ("picture.jpg", bytes(image), "image/jpeg")}
-        response_key = "vehicleRecognitionTarget"
-    else:
-        path = "SDT/Face/pictureAnalysis"
-        fields = {"pictureAnalysis": (None, json.dumps({"imagesType": "binaryData", "mode": "singleface",
-                  "algorithmType": "faceModel", "faceRect": rect_json})),
-                  "facePicture": ("picture.jpg", bytes(image), "image/jpeg")}
-        response_key = "targets"
-    response = await device._session.post(device.get_isapi_url(path + "?format=json"),
-        auth=device._auth_method, files=fields, timeout=60, follow_redirects=False)
-    data = image_search_json(response)
-    if response_key:
-        rows = data.get(response_key) or []
-        model = (rows[0].get("targetModelData" if kind == "face" else "modelData")
-                 if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None)
-    else:
-        model = data.get("modelData")
-    if not isinstance(model, str) or not model:
-        raise DeviceSearchError("Recorder did not return target model data. Check its AI search support.")
-    return model
+    empty = {"x": 0, "y": 0, "width": 0, "height": 0}
+    if not value or value == empty:
+        return empty
+    if not recorded and all(isinstance(value.get(k), (int, float)) and 0 <= value[k] <= 1
+                            for k in empty) and (value["width"] or value["height"]):
+        rect = {k: float(value[k]) for k in empty}
+        if rect["x"] + rect["width"] > 1.000001 or rect["y"] + rect["height"] > 1.000001:
+            raise ValueError("Invalid target rectangle")
+        return rect
+    rect = normalized_rect(value)
+    if rect == {"x": 0, "y": 0, "width": 1000, "height": 1000}:
+        return empty
+    return {k: round(v / 1000, 3) for k, v in rect.items()}
 
 
 async def picture_search(device, ref, channels, start, end, similarity=60):
-    """Search indexed images or selected frames using the web client's synchronous API."""
+    """Run the recorder web client's asynchronous picture search task."""
     kind = str(ref["target"]["type"]).lower()
     kind = {"person": "human", "car": "vehicle"}.get(kind, kind)
-    paths = {"face": "SDT/Face/searchByPic?supportSync=true",
-             "human": "Intelligent/humanRecognition/searchByPic/sync?format=json",
-             "vehicle": "Intelligent/vehicleRecognition/searchByPic/sync?format=json"}
+    paths = {"face": "SDT/Face/searchByPic",
+             "human": "Intelligent/humanRecognition/searchByPic",
+             "vehicle": "Intelligent/vehicleRecognition/searchByPic/async"}
     if kind not in paths:
         raise ValueError("Unsupported image type")
     if not device._auth_method:
         await device._detect_auth_method()
     image = ref.get("image")
+    image_url = ""
     if image is None:
         image_path = ref["path"]
         if not (image_path.startswith("/ISAPI/") or image_path == "/picture" or image_path.startswith("/picture?")
                 or image_path.startswith("/picture/")):
             raise ValueError("Invalid recorder image path")
-        source = {"URL": device.host.rstrip("/") + image_path}
-    else:
-        rect = ref["target"].get("rect") or {"x": 0, "y": 0, "width": 1000, "height": 1000}
-        source = {"modelData": await picture_model(device, kind, image, rect)}
+        image_url = device.host.rstrip("/") + image_path
+    rect = picture_search_rect(ref["target"].get("rect"), recorded=image is not None)
     times = {"startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}
-    common = {"searchResultPosition": 0, "maxResults": 100, **times, "sortType": "similarity", "modelMaxNum": 1000}
     choice = [{"channelID": str(c)} for c in channels]
     if kind == "human":
-        payload = {**common, "choiceChannel": choice, "similarity": similarity / 100, **source}
+        field, binary_field = "searchByPic", "picInfo"
+        payload = {**times, "choiceChannel": choice, "maxResults": 30, "rect": rect,
+                   "picInfo": {"filePathType": "URL" if image is None else "multipart", "filePath": image_url}}
     elif kind == "vehicle":
-        payload = {**common, "choiceChannel": choice,
-                   "vehicleInfo": {**times, "similarity": similarity / 100, **source}}
-    else:
-        payload = {**common, "searchID": str(uuid4()), "choiceChannel": choice, "similarityMin": similarity / 100}
+        field, binary_field = "vehicleInfo", "vehicleImage"
+        payload = {"vehicleInfo": {**times, "Rect": rect, "channels": channels}}
         if image is None:
-            payload.update({"dataType": "URL", "faceURL": source["URL"]})
+            payload["vehicleInfo"]["URL"] = image_url
+    else:
+        field, binary_field = "faceInfo", "faceImage"
+        payload = {**times, "choiceChannel": choice, "similarityMin": 0, "picURL": image_url, "rect": rect}
+    path = paths[kind]
+    kwargs = {"json": payload} if image is None else {
+        "files": {field: (None, json.dumps(payload[field] if kind == "vehicle" else payload)),
+                  binary_field: ("picture.jpg", bytes(image), "image/jpeg")}}
+    response = await device._session.post(device.get_isapi_url(path + "?format=json"),
+        auth=device._auth_method, timeout=90, follow_redirects=False, **kwargs)
+    task = image_search_json(response)
+    task_id = task.get("taskID")
+    if not isinstance(task_id, (str, int)) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(task_id)):
+        raise DeviceSearchError("Recorder did not start the picture search task.")
+    try:
+        for _ in range(60):
+            progress_path = path + (f"/progress/{task_id}" if kind == "vehicle" else "/progress")
+            params = {"format": "json"}
+            if kind != "vehicle":
+                params["taskID"] = str(task_id)
+            response = await device._session.get(device.get_isapi_url(progress_path),
+                params=params, auth=device._auth_method, timeout=20, follow_redirects=False)
+            progress = image_search_json(response)
+            if progress.get("progress") == 100:
+                break
+            await asyncio.sleep(3)
         else:
-            payload.update({"dataType": "modelData", "targetModelData": source["modelData"]})
-    combined = None
-    one_based = False
-    for offset in range(0, 500, 100):
-        payload["searchResultPosition"] = offset + int(one_based)
-        response = await device._session.post(device.get_isapi_url(paths[kind]),
-            auth=device._auth_method, json=payload, timeout=90, follow_redirects=False)
-        # Some firmware rejects zero for the first synchronous search position.
-        if offset == 0 and response.is_error:
-            try:
-                error = response.json()
-            except ValueError:
-                error = {}
-            if "searchResultPosition" in str(error.get("errorMsg", "")):
-                one_based = True
-                payload["searchResultPosition"] = 1
-                response = await device._session.post(device.get_isapi_url(paths[kind]),
-                    auth=device._auth_method, json=payload, timeout=90, follow_redirects=False)
-        page = image_search_json(response)
-        if combined is None:
-            combined = page
-        else:
-            for key in ("targetInfo", "targets", "matchResults"):
-                if isinstance(page.get(key), list):
-                    combined.setdefault(key, []).extend(page[key])
-        if offset + 100 >= int(page.get("totalMatches", 0)):
-            break
-    return combined
+            raise DeviceSearchError("Recorder picture search did not finish within three minutes.")
+        combined = None
+        result_path = path + (f"/result/{task_id}" if kind == "vehicle" else "/result")
+        for offset in range(0, 500, 100):
+            query = {"format": "json"}
+            if kind == "face":
+                query["taskID"] = str(task_id)
+            body = {"taskID": task_id, "searchResultPosition": offset, "maxResults": 100,
+                    "similarity": similarity / 100, "similaritySortType": "reverse"}
+            response = await device._session.post(device.get_isapi_url(result_path), params=query,
+                auth=device._auth_method, json=body, timeout=90, follow_redirects=False)
+            page = image_search_json(response)
+            if combined is None:
+                combined = page
+                if kind == "face" and "targets" in combined:
+                    combined["targetInfo"] = combined.pop("targets")
+            else:
+                combined.setdefault("targetInfo", []).extend(page.get("targetInfo", page.get("targets", [])) or [])
+            if offset + 100 >= int(page.get("totalMatches", 0)):
+                break
+        return combined
+    finally:
+        with suppress(Exception):
+            async with asyncio.timeout(10):
+                await device._session.delete(device.get_isapi_url(path), params={"format": "json", "taskID": str(task_id)},
+                    auth=device._auth_method, timeout=8, follow_redirects=False)
 
 
 def safe_rtsp(device, uri, start=None, end=None):
@@ -1254,6 +1261,10 @@ class ExplorerView(HomeAssistantView):
             raise
         except DeviceSearchError as err:
             return web.json_response({"error": str(err)}, status=502)
+        except httpx.TimeoutException:
+            return web.json_response({"error": "The recorder timed out processing the request."}, status=504)
+        except httpx.HTTPError:
+            return web.json_response({"error": "The recorder connection failed during the request."}, status=502)
         except (ValueError, KeyError, TypeError, ET.ParseError, AttributeError):
             return web.json_response({"error": "Invalid request or no matching recording"}, status=400)
         except Exception as err:
