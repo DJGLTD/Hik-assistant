@@ -49,3 +49,18 @@ test("panel closes unsupported native session and falls back to HLS", async () =
   await panel.liveView();
   assert.deepEqual(calls, ["native_live", "watch_end", "live", "live"]);
 });
+
+test("search diagnostics respect individual permissions and distinguish camera-side AI", async () => {
+  const {panel} = setup();
+  panel.devices = [{id:"nvr", cameras:[
+    {id:1, name:"Gate", permissions:["acusearch"]},
+    {id:2, name:"Street", permissions:["acuseek"]}
+  ]}];
+  panel.searchChannels = {selectedOptions:[{value:"1"}, {value:"2"}]};
+  panel.seekStatus = {};
+  const calls = [];
+  panel.api = async (action, data) => { calls.push([action, data.channel]); return {engines:[]}; };
+  await panel.searchStatus("search_status", "acusearch");
+  assert.deepEqual(calls, [["search_status", 1]]);
+  assert.match(panel.seekStatus.textContent, /Gate: No NVR engine reported; camera-side AI may still be enabled/);
+});

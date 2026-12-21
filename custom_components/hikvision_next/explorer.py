@@ -246,6 +246,19 @@ def analysis_engine_states(raw, channel):
     return states
 
 
+async def analysis_engines(device, channel):
+    """Read the NVR's reported analysis engines for a channel."""
+    if not device._auth_method:
+        await device._detect_auth_method()
+    try:
+        response = await device._session.get(device.get_isapi_url("Intelligent/analysisEngines"),
+            auth=device._auth_method, timeout=15, follow_redirects=False)
+        response.raise_for_status()
+        return analysis_engine_states(response.content, channel)
+    except (httpx.HTTPError, ValueError, ET.ParseError):
+        return None
+
+
 async def seek_capabilities(device, channel):
     """Read the recorder's AcuSeek limits and consent state without changing them."""
     if not device._auth_method:
@@ -262,13 +275,7 @@ async def seek_capabilities(device, channel):
         state = consent.get("authorizeState", "unknown")
     except (httpx.HTTPError, ValueError):
         state = "unavailable"
-    try:
-        response = await device._session.get(device.get_isapi_url("Intelligent/analysisEngines"),
-            auth=device._auth_method, timeout=15, follow_redirects=False)
-        response.raise_for_status()
-        engines = analysis_engine_states(response.content, channel)
-    except (httpx.HTTPError, ValueError, ET.ParseError):
-        engines = None
+    engines = await analysis_engines(device, channel)
     return {"consent": state, "languages": limits.get("language", {}).get("@opt", []),
             "types": limits.get("type", {}).get("@opt", []),
             "maxChannels": limits.get("channelList", {}).get("@max", 32),
@@ -997,6 +1004,7 @@ class ExplorerView(HomeAssistantView):
             if not camera:
                 raise ValueError("Unknown channel")
             permission = {"seek": "acuseek", "seek_status": "acuseek", "seek_examples": "acuseek", "search": "acusearch",
+                          "search_status": "acusearch",
                           "viewer_events": "acusearch", "access_revision": "acusearch",
                           "events": "acusearch", "access_events": "acusearch", "access_frame": "acusearch", "capture": "acusearch", "plates": "anpr",
                           "mark": "mark", "nvr_mark": "mark", "mark_and_nvr": "mark", "marks": "anpr", "recordings": "playback",
@@ -1006,6 +1014,8 @@ class ExplorerView(HomeAssistantView):
                 raise web.HTTPForbidden()
             if action == "seek_status":
                 return web.json_response(await seek_capabilities(device, channel))
+            if action == "search_status":
+                return web.json_response({"engines": await analysis_engines(device, channel)})
             if action == "seek_examples":
                 return web.json_response({"examples": await seek_examples(device, body.get("language", "English"))})
             if action in ("ptz", "ptz_status", "ptz_preset"):

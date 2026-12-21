@@ -170,6 +170,20 @@ def test_engine_states_are_scoped_to_channel():
     assert explorer.analysis_engine_states(raw, 2) == []
 
 
+async def test_analysis_engines_unavailable_is_distinct_from_unassigned():
+    async def handler(request):
+        if request.url.host == "offline":
+            return httpx.Response(503)
+        return httpx.Response(200, content=b"<AnalysisEngineList/>")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/" + path)
+        assert await explorer.analysis_engines(device, 1) == []
+        device.get_isapi_url = lambda path: "http://offline/" + path
+        assert await explorer.analysis_engines(device, 1) is None
+
+
 async def test_seek_model_error_is_actionable():
     async def handler(request):
         return httpx.Response(500, json={"subStatusCode": "deviceError", "errorCode": 805306369,

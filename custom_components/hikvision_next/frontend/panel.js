@@ -293,6 +293,10 @@ class HikAssistantPanel extends HTMLElement {
     this.searchChannels = this.el("select", undefined, channelLabel);
     this.searchChannels.multiple = true;
     this.searchChannels.size = 4;
+    this.searchChannels.onchange = () => {
+      this.searchStatusGeneration = (this.searchStatusGeneration || 0) + 1;
+      this.seekStatus.textContent = "";
+    };
     this.channel.onchange = () => this.searchCameraOptions();
     this.imageSelection = this.el("p", "Select Search similar on a result to use AcuSearch.", this.searchArea);
     this.plateFilter = this.field(this.searchArea, "ANPR plate filter");
@@ -300,23 +304,11 @@ class HikAssistantPanel extends HTMLElement {
     for (const [label, action] of [["AcuSeek","seek"],["AcuSearch","search"],["Event frames","events"],["ANPR","plates"],["Recordings","recordings"]]) {
       this.button(actions, label, () => this.search(action));
     }
-    this.button(actions, "AcuSeek status", async () => {
-      const status = await this.api("seek_status");
-      this.seekStatus.textContent = "Consent: " + status.consent +
-        " · Languages: " + status.languages.join(", ") +
-        " · Maximum cameras: " + status.maxChannels +
-        " · Maximum text length: " + status.maxText +
-        " · Camera engines: " + (status.engines === null ? "unavailable" :
-          status.engines.map(e => e.mode + " (" + e.state + ")").join(", ") || "none assigned");
-      this.text.maxLength = status.maxText;
-      if (status.languages.length) {
-        const selected = this.seekLanguage.value;
-        this.seekLanguage.replaceChildren();
-        for (const language of status.languages) this.el("option", language, this.seekLanguage).value = language;
-        if (status.languages.includes(selected)) this.seekLanguage.value = selected;
-      }
-    });
+    this.button(actions, "AcuSeek status", () => this.searchStatus("seek_status", "acuseek"));
+    this.button(actions, "AcuSearch status", () => this.searchStatus("search_status", "acusearch"));
     this.seekStatus = this.el("p", "", this.searchArea);
+    this.seekStatus.style.whiteSpace = "pre-line";
+    this.seekStatus.setAttribute("role", "status");
     this.button(actions, "Live view", async () => this.liveView());
     if (this._hass.user?.is_admin) {
       const list = this.el("details", undefined, this.searchArea);
@@ -652,6 +644,8 @@ class HikAssistantPanel extends HTMLElement {
   }
   searchCameraOptions() {
     if (!this.searchChannels) return;
+    this.searchStatusGeneration = (this.searchStatusGeneration || 0) + 1;
+    if (this.seekStatus) this.seekStatus.textContent = "";
     this.searchChannels.replaceChildren();
     const d = this.devices?.find(x => x.id === this.entry.value);
     for (const c of d?.cameras || []) {
@@ -660,6 +654,49 @@ class HikAssistantPanel extends HTMLElement {
       option.value = c.id;
       option.selected = String(c.id) === this.channel.value;
     }
+  }
+  async searchStatus(action, permission) {
+    const entry = this.entry.value;
+    const device = this.devices?.find(d => d.id === entry);
+    const cameras = [...this.searchChannels.selectedOptions]
+      .map(o => device?.cameras.find(c => String(c.id) === o.value))
+      .filter(c => c?.permissions?.includes(permission));
+    if (!cameras.length) throw new Error("Select a camera with permission for this search.");
+    const generation = this.searchStatusGeneration = (this.searchStatusGeneration || 0) + 1;
+    this.seekStatus.textContent = "Reading recorder status…";
+    const lines = [];
+    let first;
+    // Limit simultaneous recorder requests on large installations.
+    for (let i = 0; i < cameras.length; i += 4) {
+      const batch = await Promise.all(cameras.slice(i, i + 4).map(async camera => {
+        try {
+          const status = await this.api(action, {entry, channel:Number(camera.id)});
+          return {camera, status};
+        } catch (error) { return {camera, error}; }
+      }));
+      if (generation !== this.searchStatusGeneration || entry !== this.entry.value) return;
+      for (const {camera, status, error} of batch) {
+        if (error) { lines.push(camera.name + ": " + error.message); continue; }
+        first ||= status;
+        const engines = status.engines;
+        const detail = engines === null ? "NVR engine status unavailable" :
+          engines.length ? engines.map(e => (e.mode || "Unknown mode") + " (" + (e.state || "unknown") + ")").join(", ") :
+          "No NVR engine reported; camera-side AI may still be enabled";
+        lines.push(camera.name + ": " + detail);
+      }
+    }
+    if (action === "seek_status" && first) {
+      lines.unshift("Consent: " + first.consent + " · Maximum cameras: " + first.maxChannels +
+        " · Maximum text length: " + first.maxText);
+      this.text.maxLength = Number(first.maxText);
+      if (first.languages?.length) {
+        const selected = this.seekLanguage.value;
+        this.seekLanguage.replaceChildren();
+        for (const language of first.languages) this.el("option", language, this.seekLanguage).value = language;
+        if (first.languages.includes(selected)) this.seekLanguage.value = selected;
+      }
+    }
+    this.seekStatus.textContent = lines.join("\n");
   }
   range() {
     return {start: new Date(this.start.value).toISOString(), end: new Date(this.end.value).toISOString(),
