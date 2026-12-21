@@ -13,6 +13,7 @@ from homeassistant.util import slugify
 from . import HikvisionConfigEntry
 from .hikvision_device import HikvisionDevice
 from .isapi import AnalogCamera, CameraStreamInfo, IPCamera
+from .transcode import needs_h264
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -71,8 +72,7 @@ class HikvisionCamera(Camera):
         """Provide Home Assistant's standard camera stream via the local relay."""
         async with self._source_lock:
             source = await self.device.async_stream_source(self.stream_info, self.channel_id)
-            codec = str(self.stream_info.codec).lower()
-            if codec not in ("h265", "h.265", "hevc", "h265+", "h.265+"):
+            if not needs_h264(self.stream_info.codec):
                 return source
             if self._native_converter is None:
                 from homeassistant.components.ffmpeg import get_ffmpeg_manager

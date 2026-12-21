@@ -10,19 +10,21 @@ class HikAssistantCameraCard extends HTMLElement {
           color:white; cursor:pointer; text-align:left; font:inherit }
         button:focus-visible { outline:2px solid var(--primary-color); outline-offset:-2px }
         .frame { position:relative; aspect-ratio:16/9; display:grid; place-items:center }
-        img { width:100%; height:100%; position:absolute; inset:0; object-fit:cover }
+        img,video { width:100%; height:100%; position:absolute; inset:0; object-fit:cover }
         [hidden] { display:none !important }
         .caption { padding:12px 16px; font-weight:500 }
         .message { padding:12px; text-align:center }
       </style>
       <ha-card>
         <button type="button" disabled>
-          <div class="frame"><img alt="" hidden><span class="message">Loading preview…</span></div>
+          <div class="frame"><img alt="" hidden><video playsinline muted hidden></video><span class="message">Loading camera…</span></div>
           <div class="caption"></div>
         </button>
       </ha-card>`;
     this.button = this.shadowRoot.querySelector("button");
     this.image = this.shadowRoot.querySelector("img");
+    this.video = this.shadowRoot.querySelector("video");
+    this.video.muted = true;
     this.message = this.shadowRoot.querySelector(".message");
     this.caption = this.shadowRoot.querySelector(".caption");
     this.button.onclick = () => {
@@ -50,16 +52,27 @@ class HikAssistantCameraCard extends HTMLElement {
     if (changed) { this.clearPreview(); this.refresh(); }
   }
   connectedCallback() {
+    this.visible = !window.IntersectionObserver;
+    if (window.IntersectionObserver) {
+      this.observer = new IntersectionObserver(entries => {
+        this.visible = entries.some(entry => entry.isIntersecting);
+        if (this.visible) this.refresh(); else this.stopLive();
+      });
+      this.observer.observe(this);
+    }
     this.refresh();
     clearInterval(this.timer);
     this.timer = setInterval(() => this.refresh(), 60000);
   }
   disconnectedCallback() {
+    this.observer?.disconnect();
+    this.stopLive();
     clearInterval(this.timer);
     this.generation = (this.generation || 0) + 1;
     this.clearPreview();
   }
   clearPreview() {
+    this.stopLive();
     this.camera = null;
     this.button.disabled = true;
     this.image.hidden = true;
@@ -67,7 +80,7 @@ class HikAssistantCameraCard extends HTMLElement {
     if (this.imageUrl) URL.revokeObjectURL(this.imageUrl);
     this.imageUrl = null;
     this.message.hidden = false;
-    this.message.textContent = "Loading preview…";
+    this.message.textContent = "Loading camera…";
     this.generation = (this.generation || 0) + 1;
   }
   async refresh() {
@@ -83,6 +96,21 @@ class HikAssistantCameraCard extends HTMLElement {
         });
         if (!resolved.ok) throw new Error();
         camera = await resolved.json();
+      } else {
+        const available = await this.request("devices");
+        const device = available.devices.find(item => item.id === camera.entry);
+        const selected = device?.cameras.find(item => item.id === camera.channel);
+        if (!selected?.permissions.includes("live")) throw new Error();
+        camera.name = config.name || selected.name;
+      }
+      if (generation !== this.generation || !this.isConnected) return;
+      this.camera = camera;
+      this.caption.textContent = config.name || camera.name;
+      this.button.disabled = false;
+      this.button.setAttribute("aria-label", "Open live view for " + this.caption.textContent);
+      if (config.mode !== "preview") {
+        if (this.visible) await this.startLive(camera);
+        return;
       }
       const response = await this._hass.fetchWithAuth(
         `/api/hikvision_next/explorer/preview/${encodeURIComponent(camera.entry)}/${camera.channel}`);
@@ -103,6 +131,98 @@ class HikAssistantCameraCard extends HTMLElement {
       this.clearPreview();
       this.caption.textContent = config.name || "Hik Assistant camera";
       this.message.textContent = "Preview unavailable or access denied";
+    }
+  }
+  async request(action, extra = {}) {
+    const response = await this._hass.fetchWithAuth("/api/hikvision_next/explorer", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({action, ...extra})
+    });
+    if (!response.ok) throw new Error("Camera request failed");
+    return response.json();
+  }
+  stopLive() {
+    this.liveRequest = null;
+    clearInterval(this.liveHeartbeat);
+    clearTimeout(this.liveRetry);
+    if (this.hls) { this.hls.destroy(); this.hls = null; }
+    if (this.video) {
+      this.video.onplaying = this.video.onpause = null;
+      this.video.pause();
+      this.video.removeAttribute("src");
+      this.video.load();
+      this.video.hidden = true;
+    }
+    if (this.token) {
+      const token = this.token;
+      this.token = null;
+      this.request("watch_end", {token}).catch(() => {});
+    }
+  }
+  async startLive(camera) {
+    if (this.token || this.liveRequest || !this.visible) return;
+    const request = Symbol();
+    this.liveRequest = request;
+    this.message.hidden = false;
+    this.message.textContent = "Connecting to live video…";
+    let token;
+    try {
+      const stream = await this.request("live", {entry:camera.entry, channel:camera.channel,
+        compatible:"auto", purpose:"Dashboard live view"});
+      token = stream.token;
+      if (this.liveRequest !== request || !this.isConnected || !this.visible) {
+        await this.request("watch_end", {token}).catch(() => {});
+        return;
+      }
+      this.token = token;
+      if (!window.Hls) {
+        await new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src = "/hik-assistant-static/hls.light.min.js";
+          script.onload = resolve; script.onerror = reject; document.head.append(script);
+        });
+      }
+      if (this.liveRequest !== request || !this.visible) return;
+      if (!window.Hls?.isSupported()) throw new Error("HLS unavailable");
+      const fail = () => {
+        if (this.token !== token) return;
+        this.stopLive();
+        this.message.hidden = false;
+        this.message.textContent = "Live video unavailable. Retrying…";
+        if (this.isConnected && this.visible) this.liveRetry = setTimeout(() => this.startLive(camera), 15000);
+      };
+      this.hls = new window.Hls({xhrSetup: async (xhr, target) => {
+        const dest = new URL(target, location.href);
+        if (dest.origin !== location.origin || !dest.pathname.startsWith("/api/hikvision_next/stream/"))
+          throw new Error("Unexpected stream URL");
+        const auth = this._hass.auth;
+        if (auth.expired) await auth.refreshAccessToken();
+        if (!xhr.readyState) xhr.open("GET", target, true);
+        xhr.setRequestHeader("Authorization", "Bearer " + auth.accessToken);
+      }});
+      this.hls.on(window.Hls.Events.ERROR, (_, data) => { if (data.fatal) fail(); });
+      this.video.onplaying = () => {
+        clearTimeout(this.liveRetry);
+        this.message.hidden = true;
+        this.video.hidden = false;
+      };
+      this.video.onpause = () => this.request("heartbeat", {token, playing:false}).catch(() => {});
+      this.liveHeartbeat = setInterval(() => {
+        this.request("heartbeat", {token, playing:!this.video.paused}).catch(fail);
+      }, 10000);
+      this.video.hidden = false;
+      this.hls.loadSource(stream.url);
+      this.hls.attachMedia(this.video);
+      this.video.play().catch(() => {});
+      this.liveRetry = setTimeout(() => { if (this.video.paused || !this.video.videoWidth) fail(); }, 30000);
+    } catch (_) {
+      if (this.liveRequest !== request) return;
+      this.stopLive();
+      this.message.hidden = false;
+      this.message.textContent = "Live video unavailable. Retrying…";
+      if (this.isConnected && this.visible) this.liveRetry = setTimeout(() => this.startLive(camera), 15000);
+    } finally {
+      if (this.liveRequest === request) this.liveRequest = null;
     }
   }
   getCardSize() { return 3; }
@@ -143,7 +263,19 @@ class HikAssistantCameraEditor extends HTMLElement {
         }));
       });
       this.append(this.select);
+      this.mode = document.createElement("select");
+      this.mode.setAttribute("aria-label", "Camera display mode");
+      this.mode.style.cssText = this.select.style.cssText;
+      this.mode.add(new Option("Live video", "live"));
+      this.mode.add(new Option("Hourly preview", "preview"));
+      this.mode.addEventListener("change", () => {
+        this.dispatchEvent(new CustomEvent("config-changed", {
+          detail:{config:{...this.config, mode:this.mode.value}}, bubbles:true, composed:true
+        }));
+      });
+      this.append(this.mode);
     }
+    this.mode.value = this.config.mode === "preview" ? "preview" : "live";
     if (!this.devices) return;
     this.options = this.devices.flatMap(d => d.cameras.filter(c => c.permissions.includes("live"))
       .map(c => ({key:d.id + ":" + c.id, entry:d.id, channel:c.id, name:d.name + " · " + c.name})));
@@ -158,4 +290,4 @@ if (!customElements.get("hik-assistant-camera-editor"))
   customElements.define("hik-assistant-camera-editor", HikAssistantCameraEditor);
 window.customCards = window.customCards || [];
 window.customCards.push({type:"hik-assistant-camera", name:"Hik Assistant Camera",
-  description:"Permission-checked camera preview with a link to live view."});
+  description:"Permission-checked live camera video or an hourly preview."});

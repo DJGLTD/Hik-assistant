@@ -1,0 +1,54 @@
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const path = require("node:path");
+
+function loadCard() {
+  const classes = {};
+  const context = {
+    HTMLElement: class {},
+    window: {},
+    customElements: {get: name => classes[name], define: (name, cls) => { classes[name] = cls; }},
+    clearInterval, clearTimeout, setInterval, setTimeout, URL, Symbol, location: {href:"http://ha/", origin:"http://ha"}
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,
+    "../custom_components/hikvision_next/frontend/camera-card.js"), "utf8"), context);
+  return classes["hik-assistant-camera"].prototype;
+}
+
+test("stopping a live card closes its stream and ends its session", () => {
+  const card = Object.create(loadCard());
+  const calls = [];
+  card.token = "session";
+  card.hls = {destroy: () => calls.push("destroy")};
+  card.video = {pause: () => {}, removeAttribute: () => {}, load: () => {}, hidden:false};
+  card.request = (action, data) => { calls.push([action, data.token]); return Promise.resolve(); };
+  card.stopLive();
+  assert.equal(card.token, null);
+  assert.equal(card.hls, null);
+  assert.equal(card.video.hidden, true);
+  assert.equal(calls[0], "destroy");
+  assert.deepEqual(calls[1], ["watch_end", "session"]);
+});
+
+test("a stream returned after the card leaves view is closed", async () => {
+  const card = Object.create(loadCard());
+  const calls = [];
+  card.visible = true;
+  card.isConnected = true;
+  card.message = {};
+  let finish;
+  card.request = (action, data) => {
+    calls.push([action, data]);
+    if (action === "live") return new Promise(resolve => { finish = resolve; });
+    return Promise.resolve();
+  };
+  const starting = card.startLive({entry:"nvr", channel:1});
+  card.visible = false;
+  card.stopLive();
+  finish({token:"late"});
+  await starting;
+  assert.equal(calls[1][0], "watch_end");
+  assert.equal(calls[1][1].token, "late");
+});

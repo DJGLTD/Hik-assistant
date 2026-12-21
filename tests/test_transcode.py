@@ -5,7 +5,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from custom_components.hikvision_next.transcode import TranscodeRelay
+from custom_components.hikvision_next.transcode import TranscodeRelay, needs_h264
+
+
+@pytest.mark.parametrize("codec,expected", [
+    ("H.265", True), ("HEVC", True), ("H265+", True), ("H.264", False), (None, False),
+])
+def test_browser_conversion_selection(codec, expected):
+    assert needs_h264(codec) is expected
 
 
 @pytest.mark.parametrize("chunks", [[b"transport-stream", b""], [b""]])

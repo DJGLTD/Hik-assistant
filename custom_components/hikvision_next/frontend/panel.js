@@ -107,10 +107,10 @@ class HikAssistantPanel extends HTMLElement {
       .viewer-head,.toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:5px }
       .viewer-head h2 { margin:0; flex:1; font-size:1.25rem }
       .stage { position:relative; width:min(100%,97.78vh); margin:auto; aspect-ratio:16/9; overflow:hidden; background:#111; border-radius:10px }
-      .stage video,.stage .snapshot-preview { position:absolute; width:100%; height:100%; max-height:none; object-fit:contain; top:50%; left:50%;
+      .stage video { position:absolute; width:100%; height:100%; max-height:none; object-fit:contain; top:50%; left:50%;
         transform:translate(-50%,-50%); background:#111 }
       .stage.rotated { aspect-ratio:9/16; width:min(100%,40vh); margin:auto }
-      .stage.rotated video,.stage.rotated .snapshot-preview { width:177.778%; height:56.25%; transform:translate(-50%,-50%) rotate(90deg) }
+      .stage.rotated video { width:177.778%; height:56.25%; transform:translate(-50%,-50%) rotate(90deg) }
       .stage:fullscreen { width:100vw; height:100vh; aspect-ratio:auto; border-radius:0 }
       .stage.rotated:fullscreen { width:100vw; height:100vh }
       .stage.rotated:fullscreen video { width:100vh; height:100vw }
@@ -151,11 +151,7 @@ class HikAssistantPanel extends HTMLElement {
     this.viewerTitle = this.el("h2", "Camera", head);
     this.stage = this.el("div", undefined, this.viewer); this.stage.className = "stage";
     this.video = this.el("video", undefined, this.stage); this.video.playsInline = true; this.video.muted = true;
-    this.fallbackImage = this.el("img", undefined, this.stage);
-    this.fallbackImage.className = "snapshot-preview";
-    this.fallbackImage.alt = "Camera snapshot preview";
-    this.fallbackImage.hidden = true;
-    this.badge = this.el("span", "Live", this.stage); this.badge.className = "badge";
+    this.badge = this.el("span", "Connecting", this.stage); this.badge.className = "badge";
     this.toolbar = this.el("div", undefined, this.viewer); this.toolbar.className = "toolbar";
     this.pauseButton = this.button(this.toolbar, "Pause", async () => {
       if (this.video.paused) await this.video.play(); else this.video.pause();
@@ -906,11 +902,6 @@ class HikAssistantPanel extends HTMLElement {
   async endWatch() {
     clearInterval(this.heartbeat);
     clearTimeout(this.liveTimeout);
-    clearTimeout(this.snapshotTimer);
-    if (this.snapshotUrl) URL.revokeObjectURL(this.snapshotUrl);
-    this.snapshotUrl = null;
-    this.snapshotReported = false;
-    if (this.fallbackImage) { this.fallbackImage.hidden = true; this.fallbackImage.removeAttribute("src"); }
     if (this.video) {
       this.video.hidden = false;
       this.video.onplaying = this.video.onpause = this.video.onended = null;
@@ -943,7 +934,8 @@ class HikAssistantPanel extends HTMLElement {
     this.stopViewing.hidden = false;
     this.video.onplaying = () => this.reportPlayback(token, true);
     this.video.onpause = () => this.reportPlayback(token, false);
-    this.heartbeat = setInterval(() => this.reportPlayback(token, !!this.snapshotUrl || !this.video.paused), 10000);
+    this.badge.textContent = kind === "live" ? "Connecting" : "Playback";
+    this.heartbeat = setInterval(() => this.reportPlayback(token, !this.video.paused), 10000);
     this.video.onended = () => this.endWatch();
     if (this.hls) this.hls.destroy();
     if (!window.Hls) {
@@ -981,7 +973,12 @@ class HikAssistantPanel extends HTMLElement {
     this.video.play().catch(() => {});
     if (kind === "live") {
       let playing = false;
-      this.video.onplaying = () => { playing = true; clearTimeout(this.liveTimeout); this.reportPlayback(token, true); };
+      this.video.onplaying = () => {
+        playing = true;
+        this.badge.textContent = "● Live";
+        clearTimeout(this.liveTimeout);
+        this.reportPlayback(token, true);
+      };
       this.liveTimeout = setTimeout(() => {
         if (this.token === token && !playing) this.recoverLive(token);
       }, 25000);
@@ -1004,35 +1001,9 @@ class HikAssistantPanel extends HTMLElement {
       } catch (_) {}
     }
     if (this.token !== token) return;
-    if (this.hls) { this.hls.destroy(); this.hls = null; }
-    this.video.onplaying = this.video.onpause = this.video.onended = null;
-    this.video.pause();
-    this.video.hidden = true;
-    this.badge.textContent = "● Snapshot preview";
-    const {entry, channel} = this.viewCamera;
-    const refresh = async (failures = 0) => {
-      if (this.token !== token) return;
-      try {
-        const response = await this._hass.fetchWithAuth(
-          `/api/hikvision_next/explorer/preview/${encodeURIComponent(entry)}/${channel}?fresh=1`,
-          {headers:{"X-Hik-Session":token}});
-        if (!response.ok) throw new Error();
-        const blob = await response.blob();
-        if (this.token !== token) return;
-        const url = URL.createObjectURL(blob);
-        if (this.snapshotUrl) URL.revokeObjectURL(this.snapshotUrl);
-        this.snapshotUrl = url;
-        this.fallbackImage.src = url;
-        this.fallbackImage.hidden = false;
-        if (!this.snapshotReported) { this.snapshotReported = true; this.reportPlayback(token, true); }
-        this.snapshotTimer = setTimeout(() => refresh(), 2500);
-      } catch (_) {
-        if (this.token !== token) return;
-        if (failures < 2) this.snapshotTimer = setTimeout(() => refresh(failures + 1), 3000);
-        else { this.status.textContent = "Live video and snapshot preview are unavailable."; await this.endWatch(); }
-      }
-    };
-    await refresh();
+    this.badge.textContent = "Video unavailable";
+    this.status.textContent = "Live video could not start. Select Live view to retry.";
+    await this.endWatch();
   }
   accessLinkSettings(parent) {
     const section = this.el("section", undefined, parent);

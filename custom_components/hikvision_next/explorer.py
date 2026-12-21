@@ -1070,7 +1070,12 @@ class ExplorerView(HomeAssistantView):
                 if not camera.streams:
                     raise ValueError("No stream")
                 source = await device.async_stream_source(camera.streams[0], channel)
-                convert = bool(body.get("compatible"))
+                compatibility = body.get("compatible")
+                if compatibility == "auto":
+                    from .transcode import needs_h264
+                    convert = needs_h264(camera.streams[0].codec)
+                else:
+                    convert = bool(compatibility)
                 worker = await ex.play(source, transcode=convert)
                 ex.audit(user, action, entry.entry_id, channel)
                 token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"))

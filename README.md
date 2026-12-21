@@ -32,16 +32,18 @@ Recorded JPEGs are stored locally in Home Assistant, bounded to 100 images and 3
 
 The sidebar opens a camera grid grouped by recorder. Tiles show authenticated JPEG previews refreshed hourly, with the capture time displayed. Select a tile for live video, rotation, fullscreen, snapshots, event review and the recording timeline. Cameras that report PTZ support expose directional, zoom and preset controls to users with the separate `ptz` permission. Each directional command sends a stop command after a short movement. PTZ requires the recorder account to have control rights.
 
-If live video fails to start, the viewer retries with browser-compatible H.264 and then offers an explicitly labelled snapshot preview refreshed every few seconds. Snapshot preview has no audio. Use Stream format to retry video.
+If live video fails to start, the viewer retries with browser-compatible H.264. If video remains unavailable, the viewer reports the failure. Use Live view or Stream format to retry.
 
 Preview images are cached in Home Assistant memory and refreshed on startup and hourly. Live viewing and previews require `live` access. Event history requires `acusearch` and `playback` access. The search and access settings remain under **Search, ANPR and settings**.
 
-For a preview on a regular Home Assistant dashboard, add a **Hik Assistant Camera** card in the card picker and select a permitted camera. The card opens live view in Hik Assistant. Its preview uses the authenticated hourly snapshot cache and rechecks access every minute. YAML dashboards can also use:
+For a regular Home Assistant dashboard, add a **Hik Assistant Camera** card in the card picker and select a permitted camera. The card plays live video while visible and opens the full Hik Assistant viewer when selected. It closes the stream when offscreen and rechecks access every minute. Select Hourly preview in the card editor to use the cached still image instead. YAML dashboards can also use:
 
 ```yaml
 type: custom:hik-assistant-camera
 entity: camera.your_hik_camera
 ```
+
+Add `mode: preview` for an hourly still image. Live video is the default. Each visible live card uses a stream, and HEVC cameras require H.264 conversion.
 
 The custom card is loaded automatically with the integration. Native Home Assistant camera cards, device previews and the more-info player also use the camera integration. Select the camera entity in a Picture Entity card and set its camera view to Live for continuous video. No custom card or stream URL is required. H.265 streams are converted to H.264 for browser playback using Home Assistant's FFmpeg integration. The native stream now tolerates recoverable HEVC startup errors and stops if video conversion fails. It never substitutes a sequence of JPEG snapshots.
 

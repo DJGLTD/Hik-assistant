@@ -9,6 +9,11 @@ import secrets
 _LOGGER = logging.getLogger(__name__)
 
 
+def needs_h264(codec):
+    """Return whether a source needs browser-compatible H.264 conversion."""
+    return str(codec).lower() in ("h265", "h.265", "hevc", "h265+", "h.265+")
+
+
 class TranscodeRelay:
     """Serve a single browser-compatible MPEG-TS stream over loopback HTTP."""
 
