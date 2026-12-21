@@ -1770,23 +1770,25 @@ async def text_search(device, payload, similarity=60):
     if not isinstance(task_id, (str, int)) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(task_id)):
         raise DeviceSearchError("Recorder did not start the AcuSeek task.")
     try:
-        for _ in range(60):
-            result = await json_request(device, "ContentMgmt/SearchTextTaskStatus",
-                {"taskID": task_id, "searchResultPosition": 1, "maxResults": 100, "similarity": similarity})
-            if result.get("runStatus") == "idleModeling":
-                raise DeviceSearchError("Recorder is building its search models. Try again when modeling finishes.")
-            if str(result.get("runStatus", "")).lower() in ("failed", "error", "cancelled", "canceled"):
-                raise DeviceSearchError("Recorder stopped the AcuSeek task. Check the NVR's search status.")
-            if result.get("runStatus") == "completed" or result.get("progress") == 100:
-                if result.get("matchResults") is None:
-                    result["matchResults"] = []
-                for position in range(101, min(int(result.get("totalMatches", 0)), 500) + 1, 100):
-                    page = await json_request(device, "ContentMgmt/SearchTextTaskStatus",
-                        {"taskID": task_id, "searchResultPosition": position, "maxResults": 100, "similarity": similarity})
-                    result.setdefault("matchResults", []).extend(page.get("matchResults") or [])
-                return result
-            await asyncio.sleep(1)
-        raise DeviceSearchError("Recorder search did not finish within 60 seconds.")
+        async with asyncio.timeout(300):
+            while True:
+                result = await json_request(device, "ContentMgmt/SearchTextTaskStatus",
+                    {"taskID": task_id, "searchResultPosition": 1, "maxResults": 100, "similarity": similarity})
+                if result.get("runStatus") == "idleModeling":
+                    raise DeviceSearchError("Recorder is building its search models. Try again when modeling finishes.")
+                if str(result.get("runStatus", "")).lower() in ("failed", "error", "cancelled", "canceled"):
+                    raise DeviceSearchError("Recorder stopped the AcuSeek task. Check the NVR's search status.")
+                if result.get("runStatus") == "completed" or result.get("progress") == 100:
+                    if result.get("matchResults") is None:
+                        result["matchResults"] = []
+                    for position in range(101, min(int(result.get("totalMatches", 0)), 500) + 1, 100):
+                        page = await json_request(device, "ContentMgmt/SearchTextTaskStatus",
+                            {"taskID": task_id, "searchResultPosition": position, "maxResults": 100, "similarity": similarity})
+                        result.setdefault("matchResults", []).extend(page.get("matchResults") or [])
+                    return result
+                await asyncio.sleep(2)
+    except TimeoutError:
+        raise DeviceSearchError("Recorder search did not finish within five minutes.") from None
     finally:
         with suppress(Exception):
             async with asyncio.timeout(10):
