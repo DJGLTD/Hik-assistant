@@ -145,6 +145,7 @@ class HikOptionsFlow(OptionsFlow):
         event_choices = [{"value": key, "label": value["label"]} for key, value in EVENTS.items()]
         event_choices.append({"value": "anpr", "label": "ANPR"})
         schema = vol.Schema({
+            vol.Optional("panel_only", default=options.get("panel_only", False)): bool,
             vol.Optional("verification_code", default=options.get("verification_code", "")):
                 selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
             vol.Optional("presence_entities", default=options.get("presence_entities", [])):

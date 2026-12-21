@@ -11,6 +11,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import slugify
 
 from . import HikvisionConfigEntry
+from .const import CONF_PANEL_ONLY
 from .hikvision_device import HikvisionDevice
 from .isapi import AnalogCamera, CameraStreamInfo, IPCamera
 from .transcode import needs_h264
@@ -22,6 +23,9 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: HikvisionConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     """Set up a Hikvision IP Camera."""
+
+    if entry.options.get(CONF_PANEL_ONLY, False):
+        return
 
     device = entry.runtime_data
 

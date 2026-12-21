@@ -143,7 +143,9 @@ Administrators receive full access automatically. Other users see no cameras unt
 ```
 
 
-Native camera entities are available in the Home Assistant entity picker. The integration restores camera visibility once for entities it previously hid and preserves user-hidden entities. Native previews and streams use Home Assistant's standard camera access and are outside the Hik Assistant access policy and activity log. Anyone with Home Assistant camera access may be able to view these feeds. The per-camera permissions and activity tracking apply inside the Hik Assistant dashboard and its custom card.
+Native camera entities are available in the Home Assistant entity picker by default. The integration restores camera visibility once for entities it previously hid and preserves user-hidden entities. Native previews and streams use Home Assistant's standard camera access and are outside the Hik Assistant access policy and activity log. Anyone with Home Assistant camera access may be able to view these feeds.
+
+For installations requiring Hik Assistant permissions and activity tracking, enable **Restrict camera and image access to Hik Assistant** in the recorder's integration options. After the integration reloads, its native camera and image entities are no longer loaded. Use the Hik Assistant sidebar or the **Hik Assistant camera** custom card to view feeds. Existing standard camera cards may become unavailable. Turn the option off to restore native entities. This setting does not restrict direct recorder access or entities provided by other integrations.
 
 Local access in Hik Assistant uses the HTTP peer address as interpreted by Home Assistant. Configure trusted proxies correctly and avoid treating a proxy address as a local client. Direct NVR access remains outside this policy. Activity records panel sessions and searches. Protect the stored audit history, which includes search text and plate labels.
 

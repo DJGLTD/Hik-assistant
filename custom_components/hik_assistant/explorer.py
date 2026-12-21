@@ -1242,6 +1242,8 @@ class ExplorerView(HomeAssistantView):
                     })
                 return web.json_response({"ok": True})
             if action == "native_live":
+                if getattr(entry, "options", {}).get("panel_only", False):
+                    raise web.HTTPNotFound()
                 from .transcode import quality_stream, stream_quality
 
                 registry = er.async_get(ex.hass)
