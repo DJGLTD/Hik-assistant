@@ -275,6 +275,21 @@ async def seek_capabilities(device, channel):
             "maxText": limits.get("text", {}).get("@max", 256), "engines": engines}
 
 
+async def seek_examples(device, language):
+    """Read the recorder's localized AcuSeek example terms."""
+    if not isinstance(language, str) or not re.fullmatch(r"[A-Za-z][A-Za-z _-]{0,39}", language):
+        raise ValueError("Invalid search language")
+    result = await json_request(device, "Intelligent/AcuSeek/SearchExampleKeyword", {"language": language})
+    examples = []
+    for item in (result.get("exampleList") or [])[:32]:
+        if not isinstance(item, dict) or not isinstance(item.get("example"), str):
+            continue
+        key = item.get("key")
+        if isinstance(key, int) and 1 <= key <= 128:
+            examples.append({"text": item["example"][:256], "key": key})
+    return examples
+
+
 async def recorder_plates(device, channel, start, end, page=None):
     """Search recorder event history using the web client's event API."""
     description = {
@@ -978,7 +993,7 @@ class ExplorerView(HomeAssistantView):
             camera = device.get_camera_by_id(channel)
             if not camera:
                 raise ValueError("Unknown channel")
-            permission = {"seek": "acuseek", "seek_status": "acuseek", "search": "acusearch",
+            permission = {"seek": "acuseek", "seek_status": "acuseek", "seek_examples": "acuseek", "search": "acusearch",
                           "viewer_events": "acusearch", "access_revision": "acusearch",
                           "events": "acusearch", "access_events": "acusearch", "access_frame": "acusearch", "capture": "acusearch", "plates": "anpr",
                           "mark": "mark", "nvr_mark": "mark", "mark_and_nvr": "mark", "marks": "anpr", "recordings": "playback",
@@ -988,6 +1003,8 @@ class ExplorerView(HomeAssistantView):
                 raise web.HTTPForbidden()
             if action == "seek_status":
                 return web.json_response(await seek_capabilities(device, channel))
+            if action == "seek_examples":
+                return web.json_response({"examples": await seek_examples(device, body.get("language", "English"))})
             if action in ("ptz", "ptz_status", "ptz_preset"):
                 if not permitted(ex.data["policy"], user, channel, "live", request.remote, entry.entry_id):
                     raise web.HTTPForbidden()
@@ -1255,6 +1272,13 @@ class ExplorerView(HomeAssistantView):
                     raise ValueError("Invalid search language")
                 payload = {"channelList": channels, "startTime": start.isoformat(timespec="seconds"),
                            "endTime": end.isoformat(timespec="seconds"), "text": detail, "language": language, "similarity": similarity}
+                if body.get("exampleKey") is not None and language != "English":
+                    examples = await seek_examples(device, language)
+                    example = next((item for item in examples if item["key"] == body["exampleKey"]
+                                    and item["text"] == detail), None)
+                    if not example:
+                        raise ValueError("Search example changed")
+                    payload.update(scenario="exampleTerm", key=example["key"])
                 if body.get("type") in ("human", "vehicle", "nonmotorVehicle", "item", "animal"):
                     payload["type"] = [body["type"]]
                 result = await text_search(device, payload, similarity)

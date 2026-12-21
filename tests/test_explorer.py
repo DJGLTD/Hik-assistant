@@ -150,6 +150,17 @@ async def test_seek_capabilities_reads_consent_and_limits():
                       "engines": [{"mode": "openSearch", "state": "analyzing"}]}
 
 
+async def test_seek_examples_use_recorder_keys(monkeypatch):
+    request = AsyncMock(return_value={"exampleList": [
+        {"example": "Véhicule noir", "key": 3}, {"example": "invalid", "key": -1},
+        {"example": "missing key"}]})
+    monkeypatch.setattr(explorer, "json_request", request)
+    assert await explorer.seek_examples(object(), "French") == [{"text": "Véhicule noir", "key": 3}]
+    assert request.await_args.args[1:] == ("Intelligent/AcuSeek/SearchExampleKeyword", {"language": "French"})
+    with pytest.raises(ValueError):
+        await explorer.seek_examples(object(), "../../invalid")
+
+
 def test_engine_states_are_scoped_to_channel():
     raw = b"<AnalysisEngineList><AnalysisEngine><mode>openSearch</mode><state>analyzing</state>" \
           b"<ChannelInfoList><ChannelInfo><id>1</id></ChannelInfo></ChannelInfoList>" \

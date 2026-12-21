@@ -249,6 +249,29 @@ class HikAssistantPanel extends HTMLElement {
     const languageLabel = this.el("label", "AcuSeek language", this.searchArea);
     this.seekLanguage = this.el("select", undefined, languageLabel);
     this.el("option", "English", this.seekLanguage).value = "English";
+    this.text.oninput = () => { this.seekExample = null; this.seekExamples.value = ""; };
+    const examplesLabel = this.el("label", "Recorder search examples", this.searchArea);
+    this.seekExamples = this.el("select", undefined, examplesLabel);
+    this.el("option", "Choose an example", this.seekExamples).value = "";
+    this.seekExamples.onchange = () => {
+      const example = this.exampleTerms?.find(item => String(item.key) === this.seekExamples.value);
+      this.seekExample = example || null;
+      if (example) this.text.value = example.text;
+    };
+    this.seekLanguage.onchange = () => {
+      this.seekExample = null; this.exampleTerms = [];
+      this.seekExamples.replaceChildren();
+      this.el("option", "Choose an example", this.seekExamples).value = "";
+    };
+    this.button(this.searchArea, "Load recorder examples", async () => {
+      const language = this.seekLanguage.value;
+      const {examples} = await this.api("seek_examples", {language});
+      if (this.seekLanguage.value !== language) return;
+      this.seekExample = null; this.exampleTerms = examples;
+      this.seekExamples.replaceChildren();
+      this.el("option", "Choose an example", this.seekExamples).value = "";
+      for (const example of examples) this.el("option", example.text, this.seekExamples).value = String(example.key);
+    });
     const typeLabel = this.el("label", "AcuSeek target", this.searchArea);
     this.targetType = this.el("select", undefined, typeLabel);
     for (const type of ["all", "human", "vehicle", "nonmotorVehicle", "item", "animal"]) {
@@ -630,7 +653,8 @@ class HikAssistantPanel extends HTMLElement {
     return {start: new Date(this.start.value).toISOString(), end: new Date(this.end.value).toISOString(),
       text: this.text.value, type: this.targetType.value, imageToken: this.imageToken,
       rect: this.imageRect, plate: this.plateFilter.value, similarity: Number(this.similarity.value),
-      language: this.seekLanguage.value};
+      language: this.seekLanguage.value,
+      exampleKey: this.seekExample?.text === this.text.value ? this.seekExample.key : undefined};
   }
   setupFrameSelection() {
     const canvas = this.frameCanvas;
