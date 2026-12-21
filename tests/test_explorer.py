@@ -191,13 +191,15 @@ async def test_seek_capabilities_reads_consent_and_limits():
                 b"<mode>openSearch</mode><state>analyzing</state><ChannelInfoList>"
                 b"<ChannelInfo><id>1</id></ChannelInfo></ChannelInfoList></AnalysisEngine>"
                 b"</AnalysisEngineList>")
+        if "AcuSeekInfo" in request.url.path:
+            return httpx.Response(200, json={"version": "V10.20.10"})
         return httpx.Response(200, json={"authorizeState": "authorized"})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
                                  get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
         result = await explorer.seek_capabilities(device, 1)
-    assert result == {"consent": "authorized", "languages": ["English"], "types": ["human"],
+    assert result == {"consent": "authorized", "version": "V10.20.10", "languages": ["English"], "types": ["human"],
                       "maxChannels": 8, "maxText": 128,
                       "engines": [{"mode": "openSearch", "state": "analyzing"}]}
 

@@ -1565,7 +1565,7 @@ class HikAssistantPanel extends HTMLElement {
       }
     }
     if (action === "seek_status" && first) {
-      lines.unshift("Consent: " + first.consent + " · Maximum cameras: " + first.maxChannels +
+      lines.unshift("AcuSeek version: " + (first.version || "Unavailable") + " · Consent: " + first.consent + " · Maximum cameras: " + first.maxChannels +
         " · Maximum text length: " + first.maxText);
       this.text.maxLength = Number(first.maxText);
       if (first.languages?.length) {

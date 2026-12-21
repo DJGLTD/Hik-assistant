@@ -310,8 +310,15 @@ async def seek_capabilities(device, channel):
         state = consent.get("authorizeState", "unknown")
     except (httpx.HTTPError, ValueError):
         state = "unavailable"
+    try:
+        info = await get("Intelligent/AcuSeek/AcuSeekInfo")
+        version = info.get("version")
+        if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", version):
+            version = None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        version = None
     engines = await analysis_engines(device, channel)
-    return {"consent": state, "languages": limits.get("language", {}).get("@opt", []),
+    return {"consent": state, "version": version, "languages": limits.get("language", {}).get("@opt", []),
             "types": limits.get("type", {}).get("@opt", []),
             "maxChannels": limits.get("channelList", {}).get("@max", 32),
             "maxText": limits.get("text", {}).get("@max", 256), "engines": engines}
