@@ -4,7 +4,7 @@ import pytest
 import respx
 import httpx
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from homeassistant.components.http.const import KEY_HASS_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.const import STATE_IDLE
@@ -90,7 +90,10 @@ async def test_native_stream_is_user_bound(hass, init_integration, monkeypatch):
     monkeypatch.setattr(camera, "current_request", SimpleNamespace(get=lambda: request))
     ex = hass.data["hikvision_next_explorer"]
     source = AsyncMock(return_value="rtsp://127.0.0.1/test")
-    play = AsyncMock(return_value=object())
+    worker = MagicMock()
+    worker.dynamic_stream_settings = SimpleNamespace(preload_stream=False)
+    worker.stop = AsyncMock()
+    play = AsyncMock(return_value=worker)
     monkeypatch.setattr(entity.device, "async_stream_source", source)
     monkeypatch.setattr(ex, "play", play)
     assert await entity.async_create_stream() is None
