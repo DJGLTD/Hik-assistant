@@ -62,3 +62,147 @@ isapi_request:
       selector:
         text:
           multiline: true
+
+search_plates:
+  name: Search license plates
+  description: Search one page of recorder ANPR detections. Requires administrator access.
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: hikvision_next
+    channel:
+      required: true
+      selector:
+        number:
+          min: 1
+          mode: box
+    start:
+      required: true
+      selector:
+        text:
+    end:
+      required: true
+      selector:
+        text:
+    plate:
+      selector:
+        text:
+    page:
+      description: Optional next_page object returned by the previous call.
+      selector:
+        object:
+
+search_acuseek:
+  name: Search with AcuSeek
+  description: Run a text search on selected recorder channels. Requires administrator access.
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: hikvision_next
+    channels:
+      required: true
+      selector:
+        object:
+    start:
+      required: true
+      selector:
+        text:
+    end:
+      required: true
+      selector:
+        text:
+    text:
+      required: true
+      selector:
+        text:
+    language:
+      selector:
+        text:
+    type:
+      selector:
+        select:
+          options: [human, vehicle, nonmotorVehicle, item, animal]
+    similarity:
+      selector:
+        number:
+          min: 0
+          max: 100
+
+search_acusearch:
+  name: Search with AcuSearch
+  description: Search for similar targets using a recorded frame. Requires administrator access.
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: hikvision_next
+    channels:
+      required: true
+      selector:
+        object:
+    source_channel:
+      required: true
+      selector:
+        number:
+          min: 1
+          mode: box
+    event_time:
+      required: true
+      selector:
+        text:
+    start:
+      required: true
+      selector:
+        text:
+    end:
+      required: true
+      selector:
+        text:
+    type:
+      required: true
+      selector:
+        select:
+          options: [human, vehicle, face]
+    rect:
+      description: Optional x, y, width and height in the 0–1000 coordinate space.
+      selector:
+        object:
+    similarity:
+      selector:
+        number:
+          min: 0
+          max: 100
+
+mark_plate:
+  name: Mark a license plate
+  description: Save a review label and optionally update the recorder-wide plate list. Requires administrator access.
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: hikvision_next
+    channel:
+      required: true
+      selector:
+        number:
+          min: 1
+          mode: box
+    plate:
+      required: true
+      selector:
+        text:
+    label:
+      required: true
+      selector:
+        text:
+    nvr_list:
+      description: Optional recorder-wide list. Changing it may affect connected access control.
+      selector:
+        select:
+          options: [allow, block]

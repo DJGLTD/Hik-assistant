@@ -27,6 +27,9 @@ ACTION_ISAPI_REQUEST_SCHEMA = vol.Schema(
 
 def setup_services(hass: HomeAssistant) -> None:
     """Set up the services for the Hikvision component."""
+    from .automation import setup_automation_services
+
+    setup_automation_services(hass)
 
     async def handle_reboot(call: ServiceCall):
         """Handle the reboot action call."""

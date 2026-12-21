@@ -61,6 +61,30 @@ The custom card is loaded automatically with the integration. Native Home Assist
 
 **Preview limitations** The supplied DS-7732NXI-I4/16P/VPro accepts video and ANPR event searches. A 24-hour ANPR query returned no matches. Its exported XLS template was tested in memory, and the write path was tested against a simulated recorder. A live list import has yet to be verified. An AcuSeek submission returned HTTP 500 `deviceError` with a model-data error. An AcuSearch request using the recorder web client's whole-image rectangle reached the analysis engine and returned a target-info timeout. Search task completion and encrypted video still need validation with matching events and the stream verification code. Clear HEVC live and recorded video decoded through the relay. Image previews depend on device-provided paths. Intelligent searches examine up to 500 results.
 
+## Automation actions
+
+Home Assistant exposes administrator-only actions for ANPR, AcuSeek, AcuSearch and plate review. Searches return response data for use in scripts and automations. The recorder account needs the same search permissions as the explorer.
+
+* `hikvision_next.search_plates` accepts a config entry, channel, timezone-aware start and end, and an optional plate filter. Pass the returned `next_page` as `page` to continue with the same search parameters.
+* `hikvision_next.search_acuseek` accepts channels, a text query, a time range, language and similarity.
+* `hikvision_next.search_acusearch` accepts a source channel and event time, target channels, target type, a time range and an optional rectangle in 0–1000 coordinates.
+* `hikvision_next.mark_plate` saves a review label. Setting `nvr_list` to `allow` or `block` explicitly updates the recorder-wide list and may affect connected access control. Omit it for a Home Assistant review label only.
+
+For example, a script can collect a page of plate detections with `response_variable`.
+
+```yaml
+action: hikvision_next.search_plates
+data:
+  config_entry_id: YOUR_CONFIG_ENTRY_ID
+  channel: 1
+  start: "2026-01-01T12:00:00Z"
+  end: "2026-01-01T13:00:00Z"
+  plate: ABC
+response_variable: plate_results
+```
+
+Automations without a user context are logged as Home Assistant automation activity. Search responses contain result metadata and omit recorder image URLs.
+
 ## Access policy
 
 In ANPR review, administrators can select **Save mark and update NVR** to save a review label after the recorder verifies the selected allowlist or blocklist update. The confirmation identifies the plate and list. Other open review screens refresh their labels when a mark changes. If verification fails, check the recorder list before retrying.
