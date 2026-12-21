@@ -45,16 +45,16 @@ def test_links_require_matching_device_camera_category_and_type():
     assert linked_events(events, [{**link, "type": "all", "category": "all"}], "nvr", 2) == events
 
 
-async def test_cached_frame_is_reused_without_recorder_access():
-    frames = AccessFrames(SimpleNamespace(), SimpleNamespace())
+async def test_cached_frame_is_reused_without_recorder_access(hass):
+    frames = AccessFrames(hass, SimpleNamespace())
     event = normalize_event(raw())
     entry = SimpleNamespace(entry_id="nvr", runtime_data=None)
     frames.frames[frames.key(event["id"], "nvr", 2)] = {"image": "an-image"}
     assert await frames.frame(event, entry, 2) == "an-image"
 
 
-async def test_capture_requires_a_recording_at_the_event_time():
-    frames = AccessFrames(SimpleNamespace(), SimpleNamespace())
+async def test_capture_requires_a_recording_at_the_event_time(hass):
+    frames = AccessFrames(hass, SimpleNamespace())
     device = SimpleNamespace(get_camera_by_id=lambda channel: True, request=AsyncMock(return_value="<root/>"))
     entry = SimpleNamespace(entry_id="nvr", runtime_data=device)
     with pytest.raises(ValueError, match="No recording"):
