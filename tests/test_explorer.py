@@ -53,6 +53,31 @@ def test_unknown_user_defaults_to_admin_only():
     assert permitted({}, SimpleNamespace(id="a", is_admin=True), 1, "live", "127.0.0.1")
 
 
+def test_buffered_seek_audit_checks_owner_permission_and_range():
+    user = SimpleNamespace(id="alice", is_admin=False)
+    start = parse_time("2026-01-01T12:00:00Z")
+    end = parse_time("2026-01-01T12:10:00Z")
+    session = {"user": user, "entry": "rec", "channel": 1, "kind": "playback",
+               "playback_range": (start, end), "purpose": "Incident review"}
+    ex = SimpleNamespace(active={"token": session}, audit=Mock(), data={"policy": {
+        "local_networks": ["192.168.1.0/24"], "users": {
+            "alice": {"rec:1": {"local": ["playback"], "remote": []}}}}})
+    explorer.Explorer.record_seek(ex, user, "token", "192.168.1.5", "2026-01-01T12:03:00Z")
+    ex.audit.assert_called_once_with(user, "watch_seek", "rec", 1,
+                                     "2026-01-01T12:03:00+00:00 · Incident review")
+    with pytest.raises(explorer.web.HTTPForbidden):
+        explorer.Explorer.record_seek(ex, SimpleNamespace(id="bob", is_admin=True), "token",
+                                      "192.168.1.5", start.isoformat())
+    with pytest.raises(explorer.web.HTTPForbidden):
+        explorer.Explorer.record_seek(ex, user, "token", "203.0.113.1", start.isoformat())
+    with pytest.raises(ValueError):
+        explorer.Explorer.record_seek(ex, user, "token", "192.168.1.5", end.isoformat())
+    session["kind"] = "live"
+    with pytest.raises(explorer.web.HTTPForbidden):
+        explorer.Explorer.record_seek(ex, user, "token", "192.168.1.5", start.isoformat())
+    assert ex.audit.call_count == 1
+
+
 @pytest.mark.parametrize(("code", "message"), [
     ("lowPrivilege", "account lacks permission"),
     ("analysisEnginesAbnormaError", "abnormal analysis engine"),

@@ -1221,6 +1221,14 @@ class HikAssistantPanel extends HTMLElement {
         Number.isFinite(this.playbackOrigin) && relative >= 0 && this.video?.readyState >= 2) {
       for (let i = 0; i < this.video.buffered.length; i++) {
         if (relative >= this.video.buffered.start(i) && relative < this.video.buffered.end(i)) {
+          const token = this.token;
+          try {
+            await this.api("watch_seek", {token, time:new Date(time).toISOString()});
+          } catch (error) {
+            if (this.token === token) await this.endWatch();
+            throw error;
+          }
+          if (generation !== this.timelineSeekGeneration || this.token !== token || this.timelinePanel.hidden) return;
           this.video.currentTime = relative;
           if (this.video.paused) await this.video.play().catch(() => {});
           return;

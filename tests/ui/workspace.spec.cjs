@@ -128,9 +128,12 @@ test("multi-camera layout and selection", async ({page}, info) => {
 
 test("buffered playback scrubs without restarting the recorder", async ({page}) => {
   const plays = [];
+  const audits = [];
   page.on("request", request => {
-    if (request.url().endsWith("/api/hik_assistant/explorer") &&
-        request.postDataJSON()?.action === "play") plays.push(request);
+    if (!request.url().endsWith("/api/hik_assistant/explorer")) return;
+    const body = request.postDataJSON();
+    if (body?.action === "play") plays.push(request);
+    if (body?.action === "watch_seek") audits.push(body);
   });
   await openPanel(page);
   await page.getByRole("button",{name:"View North entrance live"}).click();
@@ -146,6 +149,9 @@ test("buffered playback scrubs without restarting the recorder", async ({page}) 
   await panel.evaluate(p => { p.timelineSlider.value = "3"; p.shiftTimeline(0); });
   await expect.poll(() => panel.evaluate(p => p.video.currentTime), {timeout:10000}).toBeGreaterThanOrEqual(3);
   expect(plays.length).toBe(before);
+  expect(audits).toHaveLength(1);
+  expect(audits[0].token).toBeTruthy();
+  expect(Number.isFinite(Date.parse(audits[0].time))).toBe(true);
 });
 
 test("stream failure is visible and navigation recovers", async ({page}) => {

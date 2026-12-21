@@ -252,8 +252,23 @@ test("timeline seeks buffered playback locally and requests a new session outsid
   panel.timelinePanel = {hidden:false};
   await panel.playTimeline(3);
   assert.equal(panel.video.currentTime, 15);
-  assert.deepEqual(calls, []);
+  assert.deepEqual(calls, ["watch_seek"]);
   panel.timelineSlider.value = "30";
   await panel.playTimeline(3);
-  assert.deepEqual(calls, ["play"]);
+  assert.deepEqual(calls, ["watch_seek", "play"]);
+});
+
+test("a denied buffered seek stops the current playback session", async () => {
+  const {panel} = setup();
+  Object.assign(panel, {timelineStart:0, timelineSlider:{value:"15"},
+    timelineItems:[{startTime:new Date(0).toISOString(), endTime:new Date(60000).toISOString()}],
+    timelineSeekGeneration:1, playbackOrigin:0, token:"current", playbackBufferToken:"current",
+    viewerKind:"playback", viewCamera:{entry:"rec", channel:1}, entry:{value:"rec"}, channel:{value:"1"},
+    video:{readyState:3, currentTime:5, buffered:{length:1, start:() => 0, end:() => 20}}});
+  panel.api = async () => { throw new Error("Permission denied"); };
+  let stopped = false;
+  panel.endWatch = async () => { stopped = true; };
+  await assert.rejects(panel.playTimeline(1), /Permission denied/);
+  assert.equal(stopped, true);
+  assert.equal(panel.video.currentTime, 5);
 });

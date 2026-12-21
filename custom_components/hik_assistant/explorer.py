@@ -809,14 +809,15 @@ class Explorer:
                 self.close_stream(session["worker"])
                 self.audit(session["user"], "watch_end", entry, session["channel"], self.watch_detail(session))
 
-    def watch(self, user, entry, channel, kind, worker, purpose="", media=""):
+    def watch(self, user, entry, channel, kind, worker, purpose="", media="", playback_range=None):
         token = str(uuid4())
         purpose = str(purpose or "").strip()[:128] or ("Live monitoring" if kind == "live" else "Recording review")
         self.active[token] = {"user": user, "entry": entry, "channel": channel,
                               "kind": kind, "seen": monotonic(), "started": monotonic(),
                               "playing_since": None, "played_seconds": 0,
                               "started_at": datetime.now(UTC).isoformat(), "purpose": purpose,
-                              "media": str(media)[:100], "worker": worker}
+                              "media": str(media)[:100], "worker": worker,
+                              "playback_range": playback_range}
         self.audit(user, "watch_start", entry, channel, f"{kind} · {purpose}" + (f" · {media}" if media else ""))
         from homeassistant.helpers.event import async_call_later
 
@@ -898,6 +899,22 @@ class Explorer:
 
     def stream_url(self, token):
         return f"/api/hik_assistant/stream/{token}/master_playlist.m3u8"
+
+    def record_seek(self, user, token, address, timestamp):
+        """Audit a buffered seek within the user's authorized playback session."""
+        session = self.active.get(token)
+        if (not session or session["user"].id != user.id or session["kind"] != "playback"
+                or not permitted(self.data["policy"], user, session["channel"], "playback",
+                                 address, session["entry"])):
+            raise web.HTTPForbidden()
+        bounds = session.get("playback_range")
+        if not isinstance(timestamp, str) or len(timestamp) > 64 or not bounds:
+            raise ValueError("Invalid playback position")
+        moment = parse_time(timestamp)
+        if not bounds[0] <= moment < bounds[1]:
+            raise ValueError("Playback position is outside the session")
+        self.audit(user, "watch_seek", session["entry"], session["channel"],
+                   f"{moment.isoformat()} · {session['purpose']}")
 
 
 class ExplorerView(HomeAssistantView):
@@ -1022,6 +1039,10 @@ class ExplorerView(HomeAssistantView):
                 if offset < 0 or not 1 <= limit <= 200:
                     raise ValueError("Invalid audit page")
                 return web.json_response(ex.audit_page(body.get("query", ""), offset, limit))
+            if action == "watch_seek":
+                ex.prune()
+                ex.record_seek(user, body["token"], request.remote, body["time"])
+                return web.json_response({"ok": True})
             if action in ("heartbeat", "watch_end"):
                 ex.prune()
                 token = body["token"]
@@ -1359,7 +1380,8 @@ class ExplorerView(HomeAssistantView):
                         await relay.close()
                         raise
                     media = f"{playback_from.isoformat()} – {end.isoformat()}"
-                    token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"), media)
+                    token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"),
+                                     media, playback_range=(playback_from, end))
                     return web.json_response({"url": ex.stream_url(token), "token": token,
                                               "playbackStart": playback_from.isoformat(),
                                               "offset": max(0, (parse_time(body["eventTime"]) - playback_from).total_seconds())
