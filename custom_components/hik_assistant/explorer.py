@@ -1210,19 +1210,23 @@ class ExplorerView(HomeAssistantView):
                 entity_id = None
                 streams = camera.streams
                 if streams:
-                    streams = [quality_stream(streams, body.get("quality", "auto"))]
+                    preferred = quality_stream(streams, body.get("quality", "auto"))
+                    # Secondary entities are disabled by default in the HA registry.
+                    # Try the main entity when the requested entity is not loaded.
+                    streams = [preferred] + [s for s in streams if s is not preferred and s.enabled]
                 for stream in streams:
                     unique_id = slugify(f"{device.device_info.serial_no.lower()}_{stream.id}")
                     candidate = registry.async_get_entity_id("camera", DOMAIN, unique_id)
                     if candidate and ex.hass.states.get(candidate):
                         entity_id = candidate
+                        selected_stream = stream
                         break
                 if not entity_id:
                     raise web.HTTPNotFound()
                 token = ex.watch(user, entry.entry_id, channel, "live", None, body.get("purpose"))
                 return web.json_response({"entity_id": entity_id, "token": token,
-                                          "quality": stream_quality(streams[0]),
-                                          "audio": bool(getattr(streams[0], "audio", False)),
+                                          "quality": stream_quality(selected_stream),
+                                          "audio": bool(getattr(selected_stream, "audio", False)),
                                           "hasSub": any(getattr(s, "type_id", None) == 2 and s.enabled for s in camera.streams)})
             if action == "live":
                 if not camera.streams:
