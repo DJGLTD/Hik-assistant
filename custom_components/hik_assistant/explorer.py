@@ -76,6 +76,10 @@ class DeviceSearchError(Exception):
     """A device search failure safe to display in the panel."""
 
 
+class AcuSeekModelError(DeviceSearchError):
+    """The recorder could not read its AcuSeek model data."""
+
+
 def search_error_hint(code):
     """Explain known recorder failures without exposing its response body."""
     return {
@@ -220,7 +224,7 @@ async def json_request(device, path, payload):
         code = str(data.get("subStatusCode", ""))
         if (path == "ContentMgmt/AsynSearchByTextTask" and data.get("errorCode") == 805306369
                 and "get model data" in str(data.get("errorMsg", "")).lower()):
-            raise DeviceSearchError(
+            raise AcuSeekModelError(
                 "Recorder could not load AcuSeek model data. Check its AI model and AcuSeek status in the NVR web interface."
             )
         code = code if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", code) else ""
@@ -1765,7 +1769,23 @@ async def update_recorder_plate(hass, device, plate, group):
 
 async def text_search(device, payload, similarity=60):
     """Poll an AcuSeek task and release it after collecting its results."""
-    task = await json_request(device, "ContentMgmt/AsynSearchByTextTask", payload)
+    try:
+        task = await json_request(device, "ContentMgmt/AsynSearchByTextTask", payload)
+    except AcuSeekModelError as err:
+        channels = payload.get("channelList") or []
+        if channels:
+            try:
+                status = await seek_capabilities(device, channels[0])
+            except (httpx.HTTPError, ValueError, AttributeError):
+                raise err from None
+            engines = status.get("engines")
+            modes = ", ".join(f"{e.get('mode') or 'unknown'} ({e.get('state') or 'unknown'})"
+                              for e in engines) if engines else "unavailable"
+            raise AcuSeekModelError(
+                f"{err} Recorder consent: {status.get('consent', 'unknown')}. "
+                f"First selected camera engines: {modes}."
+            ) from None
+        raise
     task_id = task.get("taskID")
     if not isinstance(task_id, (str, int)) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(task_id)):
         raise DeviceSearchError("Recorder did not start the AcuSeek task.")
