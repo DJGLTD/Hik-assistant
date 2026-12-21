@@ -23,6 +23,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import slugify
 
 from .const import DOMAIN
+from .event_snapshots import EventSnapshots
 from .hikvision_device import recording_channel
 
 _LOGGER = logging.getLogger(__name__)
@@ -527,7 +528,7 @@ class Explorer:
         self.stream_relays = {}
         self.active = {}
         self.images = {}
-        self.snapshots = {}
+        self.snapshots = EventSnapshots(Store(hass, 1, f"{DOMAIN}.event_snapshots"))
         self.live_previews = {}
         self.live_preview_locks = {}
         self.plate_locks = {}
@@ -592,14 +593,10 @@ class Explorer:
                     mapping.pop(key, None)
 
     def snapshot(self, image, entry, channel):
-        """Keep recent event JPEGs briefly for authenticated mobile notifications."""
-        now = monotonic()
-        self.snapshots = {k: v for k, v in self.snapshots.items() if v["expires"] > now}
-        while self.snapshots and sum(len(v["image"]) for v in self.snapshots.values()) + len(image) > 64 * 1024 * 1024:
-            self.snapshots.pop(next(iter(self.snapshots)))
-        token = str(uuid4())
-        self.snapshots[token] = {"image": image, "entry": entry, "channel": channel, "expires": now + 1800}
-        return token
+        """Keep event JPEGs available to authenticated mobile notifications."""
+        if not image or not image.startswith(b"\xff\xd8") or len(image) > 8 * 1024 * 1024:
+            return None
+        return self.snapshots.put(image, entry, channel)
 
     def captured_image(self, image, user, entry, channel, kind):
         """Keep a short-lived recording frame bound to its viewer."""
@@ -617,6 +614,7 @@ class Explorer:
 
     async def load(self):
         self.data = await self.store.async_load() or {"policy": {}, "marks": {}, "audit": []}
+        await self.snapshots.load()
         self.data.setdefault("plates", [])
         self.data.setdefault("access_links", [])
 
@@ -1365,7 +1363,7 @@ class ExplorerImageView(HomeAssistantView):
 
 
 class ExplorerSnapshotView(HomeAssistantView):
-    """Serve short-lived event images under the explorer access policy."""
+    """Serve retained event images under the explorer access policy."""
 
     url = "/api/hikvision_next/explorer/snapshot/{token}"
     name = "api:hikvision_next:explorer:snapshot"
@@ -1377,8 +1375,7 @@ class ExplorerSnapshotView(HomeAssistantView):
     async def get(self, request, token):
         ex = self.explorer
         ref = ex.snapshots.get(token)
-        if not ref or ref["expires"] < monotonic():
-            ex.snapshots.pop(token, None)
+        if not ref:
             raise web.HTTPNotFound()
         user = request[KEY_HASS_USER]
         if not any(permitted(ex.data["policy"], user, ref["channel"], p, request.remote, ref["entry"])
@@ -1565,6 +1562,13 @@ async def setup_explorer(hass):
         raise RuntimeError("Custom panel support unavailable")
     ex = Explorer(hass)
     await ex.load()
+    from homeassistant.helpers.event import async_track_time_interval
+
+    @callback
+    def clean_snapshots(_now):
+        ex.snapshots.cleanup()
+
+    async_track_time_interval(hass, clean_snapshots, timedelta(hours=1))
     from .access_events import AccessFrames
     ex.access_frames = AccessFrames(hass, ex)
     await ex.access_frames.setup()

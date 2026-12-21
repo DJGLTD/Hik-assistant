@@ -89,7 +89,8 @@ def setup_presence(hass, entry, device):
                     image = await device.get_camera_image(camera.streams[0], None, None)
                 if image:
                     token = explorer.snapshot(image, entry.entry_id, channel)
-                    data["image"] = "/api/hikvision_next/explorer/snapshot/" + token
+                    if token:
+                        data["image"] = "/api/hikvision_next/explorer/snapshot/" + token
             except Exception:
                 _LOGGER.debug("CCTV notification snapshot unavailable")
         elif entity_id:
