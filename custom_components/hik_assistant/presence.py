@@ -3,6 +3,7 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 import logging
+import re
 from time import monotonic
 
 from homeassistant.helpers import entity_registry as er
@@ -50,6 +51,17 @@ def all_away(hass, entities):
     return True
 
 
+def notification_services(options):
+    """Resolve selected notification services, including older single-service settings."""
+    values = options.get("notify_services")
+    if values is None:
+        values = [options.get("notify_service", "")]
+    if not isinstance(values, list):
+        return ()
+    return tuple(sorted({value for value in values if isinstance(value, str)
+                         and re.fullmatch(r"notify\.[a-z0-9_]+", value)}))
+
+
 def setup_presence(hass, entry, device):
     """Subscribe once per entry and remove the listener on unload."""
     last_sent = {}
@@ -58,8 +70,8 @@ def setup_presence(hass, entry, device):
         if event.data.get("entry_id") != entry.entry_id:
             return
         options = entry.options
-        service = options.get("notify_service", "")
-        if not service.startswith("notify.") or not all_away(hass, options.get("presence_entities", [])):
+        services = notification_services(options)
+        if not services or not all_away(hass, options.get("presence_entities", [])):
             return
         channel = event.data.get("channel_id")
         channels = options.get("notification_channels", [])
@@ -118,19 +130,23 @@ def setup_presence(hass, entry, device):
             # iOS needs an explicit type for API URLs without a file extension.
             data["attachment"] = {"url": data["image"], "content-type": "jpeg"}
         # Presence and configuration can change while the recorder prepares the image.
-        current = entry.options
-        if (current.get("notify_service", "") != service
-                or not all_away(hass, current.get("presence_entities", []))
-                or (current.get("notification_channels") and str(channel) not in current["notification_channels"])
-                or (current.get("notification_events") and event_id not in current["notification_events"])):
-            if last_sent.get(key) == now:
-                last_sent.pop(key, None)
-            return
-        try:
-            await hass.services.async_call("notify", service.split(".", 1)[1],
-                {"title": "CCTV alert", "message": f"{event.data.get('camera_name', '')}: {event.data.get('event_id', '')}",
-                 "data": data}, blocking=True)
-        except Exception:
+        async def deliver(service):
+            current = entry.options
+            if (notification_services(current) != services
+                    or not all_away(hass, current.get("presence_entities", []))
+                    or (current.get("notification_channels") and str(channel) not in current["notification_channels"])
+                    or (current.get("notification_events") and event_id not in current["notification_events"])):
+                return False
+            try:
+                await hass.services.async_call("notify", service.split(".", 1)[1],
+                    {"title": "CCTV alert", "message": f"{event.data.get('camera_name', '')}: {event.data.get('event_id', '')}",
+                     "data": data}, blocking=True)
+                return True
+            except Exception:
+                _LOGGER.warning("CCTV notification delivery failed for a configured service")
+                return False
+
+        delivered = await asyncio.gather(*(deliver(service) for service in services))
+        if not any(delivered) and last_sent.get(key) == now:
             last_sent.pop(key, None)
-            _LOGGER.warning("CCTV notification delivery failed")
     entry.async_on_unload(hass.bus.async_listen(HIKVISION_EVENT, notify))

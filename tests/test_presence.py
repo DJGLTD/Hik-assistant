@@ -5,7 +5,35 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from custom_components.hik_assistant.presence import all_away, recorded_event_image, setup_presence
+from custom_components.hik_assistant.presence import all_away, notification_services, recorded_event_image, setup_presence
+
+
+def test_notification_services_migrate_and_validate_selections():
+    assert notification_services({"notify_service": "notify.mobile_app_old"}) == ("notify.mobile_app_old",)
+    assert notification_services({"notify_service": "notify.mobile_app_old", "notify_services": []}) == ()
+    assert notification_services({"notify_services": ["notify.mobile_app_b", "notify.mobile_app_a",
+        "notify.mobile_app_b", "script.run", "notify.bad/name"]}) == ("notify.mobile_app_a", "notify.mobile_app_b")
+
+
+async def test_multiple_notification_services_are_independent_and_deduplicated():
+    async def send(domain, service, data, blocking):
+        if service == "mobile_app_b":
+            raise ValueError("offline")
+
+    hass = SimpleNamespace(
+        states=SimpleNamespace(get=lambda _: SimpleNamespace(state="not_home")),
+        bus=SimpleNamespace(async_listen=Mock(return_value=lambda: None)),
+        services=SimpleNamespace(async_call=AsyncMock(side_effect=send)), data={},
+    )
+    entry = SimpleNamespace(entry_id="entry", options={"presence_entities": ["person.a"],
+        "notify_services": ["notify.mobile_app_a", "notify.mobile_app_b", "notify.mobile_app_a"]},
+        async_on_unload=Mock())
+    setup_presence(hass, entry, SimpleNamespace(get_camera_by_id=lambda _: None))
+    listener = hass.bus.async_listen.call_args.args[1]
+    event = SimpleNamespace(data={"entry_id": "entry", "channel_id": 1, "event_id": "motion"})
+    await listener(event)
+    await listener(event)
+    assert [call.args[1] for call in hass.services.async_call.await_args_list] == ["mobile_app_a", "mobile_app_b"]
 
 
 @pytest.mark.parametrize(

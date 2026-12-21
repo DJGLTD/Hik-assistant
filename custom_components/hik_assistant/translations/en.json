@@ -143,7 +143,7 @@
           "panel_only": "Restrict camera and image access to Hik Assistant",
           "verification_code": "Stream verification code",
           "presence_entities": "Presence entities",
-          "notify_service": "Mobile notification service",
+          "notify_services": "Notification services",
           "notification_channels": "Notification cameras",
           "notification_events": "Notification event types",
           "notification_cooldown": "Repeat alert cooldown (seconds)",
@@ -162,7 +162,8 @@
     },
     "error": {
       "no_cameras": "No cameras are available.",
-      "code_required": "Enter a verification code."
+      "code_required": "Enter a verification code.",
+      "invalid_notify_service": "Enter valid notify service names."
     }
   }
 }

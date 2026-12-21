@@ -128,7 +128,11 @@ class HikOptionsFlow(OptionsFlow):
         errors = {}
         if user_input is not None:
             configure = user_input.pop("configure_camera_codes", False)
-            if configure:
+            from .presence import notification_services
+            selected = user_input.get("notify_services", [])
+            if len(notification_services({"notify_services": selected})) != len(set(selected)):
+                errors["notify_services"] = "invalid_notify_service"
+            if configure and not errors:
                 device = getattr(self.config_entry, "runtime_data", None)
                 if not getattr(device, "cameras", None):
                     errors["base"] = "no_cameras"
@@ -138,6 +142,10 @@ class HikOptionsFlow(OptionsFlow):
             if not errors:
                 return self.async_create_entry(title="", data={**self.config_entry.options, **user_input})
         options = self.config_entry.options
+        from .presence import notification_services
+        selected_services = list(notification_services(options))
+        services = sorted({"notify." + name for name in self.hass.services.async_services().get("notify", {})}
+                          | set(selected_services))
         device = getattr(self.config_entry, "runtime_data", None)
         cameras = [{"value": str(camera.id), "label": camera.name}
                    for camera in getattr(device, "cameras", [])]
@@ -151,7 +159,8 @@ class HikOptionsFlow(OptionsFlow):
             vol.Optional("presence_entities", default=options.get("presence_entities", [])):
                 selector.EntitySelector(selector.EntitySelectorConfig(
                     domain=["person", "device_tracker", "binary_sensor"], multiple=True)),
-            vol.Optional("notify_service", default=options.get("notify_service", "")): str,
+            vol.Optional("notify_services", default=selected_services):
+                selector.SelectSelector(selector.SelectSelectorConfig(options=services, multiple=True, custom_value=True)),
             vol.Optional("notification_channels", default=options.get("notification_channels", [])):
                 selector.SelectSelector(selector.SelectSelectorConfig(options=cameras, multiple=True)),
             vol.Optional("notification_events", default=options.get("notification_events", [])):

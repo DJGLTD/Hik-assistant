@@ -151,7 +151,7 @@ Local access in Hik Assistant uses the HTTP peer address as interpreted by Home 
 
 ## Presence notifications
 
-Open the integration's Configure dialog. Select presence entities and enter a mobile notification service such as `notify.mobile_app_phone`. Notifications are sent when every selected entity is away. Unknown or unavailable presence suppresses notifications. A selected binary sensor must be off to count as away. Enable Notify Surveillance Center on the NVR for relevant events.
+Open the integration's Configure dialog. Select presence entities and one or more notification services, such as `notify.mobile_app_phone`. Existing single-service settings are retained until you change them. Notifications are sent when every selected entity is away. Unknown or unavailable presence suppresses notifications. A selected binary sensor must be off to count as away. Enable Notify Surveillance Center on the NVR for relevant events.
 
 Optionally select notification cameras and event types in Configure. An empty selection includes all cameras or event types respectively. The repeat alert cooldown defaults to 30 seconds per camera, event type and detection target. Set it to zero to receive every alert. Mobile notifications include an Android image and an iOS JPEG attachment when a snapshot is available.
 
