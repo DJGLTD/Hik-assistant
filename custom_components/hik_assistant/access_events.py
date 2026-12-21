@@ -94,7 +94,9 @@ class AccessFrames:
         self.last_archive = None
         self.frames = {}
         self.attempts = {}
-        self.since = datetime.now(UTC).timestamp() - 120
+        self.failures = {}
+        self.evicted = set()
+        self.last_links = None
         self.tick_lock = asyncio.Lock()
         self.capture_slots = asyncio.Semaphore(2)
         self.pending = {}
@@ -174,6 +176,7 @@ class AccessFrames:
             while len(self.frames) > MAX_FRAMES or sum(len(v["image"]) for v in self.frames.values()) > MAX_BYTES:
                 oldest = min(self.frames, key=lambda k: self.frames[k]["time"])
                 del self.frames[oldest]
+                self.evicted.add(oldest)
             self.store.async_delay_save(lambda: self.frames, 5)
             return encoded
 
@@ -185,9 +188,15 @@ class AccessFrames:
             await self._process_recent(now)
 
     async def _process_recent(self, now):
-        """Capture a bounded batch, prioritizing events not yet attempted."""
+        """Backfill the newest linked events without requiring a dashboard viewer."""
         links = self.explorer.data.get("access_links", [])
         timestamp = now.timestamp()
+        link_signature = repr(sorted((str(link.get("device")), str(link.get("entry")),
+                                      str(link.get("channel")), str(link.get("category")),
+                                      str(link.get("type"))) for link in links))
+        if link_signature != self.last_links:
+            self.last_archive = None
+            self.last_links = link_signature
         if self.last_archive is None or timestamp - self.last_archive >= 60:
             start = (timestamp - EVENT_RETENTION if self.last_archive is None
                      else self.last_archive - 120)
@@ -195,12 +204,14 @@ class AccessFrames:
             self.last_archive = timestamp
         if not links:
             return
-        self.attempts = {k: t for k, t in self.attempts.items() if t > timestamp - 300}
         by_device = {}
         for link in links:
             by_device.setdefault(link["device"], []).append(link)
         candidates = {}
-        for event in history_events(self.hass, max(self.since, timestamp - 300), timestamp - 15):
+        events = {event["id"]: event for event in self.events.values()
+                  if timestamp - EVENT_RETENTION <= event["stamp"] <= timestamp - 15}
+        events.update({event["id"]: event for event in history_events(self.hass, timestamp - 300, timestamp - 15)})
+        for event in events.values():
             for link in by_device.get(event["device"], []):
                 if not linked_events([event], [link], link["entry"], link["channel"]):
                     continue
@@ -208,18 +219,26 @@ class AccessFrames:
                 if not entry or entry.domain != "hik_assistant":
                     continue
                 key = self.key(event["id"], entry.entry_id, link["channel"])
-                if key in self.frames:
-                    continue
-                if self.attempts.get(key, 0) > timestamp - 30:
-                    continue
                 candidates[key] = (event, entry, link["channel"])
+
+        # Match the frame cache capacity and favor recent events. Failed requests
+        # back off so unavailable recordings do not repeatedly load the recorder.
+        keys = sorted(candidates, key=lambda k: candidates[k][0]["stamp"], reverse=True)[:MAX_FRAMES]
+        eligible = set(keys)
+        self.evicted.intersection_update(eligible)
+        self.attempts = {k: v for k, v in self.attempts.items() if k in eligible}
+        self.failures = {k: v for k, v in self.failures.items() if k in eligible}
+        ready = [key for key in keys if key not in self.frames and key not in self.evicted and
+                 timestamp - self.attempts.get(key, 0) >= min(3600, 30 * 2 ** min(self.failures.get(key, 0), 7))]
 
         async def capture(key, event, entry, channel):
             self.attempts[key] = timestamp
             try:
                 await self.frame(event, entry, channel)
+                self.failures.pop(key, None)
             except Exception as err:
+                self.failures[key] = self.failures.get(key, 0) + 1
                 _LOGGER.debug("Access event frame unavailable (%s)", type(err).__name__)
 
-        selected = sorted(candidates, key=lambda key: self.attempts.get(key, 0))[:8]
+        selected = ready[:8]
         await asyncio.gather(*(capture(key, *candidates[key]) for key in selected))

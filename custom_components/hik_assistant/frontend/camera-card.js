@@ -221,11 +221,12 @@ class HikAssistantCameraCard extends HTMLElement {
     this.liveRetry = setTimeout(() => this.startLive(camera), 15000);
   }
   async startNative(camera, request) {
-    if (!window.loadCardHelpers || !this._hass?.connection || !window.RTCPeerConnection) return false;
+    if ((!customElements.get("hik-assistant-realtime") && !window.loadCardHelpers) ||
+        !this._hass?.connection || !window.RTCPeerConnection) return false;
     let token;
     try {
-      const helpers = await window.loadCardHelpers();
-      if (!customElements.get("ha-camera-stream")) {
+      if (!customElements.get("hik-assistant-realtime") && !customElements.get("ha-camera-stream")) {
+        const helpers = await window.loadCardHelpers();
         helpers.createCardElement({type:"picture-entity", entity:"camera.placeholder", camera_view:"live"});
         await Promise.race([customElements.whenDefined("ha-camera-stream"),
           new Promise((_, reject) => setTimeout(() => reject(new Error("Player unavailable")), 5000))]);
@@ -321,6 +322,7 @@ class HikAssistantCameraCard extends HTMLElement {
         this.stopLive();
         this.message.hidden = false;
         this.message.textContent = "Live video unavailable. Retrying…";
+        this.showFallbackPreview(camera);
         if (this.isConnected && this.visible) this.liveRetry = setTimeout(() => this.startLive(camera), 15000);
       };
       this.hls = new window.Hls({
@@ -370,10 +372,24 @@ class HikAssistantCameraCard extends HTMLElement {
       this.stopLive();
       this.message.hidden = false;
       this.message.textContent = "Live video unavailable. Retrying…";
+      this.showFallbackPreview(camera);
       if (this.isConnected && this.visible) this.liveRetry = setTimeout(() => this.startLive(camera), 15000);
     } finally {
       if (this.liveRequest === request) this.liveRequest = null;
     }
+  }
+  async showFallbackPreview(camera) {
+    try {
+      const response = await this._hass.fetchWithAuth(
+        `/api/hik_assistant/explorer/preview/${encodeURIComponent(camera.entry)}/${camera.channel}`);
+      if (!response.ok) return;
+      const blob = await response.blob();
+      if (!this.isConnected || !this.visible || this.camera !== camera || this.hasPlayed) return;
+      if (this.imageUrl) URL.revokeObjectURL(this.imageUrl);
+      this.imageUrl = URL.createObjectURL(blob);
+      this.image.src = this.imageUrl; this.image.hidden = false;
+      this.message.hidden = false; this.message.textContent = "Preview · Live video reconnecting…";
+    } catch (_) { /* Keep the retry message visible. */ }
   }
   getCardSize() { return 3; }
 }
