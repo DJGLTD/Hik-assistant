@@ -130,7 +130,7 @@ async def test_preview_pairing_does_not_save_link(hass, monkeypatch):
     hass.data["akuvox_ac"] = {"access_history": SimpleNamespace(snapshot=lambda: [event])}
     config = SimpleNamespace(entry_id="nvr", domain="hikvision_next",
                              runtime_data=SimpleNamespace(get_camera_by_id=lambda channel: channel == 2))
-    monkeypatch.setattr(hass.config_entries, "async_entries", lambda domain: [])
+    monkeypatch.setattr(hass.config_entries, "async_entries", lambda domain=None: [])
     monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda key: config if key == "nvr" else None)
     ex = SimpleNamespace(hass=hass, data={"access_links": []}, audit=Mock(),
                          access_frames=SimpleNamespace(frame=AsyncMock(return_value="anBlZw==")))
