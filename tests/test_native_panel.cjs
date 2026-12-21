@@ -4,6 +4,28 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 
+test("older event pages retain their window until the recorder cursor is exhausted", async () => {
+  const {panel} = setup();
+  const history = {entry:"nvr", channel:1, floor:0, cursor:3600000, windowEnd:7200000,
+    nextPage:{id:"search", offset:100}, events:new Map()};
+  panel.viewerHistory = history;
+  panel.token = "session";
+  const calls = [];
+  panel.api = async (action, body) => {
+    calls.push({action, body});
+    return {result:[], nextPage:null};
+  };
+  panel.renderViewerEvents = panel.renderHistory = () => {};
+  const more = {remove() {}}, button = {};
+  await panel.loadOlderEvents(history, more, button);
+  assert.equal(calls[0].action, "viewer_events");
+  assert.equal(calls[0].body.page.offset, 100);
+  assert.equal(Date.parse(calls[0].body.start), 3600000);
+  await panel.loadOlderEvents(history, more, button);
+  assert.equal(Date.parse(calls[1].body.start), 0);
+  assert.equal(history.cursor, 0);
+});
+
 function setup() {
   let Panel;
   const context = {

@@ -49,7 +49,7 @@ class HikAssistantPanel extends HTMLElement {
       Rotate:"phone-rotate-landscape", Fullscreen:"fullscreen",
       "Stream format":"tune", Snapshot:"camera", Playback:"history",
       "Live view":"access-point", "Single view":"fullscreen", "Rotate / fullscreen":"phone-rotate-landscape",
-      PTZ:"pan", Cameras:"cctv", Grid:"view-grid"
+      PTZ:"pan", Cameras:"cctv", Grid:"view-grid", Settings:"cog", "Smart Search":"magnify"
     };
     button.replaceChildren();
     button.title = title;
@@ -198,6 +198,15 @@ class HikAssistantPanel extends HTMLElement {
       .access-frame img { width:100%; height:100%; object-fit:cover }
       .access-frame small { font-size:10px; text-align:center; color:var(--secondary-text-color) }
       details > summary { cursor:pointer; font-weight:600; padding:10px 0 }
+      .tool-container { display:contents }
+      .bottom-nav { position:sticky; bottom:0; z-index:4; display:flex; gap:6px; padding:8px;
+        background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:12px }
+      .bottom-nav button { flex:1; display:flex; flex-direction:column; align-items:center; gap:3px;
+        margin:0; border:0; font-size:12px; background:transparent }
+      .bottom-nav button[aria-pressed="true"] { background:var(--secondary-background-color); color:var(--primary-color) }
+      .search-modes { display:flex; flex-wrap:wrap; gap:4px }
+      .search-modes button[aria-pressed="true"] { border-color:var(--primary-color) }
+      .history-more { text-align:center; padding:8px }
     `;
     const main = this.el("main", undefined, root);
     this.el("h1", "Hik Assistant", main);
@@ -310,9 +319,19 @@ class HikAssistantPanel extends HTMLElement {
     this.ptzControls = this.el("div", undefined, this.ptzPanel);
     this.el("h3", "Event messages", this.viewer);
     this.eventList = this.el("div", undefined, this.viewer); this.eventList.className = "viewer-events";
-    this.tools = this.el("details", undefined, main);
-    this.el("summary", "Search, ANPR and settings", this.tools);
+    this.tools = this.el("div", undefined, main); this.tools.className = "tool-container";
+    const nav = this.el("nav", undefined, this.tools); nav.className = "bottom-nav";
+    nav.setAttribute("aria-label", "Hik Assistant navigation");
+    this.toolTabs = new Map();
+    for (const title of ["Settings", "Playback", "Smart Search"]) {
+      if (title === "Settings" && !this._hass.user?.is_admin) continue;
+      const b = this.button(nav, title, () => this.openTool(title));
+      this.setButtonIcon(b, title);
+      this.toolTabs.set(title, b);
+    }
     const controls = this.el("section", undefined, this.tools);
+    this.toolControls = controls;
+    controls.hidden = true;
     this.el("h2", "Camera", controls);
     this.entry = this.el("select", undefined, controls);
     this.channel = this.el("select", undefined, controls);
@@ -331,7 +350,16 @@ class HikAssistantPanel extends HTMLElement {
     main.insertBefore(this.notificationRetry, this.grid);
     this.entry.onchange = () => this.channels();
     this.searchArea = this.el("section", undefined, this.tools);
-    this.el("h2", "Search and review", this.searchArea);
+    this.searchArea.hidden = true;
+    this.el("h2", "Smart Search", this.searchArea);
+    const modes = this.el("div", undefined, this.searchArea); modes.className = "search-modes";
+    this.searchModeButtons = new Map();
+    for (const mode of ["ANPR", "AcuSeek", "AcuSearch"]) {
+      this.searchModeButtons.set(mode, this.button(modes, mode, () => this.setSearchMode(mode)));
+    }
+    this.searchFields = this.el("div", undefined, this.searchArea);
+    const searchArea = this.searchArea;
+    this.searchArea = this.searchFields;
     const now = new Date();
     const local = d => new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,19);
     this.start = this.field(this.searchArea, "From", "datetime-local");
@@ -349,12 +377,13 @@ class HikAssistantPanel extends HTMLElement {
       });
     }
     this.el("p", "Intelligent, event and ANPR searches support up to 7 days. Recording playback searches support 24 hours.", this.searchArea);
-    this.text = this.field(this.searchArea, "AcuSeek description");
-    const languageLabel = this.el("label", "AcuSeek language", this.searchArea);
+    this.seekOptions = this.el("div", undefined, this.searchArea);
+    this.text = this.field(this.seekOptions, "AcuSeek description");
+    const languageLabel = this.el("label", "AcuSeek language", this.seekOptions);
     this.seekLanguage = this.el("select", undefined, languageLabel);
     this.el("option", "English", this.seekLanguage).value = "English";
     this.text.oninput = () => { this.seekExample = null; this.seekExamples.value = ""; };
-    const examplesLabel = this.el("label", "Recorder search examples", this.searchArea);
+    const examplesLabel = this.el("label", "Recorder search examples", this.seekOptions);
     this.seekExamples = this.el("select", undefined, examplesLabel);
     this.el("option", "Choose an example", this.seekExamples).value = "";
     this.seekExamples.onchange = () => {
@@ -367,7 +396,7 @@ class HikAssistantPanel extends HTMLElement {
       this.seekExamples.replaceChildren();
       this.el("option", "Choose an example", this.seekExamples).value = "";
     };
-    this.button(this.searchArea, "Load recorder examples", async () => {
+    this.button(this.seekOptions, "Load recorder examples", async () => {
       const language = this.seekLanguage.value;
       const {examples} = await this.api("seek_examples", {language});
       if (this.seekLanguage.value !== language) return;
@@ -376,12 +405,12 @@ class HikAssistantPanel extends HTMLElement {
       this.el("option", "Choose an example", this.seekExamples).value = "";
       for (const example of examples) this.el("option", example.text, this.seekExamples).value = String(example.key);
     });
-    const typeLabel = this.el("label", "AcuSeek target", this.searchArea);
+    const typeLabel = this.el("label", "AcuSeek target", this.seekOptions);
     this.targetType = this.el("select", undefined, typeLabel);
     for (const type of ["all", "human", "vehicle", "nonmotorVehicle", "item", "animal"]) {
       this.el("option", type, this.targetType).value = type;
     }
-    this.similarity = this.field(this.searchArea, "Minimum similarity (%)", "number");
+    this.similarity = this.field(this.seekOptions, "Minimum similarity (%)", "number");
     this.similarity.min = 0; this.similarity.max = 100; this.similarity.step = 1; this.similarity.value = 60;
     const channelLabel = this.el("label", "Intelligent search cameras", this.searchArea);
     this.searchChannels = this.el("select", undefined, channelLabel);
@@ -395,11 +424,12 @@ class HikAssistantPanel extends HTMLElement {
     this.imageSelection = this.el("p", "Select Search similar on a result to use AcuSearch.", this.searchArea);
     this.plateFilter = this.field(this.searchArea, "ANPR plate filter");
     const actions = this.el("div", undefined, this.searchArea);
-    for (const [label, action] of [["AcuSeek","seek"],["AcuSearch","search"],["Event frames","events"],["ANPR","plates"],["Recordings","recordings"]]) {
-      this.button(actions, label, () => this.search(action));
-    }
-    this.button(actions, "AcuSeek status", () => this.searchStatus("seek_status", "acuseek"));
-    this.button(actions, "AcuSearch status", () => this.searchStatus("search_status", "acusearch"));
+    this.searchAction = this.button(actions, "Search", () => this.search(
+      {ANPR:"plates", AcuSeek:"seek", AcuSearch:"search"}[this.searchMode]));
+    this.searchActionArea = actions;
+    this.findFrames = this.button(actions, "Find event images", () => this.search("events"));
+    this.seekStatusButton = this.button(actions, "AcuSeek status", () => this.searchStatus("seek_status", "acuseek"));
+    this.searchStatusButton = this.button(actions, "AcuSearch status", () => this.searchStatus("search_status", "acusearch"));
     this.seekStatus = this.el("p", "", this.searchArea);
     this.seekStatus.style.whiteSpace = "pre-line";
     this.seekStatus.setAttribute("role", "status");
@@ -413,6 +443,19 @@ class HikAssistantPanel extends HTMLElement {
       this.el("option", "NVR blocklist", group).value = "0";
       this.button(list, "Update NVR list", () => this.updateNvrList(plate.value, Number(group.value)));
     }
+    this.searchArea = searchArea;
+    this.setSearchMode("ANPR");
+    this.playbackArea = this.el("section", undefined, this.tools); this.playbackArea.hidden = true;
+    this.el("h2", "Playback", this.playbackArea);
+    this.el("p", "Select a camera above to open its recording timeline.", this.playbackArea);
+    this.button(this.playbackArea, "Open recording timeline", async () => {
+      const entry = this.entry.value, channel = Number(this.channel.value);
+      const camera = this.devices?.find(d => d.id === entry)?.cameras.find(c => Number(c.id) === channel);
+      if (!camera?.permissions.includes("playback")) throw new Error("Playback access is required.");
+      this.showViewer();
+      this.timelinePanel.hidden = false;
+      await this.loadTimeline();
+    });
     this.stopViewing = this.button(this.tools, "Stop viewing", () => this.endWatch());
     this.stopViewing.hidden = true;
     this.framePanel = this.el("section", undefined, this.tools);
@@ -431,7 +474,9 @@ class HikAssistantPanel extends HTMLElement {
       this.liveView(this.viewCamera));
     this.liveAfterPlayback.hidden = true;
     this.results = this.el("section", undefined, this.tools);
-    if (this._hass.user?.is_admin) this.settings(this.tools);
+    this.settingsArea = this.el("div", undefined, this.tools); this.settingsArea.hidden = true;
+    if (this._hass.user?.is_admin) this.settings(this.settingsArea);
+    this.openTool(null);
     this._hass.connection.subscribeEvents(event => {
       const mark = event.data;
       if (mark.entry_id === this.entry.value && Number(mark.channel) === Number(this.channel.value)) {
@@ -679,6 +724,8 @@ class HikAssistantPanel extends HTMLElement {
   }
   async openCamera(entry, channel) {
     clearInterval(this.accessEventTimer);
+    this.historyObserver?.disconnect();
+    this.viewerHistory = null;
     this.selectCamera(entry, channel);
     this.showViewer();
     const tile = this.tiles?.find(t => t.entry === entry && t.channel === channel);
@@ -723,6 +770,8 @@ class HikAssistantPanel extends HTMLElement {
   async closeViewer() {
     if (this.immersiveTarget === this.viewer) this.exitImmersive();
     clearInterval(this.accessEventTimer);
+    this.historyObserver?.disconnect();
+    this.viewerHistory = null;
     await this.endWatch();
     this.viewer.hidden = true; this.grid.hidden = false;
     if (this.stagePreview) this.stagePreview.hidden = true;
@@ -937,30 +986,91 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   async loadViewerEvents(entry, channel, automatic = false) {
-    const end = new Date(Math.ceil(Date.now() / 60000) * 60000), start = new Date(end.getTime() - 86400000);
-    const key = entry + ":" + channel;
-    this.viewerEventCache ||= new Map();
-    const cached = this.viewerEventCache.get(key);
-    if (!automatic && cached && Date.now() - cached.time < 20000) {
-      this.renderViewerEvents(cached.data, entry, channel);
-      return;
+    const end = Math.ceil(Date.now() / 60000) * 60000;
+    const hour = 3600000, start = end - hour;
+    const data = await this.api(automatic ? "viewer_events" : "events", {
+      entry, channel, token:this.token, start:new Date(start).toISOString(), end:new Date(end).toISOString(),
+      page:{offset:0}
+    });
+    if (this.viewer.hidden || this.entry.value !== entry || Number(this.channel.value) !== Number(channel)) return;
+    if (!automatic || !this.viewerHistory) {
+      this.viewerHistory = {entry, channel, floor:end - 48 * hour, cursor:start, windowEnd:end,
+        nextPage:data.nextPage, events:new Map()};
     }
-    const data = automatic
-      ? await this.api("viewer_events", {entry, channel, token:this.token})
-      : await this.api("events", {entry, channel, start:start.toISOString(), end:end.toISOString(), quick:true});
-    this.viewerEventCache.set(key, {time:Date.now(), data});
-    if (this.viewerEventCache.size > 32) this.viewerEventCache.delete(this.viewerEventCache.keys().next().value);
-    if (this.entry.value !== entry || Number(this.channel.value) !== Number(channel)) return;
-    const signature = JSON.stringify((data.result || []).map(e => [e.time, e.type, e.accessEventId]));
-    if (automatic && signature === this.viewerEventSignature) return;
-    this.renderViewerEvents(data, entry, channel);
+    const history = this.viewerHistory;
+    if (history.entry !== entry || history.channel !== channel) return;
+    // Keep previously loaded pages when refreshing the newest page.
+    for (const [key, event] of history.events) if (Date.parse(event.time) < history.floor) history.events.delete(key);
+    for (const event of data.result || []) history.events.set(this.viewerEventKey(event), event);
+    this.renderHistory(history, data.accessSignature);
   }
-  renderViewerEvents(data, entry, channel) {
-    this.viewerEventSignature = JSON.stringify((data.result || []).map(e => [e.time, e.type, e.accessEventId]));
-    this.eventList.replaceChildren();
-    const events = (data.result || []).slice().sort((a,b) => Date.parse(b.time)-Date.parse(a.time)).slice(0,50);
-    this.accessSignature = data.accessSignature;
-    if (!events.length) this.el("p", "No events in the last 24 hours.", this.eventList);
+  viewerEventKey(event) {
+    return event.accessEventId || JSON.stringify([event.time, event.type, event.source || ""]);
+  }
+  renderHistory(history, accessSignature) {
+    this.historyObserver?.disconnect();
+    const events = [...history.events.values()].sort((a,b) => Date.parse(b.time)-Date.parse(a.time));
+    const signature = JSON.stringify(events.map(e => [e.time, e.type, e.accessEventId]));
+    if (signature !== this.viewerEventSignature || !this.eventList.firstChild) {
+      this.renderViewerEvents({result:events, accessSignature}, history.entry, history.channel);
+    } else this.accessSignature = accessSignature;
+    this.eventList.querySelector?.(".history-more")?.remove();
+    if (!history.nextPage && history.cursor <= history.floor) return;
+    const more = this.el("div", undefined, this.eventList); more.className = "history-more";
+    const button = this.button(more, "Load older events", () => this.loadOlderEvents(history, more, button));
+    if (window.IntersectionObserver) {
+      this.historyObserver = new IntersectionObserver(entries => {
+        if (entries.some(item => item.isIntersecting)) {
+          this.historyObserver.disconnect();
+          this.run(() => this.loadOlderEvents(history, more, button));
+        }
+      }, {rootMargin:"150px"});
+      this.historyObserver.observe(more);
+    }
+  }
+  async loadOlderEvents(history, more, button) {
+    if (history.loading || history !== this.viewerHistory) return;
+    history.loading = true;
+    button.textContent = "Loading older events…";
+    try {
+      const end = history.nextPage ? history.windowEnd : history.cursor;
+      const start = history.nextPage ? history.cursor : Math.max(history.floor, end - 3600000);
+      const data = await this.api(this.token ? "viewer_events" : "events", {
+        entry:history.entry, channel:history.channel, token:this.token,
+        start:new Date(start).toISOString(), end:new Date(end).toISOString(), page:history.nextPage || {offset:0}
+      });
+      if (history !== this.viewerHistory) return;
+      const oldest = [...history.events.values()].reduce((time, event) => Math.min(time, Date.parse(event.time)), Infinity);
+      const added = [];
+      for (const event of data.result || []) {
+        const key = this.viewerEventKey(event);
+        if (!history.events.has(key)) added.push(event);
+        history.events.set(key, event);
+      }
+      history.cursor = start;
+      history.windowEnd = end;
+      history.nextPage = data.nextPage;
+      more.remove();
+      // Append older pages without replacing existing thumbnails or moving the viewport.
+      if (added.every(e => Date.parse(e.time) <= oldest)) {
+        this.renderViewerEvents({result:added}, history.entry, history.channel, true);
+        this.viewerEventSignature = JSON.stringify([...history.events.values()].sort((a,b) => Date.parse(b.time)-Date.parse(a.time))
+          .map(e => [e.time, e.type, e.accessEventId]));
+      }
+      this.renderHistory(history, this.accessSignature);
+    } catch (error) {
+      button.textContent = "Retry loading older events";
+      throw error;
+    } finally { history.loading = false; }
+  }
+  renderViewerEvents(data, entry, channel, append = false) {
+    if (!append) {
+      this.viewerEventSignature = JSON.stringify((data.result || []).map(e => [e.time, e.type, e.accessEventId]));
+      this.eventList.replaceChildren();
+    }
+    const events = (data.result || []).slice().sort((a,b) => Date.parse(b.time)-Date.parse(a.time));
+    if (!append) this.accessSignature = data.accessSignature;
+    if (!events.length && !append) this.el("p", "No events in this time range.", this.eventList);
     for (const event of events) {
       const row = this.el("div", undefined, this.eventList); row.className = "viewer-event";
       const names = {peopleDetection:"Person detection", vehicleDetection:"Vehicle detection", faceDetection:"Face detection",
@@ -1006,6 +1116,30 @@ class HikAssistantPanel extends HTMLElement {
     const d = this.devices?.find(x => x.id === this.entry.value);
     for (const c of d?.cameras || []) this.el("option", c.name, this.channel).value = c.id;
     this.searchCameraOptions();
+  }
+  openTool(title) {
+    this.activeTool = title === this.activeTool ? null : title;
+    for (const [name, button] of this.toolTabs) button.setAttribute("aria-pressed", String(name === this.activeTool));
+    this.toolControls.hidden = !this.activeTool;
+    this.settingsArea.hidden = this.activeTool !== "Settings";
+    this.playbackArea.hidden = this.activeTool !== "Playback";
+    this.searchArea.hidden = this.activeTool !== "Smart Search";
+    this.results.hidden = this.activeTool !== "Smart Search" && this.activeTool !== "Playback";
+    if (this.activeTool && !this.viewer.hidden) return this.closeViewer();
+  }
+  setSearchMode(mode) {
+    this.searchMode = mode;
+    for (const [name, button] of this.searchModeButtons) button.setAttribute("aria-pressed", String(name === mode));
+    this.seekOptions.hidden = mode !== "AcuSeek";
+    this.plateFilter.parentElement.hidden = mode !== "ANPR";
+    this.searchChannels.parentElement.hidden = mode === "ANPR";
+    this.imageSelection.hidden = mode !== "AcuSearch";
+    this.findFrames.hidden = mode !== "AcuSearch";
+    this.seekStatusButton.hidden = mode !== "AcuSeek";
+    this.searchStatusButton.hidden = mode !== "AcuSearch";
+    this.seekStatus.textContent = "";
+    this.searchAction.textContent = mode === "ANPR" ? "Search plates" : mode === "AcuSeek" ? "Search by description" : "Search similar";
+    this.results?.replaceChildren();
   }
   searchCameraOptions() {
     if (!this.searchChannels) return;
@@ -1928,6 +2062,8 @@ class HikAssistantPanel extends HTMLElement {
   disconnectedCallback() {
     this.eventImageObserver?.disconnect();
     this.accessFrameObserver?.disconnect();
+    this.historyObserver?.disconnect();
+    this.viewerHistory = null;
     this.exitImmersive();
     this.orientationMedia?.removeEventListener("change", this.onOrientationChange);
     this.closeMultiView();
