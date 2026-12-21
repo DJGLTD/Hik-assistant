@@ -19,6 +19,34 @@ def raw(**changes):
             "CardNo": "secret", "PIN": "1234", **changes}
 
 
+def test_only_new_paired_events_are_forwarded_for_notifications(monkeypatch):
+    """Pairing and restarts must not notify about retained access history."""
+    monkeypatch.setattr("custom_components.hik_assistant.access_events.Store", lambda *args: None)
+    events = [raw(_key="old", _t=1000)]
+    camera = SimpleNamespace(name="Gate camera")
+    entry = SimpleNamespace(domain="hik_assistant", runtime_data=SimpleNamespace(
+        get_camera_by_id=lambda channel: camera if channel == 2 else None))
+    hass = SimpleNamespace(data={"akuvox_ac": {"access_history": SimpleNamespace(snapshot=lambda: events)}},
+        config_entries=SimpleNamespace(async_get_entry=lambda _: entry),
+        bus=SimpleNamespace(async_fire=Mock()))
+    frames = AccessFrames(hass, SimpleNamespace())
+    links = [{"device": "door", "entry": "nvr", "channel": 2, "category": "access", "type": "Card"}]
+    frames.notify_new_access_events(links, 1001)
+    hass.bus.async_fire.assert_not_called()
+    events.extend([raw(_key="new", _t=1002), raw(_key="other", _device_id="other", _t=1002)])
+    frames.notify_new_access_events(links, 1003)
+    frames.notify_new_access_events(links, 1004)
+    hass.bus.async_fire.assert_called_once()
+    payload = hass.bus.async_fire.call_args.args[1]
+    assert payload["event_id"] == "access" and payload["event_label"] == "Card"
+    assert payload["channel_id"] == 2 and payload["camera_name"] == "Gate camera"
+    assert "CardNo" not in payload and "PIN" not in payload
+    frames.notify_new_access_events([], 1005)
+    events.append(raw(_key="before-repair", _t=1005))
+    frames.notify_new_access_events(links, 1006)
+    hass.bus.async_fire.assert_called_once()
+
+
 def test_event_types_are_grouped_by_device_and_category():
     events = [normalize_event(raw()), normalize_event(raw(_key="second")),
               normalize_event(raw(_key="third", _device_id="intercom", _category="call", Type="Ring"))]

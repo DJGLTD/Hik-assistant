@@ -142,7 +142,8 @@ def setup_presence(hass, entry, device):
                 return False
             try:
                 await hass.services.async_call("notify", service.split(".", 1)[1],
-                    {"title": "CCTV alert", "message": f"{event.data.get('camera_name', '')}: {event.data.get('event_id', '')}",
+                    {"title": "CCTV alert", "message": f"{event.data.get('camera_name', '')}: "
+                     f"{event.data.get('event_label') or event.data.get('event_id', '')}",
                      "data": data}, blocking=True)
                 return True
             except Exception:

@@ -155,6 +155,7 @@ class HikOptionsFlow(OptionsFlow):
         from .isapi.const import EVENTS
         event_choices = [{"value": key, "label": value["label"]} for key, value in EVENTS.items()]
         event_choices.append({"value": "anpr", "label": "ANPR"})
+        event_choices.append({"value": "access", "label": "Paired access events"})
         schema = vol.Schema({
             vol.Optional("panel_only", default=options.get("panel_only", False)): bool,
             vol.Optional("verification_code", default=options.get("verification_code", "")):

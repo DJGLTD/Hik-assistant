@@ -10,6 +10,8 @@ import math
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
+from .const import HIKVISION_EVENT
+
 _LOGGER = logging.getLogger(__name__)
 AK_DOMAIN = "akuvox_ac"
 MAX_FRAMES = 100
@@ -100,6 +102,8 @@ class AccessFrames:
         self.tick_lock = asyncio.Lock()
         self.capture_slots = asyncio.Semaphore(2)
         self.pending = {}
+        self.notification_seen = {}
+        self.notification_links = set()
 
     async def setup(self):
         self.frames = await self.store.async_load() or {}
@@ -187,10 +191,39 @@ class AccessFrames:
         async with self.tick_lock:
             await self._process_recent(now)
 
+    def notify_new_access_events(self, links, timestamp):
+        """Forward new paired access events without replaying retained history."""
+        self.notification_seen = {key: stamp for key, stamp in self.notification_seen.items()
+                                  if timestamp - stamp <= 300}
+        recent = history_events(self.hass, timestamp - 120, timestamp)
+        current_links = set()
+        for link in links:
+            entry_id, channel = link.get("entry"), link.get("channel")
+            link_key = (entry_id, channel, link.get("device"), link.get("category", "all"), link.get("type", "all"))
+            current_links.add(link_key)
+            for event in linked_events(recent, [link], entry_id, channel):
+                key = self.key(event["id"], entry_id, channel)
+                if key in self.notification_seen:
+                    continue
+                self.notification_seen[key] = timestamp
+                if link_key not in self.notification_links or timestamp - event["stamp"] > 30:
+                    continue
+                entry = self.hass.config_entries.async_get_entry(entry_id)
+                device = getattr(entry, "runtime_data", None)
+                camera = device.get_camera_by_id(channel) if device else None
+                if not camera or entry.domain != "hik_assistant":
+                    continue
+                self.hass.bus.async_fire(HIKVISION_EVENT, {
+                    "entry_id": entry_id, "channel_id": channel, "camera_name": camera.name,
+                    "event_id": "access", "event_label": event["type"], "time": event["time"],
+                })
+        self.notification_links = current_links
+
     async def _process_recent(self, now):
         """Backfill the newest linked events without requiring a dashboard viewer."""
         links = self.explorer.data.get("access_links", [])
         timestamp = now.timestamp()
+        self.notify_new_access_events(links, timestamp)
         link_signature = repr(sorted((str(link.get("device")), str(link.get("entry")),
                                       str(link.get("channel")), str(link.get("category")),
                                       str(link.get("type"))) for link in links))
