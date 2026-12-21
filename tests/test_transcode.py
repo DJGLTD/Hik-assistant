@@ -18,6 +18,16 @@ def test_dashboard_stream_prefers_enabled_h264_secondary():
     assert dashboard_stream([secondary, main]) is secondary
 
 
+def test_dashboard_stream_prefers_substream_over_transcoded_stream():
+    main = SimpleNamespace(codec="H.265", enabled=True, type_id=1)
+    sub = SimpleNamespace(codec="H.265", enabled=True, type_id=2)
+    transcoded = SimpleNamespace(codec="H.264", enabled=True, type_id=4)
+    assert dashboard_stream([main, sub, transcoded]) is sub
+    sub.enabled = False
+    assert dashboard_stream([main, sub, transcoded]) is transcoded
+    assert dashboard_stream([main, sub, transcoded], prefer_secondary=False) is main
+
+
 @pytest.mark.parametrize("codec,expected", [
     ("H.265", True), ("HEVC", True), ("H265+", True), ("H.264", False), (None, False),
 ])

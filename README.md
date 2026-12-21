@@ -43,7 +43,7 @@ type: custom:hik-assistant-camera
 entity: camera.your_hik_camera
 ```
 
-Add `mode: preview` for an hourly still image. Live video is the default. Automatic quality prefers an enabled H.264 secondary stream when the main stream uses HEVC. Set `quality: main` to use the main stream. HEVC sources require H.264 conversion for the card. Each visible live card uses a stream.
+Add `mode: preview` for an hourly still image. Live video is the default. Automatic quality prefers the enabled substream when the main stream uses HEVC. HEVC substreams are converted to H.264 for browser playback. Set `quality: main` to use the main stream. Each visible live card uses a stream.
 
 The live card monitors playback time and decoded frame counts where the browser exposes them. If playback stalls, it closes the session and reconnects. Hourly preview mode remains a still image.
 
