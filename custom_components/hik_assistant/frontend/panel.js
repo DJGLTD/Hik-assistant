@@ -54,6 +54,8 @@ class HikAssistantPanel extends HTMLElement {
     const paths = {
       "Edit dashboard":"M4 20l4-1 12-12-3-3L5 16z M14 7l3 3",
       Play:"M8 5l11 7-11 7z", Pause:"M8 5v14M16 5v14",
+      "Back 10 seconds":"M4 9a9 9 0 1 1 1 9 M4 3v6h6",
+      "Forward 10 seconds":"M20 9a9 9 0 1 0-1 9 M20 3v6h-6",
       "Stop viewing":"M6 6h12v12H6z",
       Unmute:"M3 9h4l5-4v14l-5-4H3z M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 1 0 14",
       Mute:"M3 9h4l5-4v14l-5-4H3z M16 9l5 6 M21 9l-5 6",
@@ -316,7 +318,12 @@ class HikAssistantPanel extends HTMLElement {
       .split-actions button { display:inline-flex; align-items:center; gap:6px; font-size:14px }
       .timeline-panel { background:var(--hik-raised); padding:16px; border-radius:13px }
       .timeline { background:var(--hik-bg); border-radius:10px; height:96px }
-      .timeline-actions { justify-content:center }
+      .timeline-actions { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px;
+        width:min(100%,360px); margin:12px auto 0 }
+      .timeline-actions button { display:flex; align-items:center; justify-content:center; gap:4px;
+        min-height:44px; min-width:0; margin:0; padding:5px 3px; white-space:nowrap }
+      .timeline-actions .hik-icon { width:19px; height:19px }
+      .timeline-actions .timeline-play span { display:none }
       .timeline-panel > p { text-align:center; font-weight:650; font-variant-numeric:tabular-nums; margin:12px 0 4px }
       .timeline-hint { display:block; font-size:12px; color:var(--hik-muted); text-align:center; margin:6px 0 }
       .timeline-legend { color:var(--hik-muted) }
@@ -392,6 +399,8 @@ class HikAssistantPanel extends HTMLElement {
     this.viewerTitle = this.el("h2", "Camera", head);
     this.stage = this.el("div", undefined, this.viewer); this.stage.className = "stage";
     this.video = this.el("video", undefined, this.stage); this.video.playsInline = true; this.video.muted = true;
+    this.video.addEventListener("play", () => this.updatePlaybackControls());
+    this.video.addEventListener("pause", () => this.updatePlaybackControls());
     this.stagePreview = this.el("img", undefined, this.stage); this.stagePreview.className = "stage-preview";
     this.stagePreview.alt = "Camera preview"; this.stagePreview.hidden = true;
     this.badge = this.el("span", "Connecting", this.stage); this.badge.className = "badge";
@@ -483,6 +492,11 @@ class HikAssistantPanel extends HTMLElement {
     this.timelineContent = this.el("div", undefined, this.timelineBar); this.timelineContent.className = "timeline-content";
     this.timelineHead = this.el("span", undefined, this.timelineBar); this.timelineHead.className = "playhead";
     this.timelineHead.setAttribute("aria-hidden", "true");
+    this.timelineResizeObserver = new ResizeObserver(() => {
+      const width = this.timelineBar.clientWidth;
+      if (width && width !== this.timelineWidth) { this.timelineWidth = width; this.renderTimeline(); }
+    });
+    this.timelineResizeObserver.observe(this.timelineBar);
     this.timelineSlider = this.el("input", undefined, this.timelinePanel); this.timelineSlider.type = "range";
     this.timelineSlider.min = 0; this.timelineSlider.max = 86399; this.timelineSlider.step = "any"; this.timelineSlider.value = 0;
     this.timelineSlider.className = "time-slider"; this.timelineSlider.hidden = true;
@@ -496,12 +510,20 @@ class HikAssistantPanel extends HTMLElement {
     this.timelineLabel = this.el("p", "", this.timelinePanel);
     this.timelineSlider.oninput = () => this.updateTimelineLabel();
     const timelineActions = this.el("div", undefined, this.timelinePanel); timelineActions.className = "timeline-actions";
-    this.button(timelineActions, "↶ 10s", () => this.shiftTimeline(-10));
-    this.button(timelineActions, "10s ↷", () => this.shiftTimeline(10));
+    const back = this.button(timelineActions, "Back 10 seconds", () => this.shiftTimeline(-10));
+    this.setButtonIcon(back, "Back 10 seconds"); back.querySelector("span").textContent = "10s";
+    this.timelinePlayButton = this.button(timelineActions, "Play", () => this.toggleTimelinePlayback());
+    this.timelinePlayButton.className = "timeline-play";
+    this.setButtonIcon(this.timelinePlayButton, "Play");
+    const forward = this.button(timelineActions, "Forward 10 seconds", () => this.shiftTimeline(10));
+    this.setButtonIcon(forward, "Forward 10 seconds"); forward.querySelector("span").textContent = "10s";
     this.speedButton = this.button(timelineActions, "1×", () => {
       const rates = [1, 2, 4, 0.5];
       this.speedIndex = ((this.speedIndex || 0) + 1) % rates.length;
-      this.video.playbackRate = rates[this.speedIndex]; this.speedButton.textContent = rates[this.speedIndex] + "×";
+      if (this.viewerKind === "playback") {
+        this.video.defaultPlaybackRate = this.video.playbackRate = rates[this.speedIndex];
+      }
+      this.speedButton.textContent = rates[this.speedIndex] + "×";
     });
     this.el("small", "Drag to seek · Pinch to zoom", this.timelinePanel).className = "timeline-hint";
     this.timelineAccess = this.el("div", undefined, this.timelinePanel);
@@ -1123,7 +1145,8 @@ class HikAssistantPanel extends HTMLElement {
     const left = this.timelineLeft = value - span / 2;
     const bar = this.timelineContent; bar.replaceChildren();
     const position = seconds => (seconds - left) / span * 100;
-    const step = [1, 5, 10, 30, 60, 300, 600, 1800, 3600, 10800, 21600].find(n => span / n <= 8) || 21600;
+    const tickCount = Math.max(2, Math.min(8, Math.floor((this.timelineBar.clientWidth || 600) / 80)));
+    const step = [1, 5, 10, 30, 60, 300, 600, 1800, 3600, 10800, 21600].find(n => span / n <= tickCount) || 21600;
     for (let t = Math.ceil(Math.max(0, left) / step) * step; t < Math.min(86400, left + span); t += step) {
       const tick = this.el("span", new Date(this.timelineStart + t * 1000).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", ...(step < 60 ? {second:"2-digit"} : {})}), bar);
       tick.className = "tick"; tick.style.left = position(t) + "%";
@@ -1152,6 +1175,22 @@ class HikAssistantPanel extends HTMLElement {
     this.timelineSlider.value = Math.max(0, Math.min(86399, Number(this.timelineSlider.value) + delta));
     this.renderTimeline();
     this.scheduleTimelineSeek();
+  }
+  updatePlaybackControls() {
+    if (!this.timelinePlayButton) return;
+    const playing = this.viewerKind === "playback" && !!this.token && !this.video.paused;
+    this.setButtonIcon(this.timelinePlayButton, playing ? "Pause" : "Play");
+  }
+  async toggleTimelinePlayback() {
+    if (this.viewerKind !== "playback" || !this.token) {
+      this.cancelTimelineSeek();
+      await this.playTimeline(this.timelineSeekGeneration);
+    } else if (this.video.paused) {
+      await this.video.play();
+    } else {
+      this.video.pause();
+    }
+    this.updatePlaybackControls();
   }
   scheduleTimelineSeek() {
     clearTimeout(this.timelineSeekTimer);
@@ -1998,7 +2037,9 @@ class HikAssistantPanel extends HTMLElement {
   async liveView(extra = {}, forceHls = false) {
     this.cancelTimelineSeek();
     if (this.timelinePanel) this.timelinePanel.hidden = true;
-    if (this.video) this.video.playbackRate = 1;
+    if (this.video) this.video.defaultPlaybackRate = this.video.playbackRate = 1;
+    this.speedIndex = 0;
+    if (this.speedButton) this.speedButton.textContent = "1×";
     await this.endWatch();
     let attempt = this.liveAttempt;
     const selection = {entry:this.entry.value, channel:Number(this.channel.value), quality:this.liveQuality || "sub", ...extra};
@@ -2122,6 +2163,7 @@ class HikAssistantPanel extends HTMLElement {
     if (this.token) {
       const token = this.token;
       this.token = null;
+      this.updatePlaybackControls();
       await this.playbackReports?.catch(() => {});
       await this.api("watch_end", {token}).catch(() => {});
     }
@@ -2154,6 +2196,10 @@ class HikAssistantPanel extends HTMLElement {
     this.viewCamera = {entry: this.entry.value, channel: Number(this.channel.value)};
     this.liveAfterPlayback.hidden = kind !== "playback";
     this.token = token;
+    this.updatePlaybackControls();
+    if (kind === "playback") {
+      this.video.defaultPlaybackRate = this.video.playbackRate = [1, 2, 4, 0.5][this.speedIndex || 0];
+    }
     if (kind === "playback" && playbackStart) {
       this.playbackOrigin = Date.parse(playbackStart);
       this.playbackMoment = Date.parse(playbackStart) + offset * 1000;
@@ -2526,6 +2572,7 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this.timelineResizeObserver?.disconnect();
     this.navResizeObserver?.disconnect();
     if (this.updateNavBounds) window.removeEventListener("resize", this.updateNavBounds);
     this.searchGeneration = (this.searchGeneration || 0) + 1;

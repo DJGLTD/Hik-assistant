@@ -134,6 +134,33 @@ test("live view, playback timeline and camera switching", async ({page}, info) =
   await expect(page.locator(".viewer-head h2")).toHaveText("Courtyard");
 });
 
+test("playback controls share one row and toggle playback", async ({page}, info) => {
+  if (info.project.name === "mobile") await page.setViewportSize({width:320,height:700});
+  await openPanel(page);
+  await page.getByRole("button", {name:"View North entrance live"}).click();
+  await page.locator(".toolbar").getByRole("button", {name:"Playback", exact:true}).click();
+  const actions = page.locator(".timeline-actions");
+  await expect(actions).toBeVisible();
+  const controls = actions.getByRole("button");
+  await expect(controls).toHaveCount(4);
+  const boxes = await Promise.all(Array.from({length:4}, (_, i) => controls.nth(i).boundingBox()));
+  expect(Math.max(...boxes.map(b => b.y)) - Math.min(...boxes.map(b => b.y))).toBeLessThanOrEqual(1);
+  await expect(actions.getByRole("button", {name:"Back 10 seconds"})).toBeVisible();
+  await expect(actions.getByRole("button", {name:"Forward 10 seconds"})).toBeVisible();
+  await expect(actions.getByRole("button", {name:"1×"})).toBeVisible();
+  await actions.getByRole("button", {name:"Play", exact:true}).click();
+  await expect(actions.getByRole("button", {name:"Pause", exact:true})).toBeVisible({timeout:30000});
+  await actions.getByRole("button", {name:"Pause", exact:true}).click();
+  await expect(actions.getByRole("button", {name:"Play", exact:true})).toBeVisible();
+  if (process.env.CAPTURE_UI === "1" && info.project.name !== "tablet") {
+    await page.locator(".timeline-panel").screenshot({path:path.join("docs/ui/screenshots", `ha-playback-controls-${info.project.name}.png`)});
+  }
+  await actions.getByRole("button", {name:"Play", exact:true}).click();
+  await expect(actions.getByRole("button", {name:"Pause", exact:true})).toBeVisible();
+  await actions.getByRole("button", {name:"1×"}).click();
+  await expect(actions.getByRole("button", {name:"2×"})).toBeVisible();
+});
+
 test("timeline stays centered while dragging in either direction", async ({page}, info) => {
   await openPanel(page);
   await page.getByRole("button", {name:"View North entrance live"}).click();
