@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from custom_components.hikvision_next.access_events import (
-    AccessFrames, history_events, linked_events, normalize_event,
+    AccessFrames, access_signature, history_events, linked_events, normalize_event,
 )
 
 
@@ -47,6 +47,13 @@ def test_links_require_matching_device_camera_category_and_type():
     assert linked_events(events, [link], "nvr", 1) == []
     assert linked_events(events, [link], "other", 2) == []
     assert linked_events(events, [{**link, "type": "all", "category": "all"}], "nvr", 2) == events
+
+
+def test_access_signature_ignores_order_and_duplicates():
+    first = normalize_event(raw())
+    second = normalize_event(raw(_key="second"))
+    assert access_signature([first, second]) == access_signature([second, first, first])
+    assert access_signature([first]) != access_signature([first, second])
 
 
 async def test_cached_frame_is_reused_without_recorder_access(hass):
@@ -150,3 +157,35 @@ async def test_preview_pairing_does_not_save_link(hass, monkeypatch):
     assert data["event"]["device"] == "door" and data["image"] == "anBlZw=="
     assert ex.data["access_links"] == []
     ex.access_frames.frame.assert_awaited_once()
+
+
+async def test_automatic_viewer_updates_require_matching_session(hass, monkeypatch):
+    from aiohttp import web
+    from custom_components.hikvision_next import explorer
+
+    user = SimpleNamespace(id="admin", is_admin=True)
+    device = SimpleNamespace(get_camera_by_id=lambda channel: True)
+    config = SimpleNamespace(entry_id="nvr", domain="hikvision_next", runtime_data=device)
+    monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda key: config)
+    monkeypatch.setattr(explorer, "indexed_events", AsyncMock(return_value=[]))
+    ex = SimpleNamespace(hass=hass, data={"policy": {}, "access_links": []}, audit=Mock(),
+                         attach_images=Mock(), active={"token": {"user": user, "entry": "nvr", "channel": 2}})
+
+    class Request(dict):
+        remote = "127.0.0.1"
+
+        async def json(self):
+            return {"action": self.action, "entry": "nvr", "channel": 2, "token": self.token}
+
+    request = Request({explorer.KEY_HASS_USER: user})
+    request.action, request.token = "access_revision", "wrong"
+    view = explorer.ExplorerView(ex)
+    with pytest.raises(web.HTTPForbidden):
+        await view.post(request)
+    request.token = "token"
+    response = await view.post(request)
+    assert json.loads(response.text)["signature"] == access_signature([])
+    request.action = "viewer_events"
+    response = await view.post(request)
+    assert json.loads(response.text)["result"] == []
+    ex.audit.assert_not_called()

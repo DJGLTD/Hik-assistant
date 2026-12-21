@@ -57,12 +57,19 @@ def history_events(hass, start=None, end=None):
 
 def linked_events(events, links, entry, channel):
     """Match explicitly paired devices and categories to one camera."""
+    by_device = {}
+    for link in links:
+        if link.get("entry") == entry and link.get("channel") == channel:
+            by_device.setdefault(link.get("device"), []).append(link)
     return [event for event in events if any(
-        link.get("device") == event["device"] and link.get("entry") == entry
-        and link.get("channel") == channel
-        and link.get("category", "all") in ("all", event["category"])
+        link.get("category", "all") in ("all", event["category"])
         and link.get("type", "all") in ("all", event["type"])
-        for link in links)]
+        for link in by_device.get(event["device"], []))]
+
+
+def access_signature(events):
+    """Return an order-independent revision for a set of linked events."""
+    return hashlib.sha256(",".join(sorted({event["id"] for event in events})).encode()).hexdigest()
 
 
 class AccessFrames:

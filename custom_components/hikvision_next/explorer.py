@@ -964,6 +964,7 @@ class ExplorerView(HomeAssistantView):
             if not camera:
                 raise ValueError("Unknown channel")
             permission = {"seek": "acuseek", "seek_status": "acuseek", "search": "acusearch",
+                          "viewer_events": "acusearch", "access_revision": "acusearch",
                           "events": "acusearch", "access_events": "acusearch", "access_frame": "acusearch", "capture": "acusearch", "plates": "anpr",
                           "mark": "mark", "nvr_mark": "mark", "marks": "anpr", "recordings": "playback",
                           "play": "playback", "live": "live", "ptz": "ptz",
@@ -1000,9 +1001,20 @@ class ExplorerView(HomeAssistantView):
                         await ptz_request(device, "PUT", f"PTZCtrl/channels/{channel}/presets/{preset}/goto")
                 ex.audit(user, action, entry.entry_id, channel, str(body.get("direction") or body.get("preset") or ""))
                 return web.json_response({"ok": True})
-            if action in ("events", "access_events", "capture", "access_frame") and not permitted(
+            if action in ("events", "viewer_events", "access_revision", "access_events", "capture", "access_frame") and not permitted(
                     ex.data["policy"], user, channel, "playback", request.remote, entry.entry_id):
                 raise web.HTTPForbidden()
+            if action in ("viewer_events", "access_revision"):
+                session = ex.active.get(body.get("token"))
+                if (not session or session["user"].id != user.id or session["entry"] != entry.entry_id
+                        or session["channel"] != channel):
+                    raise web.HTTPForbidden()
+                if action == "access_revision":
+                    from .access_events import access_signature, history_events, linked_events
+                    now = datetime.now(UTC).timestamp()
+                    matches = linked_events(history_events(ex.hass, now - 86400, now),
+                                            ex.data["access_links"], entry.entry_id, channel)
+                    return web.json_response({"signature": access_signature(matches)})
             if action == "access_frame":
                 from .access_events import history_events, linked_events
                 matches = linked_events(history_events(ex.hass), ex.data["access_links"], entry.entry_id, channel)
@@ -1098,7 +1110,11 @@ class ExplorerView(HomeAssistantView):
                 ex.audit(user, action, entry.entry_id, channel)
                 token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"))
                 return web.json_response({"url": ex.stream_url(token), "token": token})
-            start, end = parse_time(body["start"]), parse_time(body["end"])
+            if action == "viewer_events":
+                end = datetime.now(UTC)
+                start = end - timedelta(days=1)
+            else:
+                start, end = parse_time(body["start"]), parse_time(body["end"])
             max_days = 7 if action in ("seek", "search", "plates", "events", "access_events") else 1
             if end <= start or end - start > timedelta(days=max_days):
                 raise ValueError(f"Choose a time range of up to {max_days} day(s)")
@@ -1112,14 +1128,15 @@ class ExplorerView(HomeAssistantView):
                 detail = f"Image {image_ref.get('target', {}).get('imageUUID') if image_ref.get('target') else 'unknown'} · {detail}"
             if purpose := str(body.get("purpose") or "").strip()[:128]:
                 detail = f"{detail} · {purpose}"
-            for selected in channels:
-                ex.audit(user, action, entry.entry_id, selected, detail)
-            if action in ("events", "access_events"):
-                from .access_events import history_events, linked_events
+            if action != "viewer_events":
+                for selected in channels:
+                    ex.audit(user, action, entry.entry_id, selected, detail)
+            if action in ("events", "viewer_events", "access_events"):
+                from .access_events import access_signature, history_events, linked_events
                 linked = linked_events(history_events(ex.hass, start.timestamp(), end.timestamp()),
                                        ex.data["access_links"], entry.entry_id, channel)
                 result = []
-                if action == "events":
+                if action in ("events", "viewer_events"):
                     try:
                         result = await indexed_events(device, channel, start, end)
                     except Exception as err:
@@ -1130,6 +1147,7 @@ class ExplorerView(HomeAssistantView):
                 for event in linked:
                     result.append({"time": event["time"], "type": event["type"], "accessEventId": event["id"],
                                    "source": "AK Access Control", "deviceName": event["device_name"]})
+                return web.json_response({"result": result, "accessSignature": access_signature(linked)})
             elif action in ("recordings", "play"):
                 raw = await device.request("POST", "ContentMgmt/search", present="xml",
                                            data=recording_query(channel, start, end))

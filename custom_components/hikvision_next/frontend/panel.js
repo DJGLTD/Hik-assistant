@@ -450,12 +450,11 @@ class HikAssistantPanel extends HTMLElement {
     if (camera.permissions.includes("acusearch") && camera.permissions.includes("playback")) {
       this.accessEventTimer = setInterval(async () => {
         if (!this.isConnected || this.viewer.hidden) return clearInterval(this.accessEventTimer);
-        const end = new Date(), start = new Date(end.getTime() - 86400000);
-        const data = await this.api("access_events", {entry, channel, start:start.toISOString(), end:end.toISOString()}).catch(() => null);
+        if (!this.token) return;
+        const data = await this.api("access_revision", {entry, channel, token:this.token}).catch(() => null);
         if (!data || this.entry.value !== entry || Number(this.channel.value) !== Number(channel)) return;
-        const signature = (data.result || []).map(e => e.accessEventId).join(",");
-        if (signature !== this.accessSignature) await this.loadViewerEvents(entry, channel).catch(() => {});
-      }, 60000);
+        if (data.signature !== this.accessSignature) await this.loadViewerEvents(entry, channel, true).catch(() => {});
+      }, 10000);
     }
   }
   async closeViewer() {
@@ -583,13 +582,15 @@ class HikAssistantPanel extends HTMLElement {
       this.button(this.ptzControls, "Go to preset", () => this.api("ptz_preset", {entry, channel, preset:Number(select.value)}));
     }
   }
-  async loadViewerEvents(entry, channel) {
+  async loadViewerEvents(entry, channel, automatic = false) {
     const end = new Date(), start = new Date(end.getTime() - 86400000);
-    const data = await this.api("events", {entry, channel, start:start.toISOString(), end:end.toISOString()});
+    const data = automatic
+      ? await this.api("viewer_events", {entry, channel, token:this.token})
+      : await this.api("events", {entry, channel, start:start.toISOString(), end:end.toISOString()});
     if (this.entry.value !== entry || Number(this.channel.value) !== Number(channel)) return;
     this.eventList.replaceChildren();
     const events = (data.result || []).slice().sort((a,b) => Date.parse(b.time)-Date.parse(a.time)).slice(0,50);
-    this.accessSignature = (data.result || []).filter(e => e.accessEventId).map(e => e.accessEventId).join(",");
+    this.accessSignature = data.accessSignature;
     if (!events.length) this.el("p", "No events in the last 24 hours.", this.eventList);
     for (const event of events) {
       const row = this.el("div", undefined, this.eventList); row.className = "viewer-event";
