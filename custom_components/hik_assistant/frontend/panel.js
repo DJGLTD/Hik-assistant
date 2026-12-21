@@ -1832,6 +1832,10 @@ class HikAssistantPanel extends HTMLElement {
       if (!continuation) this.button(target, "Show review marks", () => this.search("marks"));
     } else {
       if (action === "seek" || action === "search") {
+        if (items?.resultLimitReached) {
+          const notice = this.el("p", "Showing the first 500 results. Narrow the time range or camera selection to see more.", this.results);
+          notice.setAttribute("role", "status");
+        }
         const cards = this.el("div", undefined, this.results);
         cards.className = "cards";
         const collect = value => {

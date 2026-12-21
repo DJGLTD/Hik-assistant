@@ -169,6 +169,20 @@ test("stream failure is visible and navigation recovers", async ({page}) => {
   await expect(page.locator(".camera-tile")).toHaveCount(4);
 });
 
+test("intelligent search explains truncated results", async ({page}, info) => {
+  await openPanel(page);
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
+  await page.locator("hik-assistant-panel").evaluate(async panel => {
+    panel.searchChannels.options[0].selected = true;
+    panel.backgroundSearch = async () => ({result:{resultLimitReached:true, matchResults:[]}});
+    await panel.search("seek");
+  });
+  await expect(page.getByRole("status").filter({hasText:"Showing the first 500 results"})).toBeVisible();
+  await page.getByRole("status").filter({hasText:"Showing the first 500 results"}).scrollIntoViewIfNeeded();
+  await capture(page, "ha-search-limit", info.project.name);
+});
+
 test("dark theme and immersive controls", async ({page}, info) => {
   await page.emulateMedia({colorScheme:"dark"});
   await openPanel(page);

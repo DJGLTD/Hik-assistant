@@ -311,6 +311,16 @@ async def test_text_search_collects_multiple_pages(monkeypatch):
     assert request.await_args_list[2].args[2]["searchResultPosition"] == 101
 
 
+@pytest.mark.parametrize("total,limited", [(500, False), (501, True)])
+async def test_text_search_reports_result_limit(monkeypatch, total, limited):
+    request = AsyncMock(side_effect=[{"taskID": "task"},
+        {"runStatus": "completed", "totalMatches": total, "matchResults": []},
+        *[{"matchResults": []} for _ in range(4)], {}])
+    monkeypatch.setattr(explorer, "json_request", request)
+    result = await explorer.text_search(object(), {"text": "person"})
+    assert result["resultLimitReached"] is limited
+
+
 async def test_text_search_forwards_similarity_to_each_page(monkeypatch):
     """Use the selected similarity consistently while polling and paging."""
     request = AsyncMock(side_effect=[{"taskID": "task"},
