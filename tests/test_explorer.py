@@ -196,6 +196,35 @@ async def test_seek_model_error_is_actionable():
             await explorer.json_request(device, "ContentMgmt/AsynSearchByTextTask", {"text": "person"})
 
 
+async def test_recorder_error_with_successful_http_status_is_reported():
+    async def handler(request):
+        return httpx.Response(200, json={"statusCode": 6, "subStatusCode": "badParameters"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        with pytest.raises(explorer.DeviceSearchError, match="badParameters"):
+            await explorer.json_request(device, "ContentMgmt/AsynSearchByTextTask", {})
+
+
+async def test_failed_text_search_releases_task(monkeypatch):
+    request = AsyncMock(side_effect=[{"taskID": "task1"}, {"runStatus": "failed"}, {}])
+    monkeypatch.setattr(explorer, "json_request", request)
+    with pytest.raises(explorer.DeviceSearchError, match="stopped the AcuSeek task"):
+        await explorer.text_search(object(), {"text": "person"})
+    assert request.await_args_list[-1].args[1:] == (
+        "ContentMgmt/DeleteAsynSearchByTextTask", {"taskID": "task1"})
+
+
+@pytest.mark.parametrize("task_id", [None, "", "../invalid", {}, []])
+async def test_text_search_rejects_invalid_task_ids(monkeypatch, task_id):
+    request = AsyncMock(return_value={"taskID": task_id})
+    monkeypatch.setattr(explorer, "json_request", request)
+    with pytest.raises(explorer.DeviceSearchError, match="did not start"):
+        await explorer.text_search(object(), {"text": "person"})
+    assert request.await_count == 1
+
+
 async def test_text_search_collects_multiple_pages(monkeypatch):
     request = AsyncMock(side_effect=[
         {"taskID": "task"},

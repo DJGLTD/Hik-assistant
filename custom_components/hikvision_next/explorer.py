@@ -208,22 +208,24 @@ async def json_request(device, path, payload):
         )
     except httpx.TimeoutException:
         raise DeviceSearchError("Recorder search timed out. Check the recorder's AI search status.") from None
-    if response.is_error:
-        try:
-            error = response.json()
-            code = str(error.get("subStatusCode", ""))
-            if (path == "ContentMgmt/AsynSearchByTextTask" and error.get("errorCode") == 805306369
-                    and "get model data" in str(error.get("errorMsg", "")).lower()):
-                raise DeviceSearchError(
-                    "Recorder could not load AcuSeek model data. Check its AI model and AcuSeek status in the NVR web interface."
-                )
-        except ValueError:
-            code = ""
+    try:
+        data = response.json()
+    except ValueError:
+        raise DeviceSearchError(f"Recorder returned an invalid response (HTTP {response.status_code}).") from None
+    if not isinstance(data, dict):
+        raise DeviceSearchError("Recorder returned an invalid response.")
+    if response.is_error or data.get("statusCode", 1) != 1:
+        code = str(data.get("subStatusCode", ""))
+        if (path == "ContentMgmt/AsynSearchByTextTask" and data.get("errorCode") == 805306369
+                and "get model data" in str(data.get("errorMsg", "")).lower()):
+            raise DeviceSearchError(
+                "Recorder could not load AcuSeek model data. Check its AI model and AcuSeek status in the NVR web interface."
+            )
         code = code if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", code) else ""
         if hint := search_error_hint(code):
             raise DeviceSearchError(hint)
         raise DeviceSearchError(f"Recorder returned HTTP {response.status_code}" + (f" ({code})" if code else ""))
-    return response.json()
+    return data
 
 
 def analysis_engine_states(raw, channel):
@@ -1616,16 +1618,20 @@ async def update_recorder_plate(hass, device, plate, group):
 async def text_search(device, payload, similarity=60):
     """Poll an AcuSeek task and release it after collecting its results."""
     task = await json_request(device, "ContentMgmt/AsynSearchByTextTask", payload)
-    if "taskID" not in task:
+    task_id = task.get("taskID")
+    if not isinstance(task_id, (str, int)) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(task_id)):
         raise DeviceSearchError("Recorder did not start the AcuSeek task.")
-    task_id = task["taskID"]
     try:
         for _ in range(60):
             result = await json_request(device, "ContentMgmt/SearchTextTaskStatus",
                 {"taskID": task_id, "searchResultPosition": 1, "maxResults": 100, "similarity": similarity})
             if result.get("runStatus") == "idleModeling":
                 raise DeviceSearchError("Recorder is building its search models. Try again when modeling finishes.")
+            if str(result.get("runStatus", "")).lower() in ("failed", "error", "cancelled", "canceled"):
+                raise DeviceSearchError("Recorder stopped the AcuSeek task. Check the NVR's search status.")
             if result.get("runStatus") == "completed" or result.get("progress") == 100:
+                if result.get("matchResults") is None:
+                    result["matchResults"] = []
                 for position in range(101, min(int(result.get("totalMatches", 0)), 500) + 1, 100):
                     page = await json_request(device, "ContentMgmt/SearchTextTaskStatus",
                         {"taskID": task_id, "searchResultPosition": position, "maxResults": 100, "similarity": similarity})
