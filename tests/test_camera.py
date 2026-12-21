@@ -63,9 +63,14 @@ async def test_native_preview_requires_user_and_channel_permission(hass, init_in
     fetch.assert_not_awaited()
     policy["users"] = {"alice": {f"{init_integration.entry_id}:1": {"remote": ["live"]}}}
     assert await entity.async_camera_image() == b"jpeg"
+    from custom_components.hikvision_next.image import SnapshotFile
+    snapshot = SnapshotFile(hass, entity.device, entity.device.get_camera_by_id(1), entity.stream_info)
+    monkeypatch.setattr(snapshot, "image", lambda: b"saved jpeg")
+    assert await snapshot.async_image() == b"saved jpeg"
     request[0].remote = "127.0.0.1"
     policy["local_networks"] = ["127.0.0.0/8"]
     assert await entity.async_camera_image() is None
+    assert await snapshot.async_image() is None
     assert await entity.async_create_stream() is None
     registry = er.async_get(hass)
     assert registry.async_get(entity.entity_id).hidden_by == er.RegistryEntryHider.INTEGRATION

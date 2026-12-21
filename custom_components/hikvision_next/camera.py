@@ -16,6 +16,20 @@ from .hikvision_device import HikvisionDevice
 from .isapi import AnalogCamera, CameraStreamInfo, IPCamera
 
 
+def native_live_user(hass, device, channel):
+    """Resolve an authenticated request with permission for this camera."""
+    from .explorer import permitted
+
+    request = current_request.get()
+    user = request.get(KEY_HASS_USER) if request is not None else None
+    explorer = hass.data.get(f"{DOMAIN}_explorer")
+    entry = device.entry
+    if (not user or not explorer or not entry or not permitted(
+            explorer.data["policy"], user, channel, "live", request.remote, entry.entry_id)):
+        return None
+    return user
+
+
 async def async_setup_entry(
     hass: HomeAssistant, entry: HikvisionConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
@@ -82,16 +96,11 @@ class HikvisionCamera(Camera):
 
     async def async_camera_image(self, width: int | None = None, height: int | None = None) -> bytes | None:
         """Return a still image response from the camera."""
-        from .explorer import permitted
-
-        request = current_request.get()
-        user = request.get(KEY_HASS_USER) if request is not None else None
-        explorer = self.hass.data.get(f"{DOMAIN}_explorer")
-        entry = self.device.entry
-        if (not user or not explorer or not entry or not permitted(
-                explorer.data["policy"], user, self.channel_id, "live", request.remote, entry.entry_id)):
+        user = native_live_user(self.hass, self.device, self.channel_id)
+        if not user:
             return None
         image = await self.device.get_camera_image(self.stream_info, width, height)
         if image:
-            explorer.audit(user, "snapshot", entry.entry_id, self.channel_id, "Native camera preview")
+            self.hass.data[f"{DOMAIN}_explorer"].audit(
+                user, "snapshot", self.device.entry.entry_id, self.channel_id, "Native camera preview")
         return image
