@@ -781,7 +781,8 @@ class Explorer:
         if session.get("playing_since") is not None:
             seconds += monotonic() - session["playing_since"]
         media = f' · {session["media"]}' if session.get("media") else ""
-        return f'{session["kind"]} · {session["purpose"]}{media} · {int(seconds)}s viewed'
+        position = f' · Position {session["position"]}' if session.get("position") else ""
+        return f'{session["kind"]} · {session["purpose"]}{media}{position} · {int(seconds)}s viewed'
 
     def watch_activity(self, session, playing):
         """Record playback transitions and exclude paused time from viewing duration."""
@@ -818,7 +819,7 @@ class Explorer:
                 self.close_stream(session["worker"])
                 self.audit(session["user"], "watch_end", entry, session["channel"], self.watch_detail(session))
 
-    def watch(self, user, entry, channel, kind, worker, purpose="", media="", playback_range=None):
+    def watch(self, user, entry, channel, kind, worker, purpose="", media="", playback_range=None, position=None):
         token = str(uuid4())
         purpose = str(purpose or "").strip()[:128] or ("Live monitoring" if kind == "live" else "Recording review")
         self.active[token] = {"user": user, "entry": entry, "channel": channel,
@@ -826,8 +827,9 @@ class Explorer:
                               "playing_since": None, "played_seconds": 0,
                               "started_at": datetime.now(UTC).isoformat(), "purpose": purpose,
                               "media": str(media)[:100], "worker": worker,
-                              "playback_range": playback_range}
-        self.audit(user, "watch_start", entry, channel, f"{kind} · {purpose}" + (f" · {media}" if media else ""))
+                              "playback_range": playback_range, "position": position.isoformat() if position else None}
+        self.audit(user, "watch_start", entry, channel, f"{kind} · {purpose}" + (f" · {media}" if media else "")
+                   + (f" · Position {position.isoformat()}" if position else ""))
         from homeassistant.helpers.event import async_call_later
 
         @callback
@@ -939,8 +941,22 @@ class Explorer:
         moment = parse_time(timestamp)
         if not bounds[0] <= moment < bounds[1]:
             raise ValueError("Playback position is outside the session")
+        session["position"] = moment.isoformat()
         self.audit(user, "watch_seek", session["entry"], session["channel"],
                    f"{moment.isoformat()} · {session['purpose']}")
+
+    @staticmethod
+    def report_position(session, timestamp):
+        """Store the last reported playback position within the authorized recording."""
+        bounds = session.get("playback_range")
+        if session["kind"] != "playback" or not bounds or not isinstance(timestamp, str) or len(timestamp) > 64:
+            return
+        try:
+            moment = parse_time(timestamp)
+        except (ValueError, TypeError, OverflowError):
+            return
+        if bounds[0] <= moment < bounds[1]:
+            session["position"] = moment.isoformat()
 
 
 class ExplorerView(HomeAssistantView):
@@ -1046,6 +1062,7 @@ class ExplorerView(HomeAssistantView):
                 ex.prune()
                 active = [{"user": s["user"].name, "entry": s["entry"], "channel": s["channel"],
                            "kind": s["kind"], "purpose": s["purpose"], "started": s["started_at"],
+                           "position": s.get("position"),
                            "playing": s.get("playing_since") is not None, "viewing": ex.watch_detail(s)}
                           for s in ex.active.values()]
                 cameras = []
@@ -1085,6 +1102,7 @@ class ExplorerView(HomeAssistantView):
                                      request.remote, session["entry"]):
                         raise web.HTTPForbidden()
                     session["seen"] = monotonic()
+                    ex.report_position(session, body.get("position"))
                     if isinstance(body.get("playing"), bool):
                         ex.watch_activity(session, body["playing"])
                 return web.json_response({"ok": True})
@@ -1408,7 +1426,8 @@ class ExplorerView(HomeAssistantView):
                         raise
                     media = f"{playback_from.isoformat()} – {end.isoformat()}"
                     token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"),
-                                     media, playback_range=(playback_from, end))
+                                     media, playback_range=(playback_from, end),
+                                     position=parse_time(body["eventTime"]) if body.get("eventTime") else playback_from)
                     return web.json_response({"url": ex.stream_url(token), "token": token,
                                               "playbackStart": playback_from.isoformat(),
                                               "offset": max(0, (parse_time(body["eventTime"]) - playback_from).total_seconds())

@@ -2182,9 +2182,12 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   reportPlayback(token, playing) {
+    const time = this.playbackBufferToken === token && Number.isFinite(this.playbackOrigin) && this.video
+      ? this.playbackOrigin + this.video.currentTime * 1000 : NaN;
+    const position = Number.isFinite(time) && Math.abs(time) < 8640000000000000 ? new Date(time).toISOString() : undefined;
     this.playbackReports = (this.playbackReports || Promise.resolve()).catch(() => {}).then(() => {
       if (this.token !== token) return;
-      return this.api("heartbeat", {token, playing});
+      return this.api("heartbeat", {token, playing, position});
     }).catch(() => {
       if (this.token === token) this.endWatch();
     });
@@ -2555,7 +2558,8 @@ class HikAssistantPanel extends HTMLElement {
     this.activeViewers.replaceChildren();
     if (!active.length) this.el("p", "No active viewing sessions.", this.activeViewers);
     for (const s of active) this.el("p", [s.user, this.cameraName(s.entry, s.channel),
-      s.playing ? "Playing" : "Paused or loading", s.started, s.viewing].join(" · "), this.activeViewers);
+      s.playing ? "Playing" : "Paused or loading", s.started, s.viewing,
+      s.position ? `Last position ${new Date(s.position).toLocaleString()}` : ""].filter(Boolean).join(" · "), this.activeViewers);
   }
   async loadActivity() {
     const data = await this.api("audit_page", {offset:this.auditOffset, limit:100, query:this.auditQuery.value});

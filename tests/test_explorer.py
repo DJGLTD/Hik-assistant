@@ -63,6 +63,7 @@ def test_buffered_seek_audit_checks_owner_permission_and_range():
         "local_networks": ["192.168.1.0/24"], "users": {
             "alice": {"rec:1": {"local": ["playback"], "remote": []}}}}})
     explorer.Explorer.record_seek(ex, user, "token", "192.168.1.5", "2026-01-01T12:03:00Z")
+    assert session["position"] == "2026-01-01T12:03:00+00:00"
     ex.audit.assert_called_once_with(user, "watch_seek", "rec", 1,
                                      "2026-01-01T12:03:00+00:00 · Incident review")
     with pytest.raises(explorer.web.HTTPForbidden):
@@ -76,6 +77,18 @@ def test_buffered_seek_audit_checks_owner_permission_and_range():
     with pytest.raises(explorer.web.HTTPForbidden):
         explorer.Explorer.record_seek(ex, user, "token", "192.168.1.5", start.isoformat())
     assert ex.audit.call_count == 1
+
+
+def test_reported_playback_position_stays_within_recording():
+    session = {"kind": "playback", "playback_range": (parse_time("2026-01-01T12:00:00Z"),
+                                                    parse_time("2026-01-01T12:10:00Z"))}
+    explorer.Explorer.report_position(session, "2026-01-01T12:03:00Z")
+    for invalid in (None, "bad", "2026-01-01T12:10:00Z", "2026-01-01T11:59:59Z", "2026-01-01T12:03:00"):
+        explorer.Explorer.report_position(session, invalid)
+        assert session["position"] == "2026-01-01T12:03:00+00:00"
+    session["kind"] = "live"
+    explorer.Explorer.report_position(session, "2026-01-01T12:04:00Z")
+    assert session["position"] == "2026-01-01T12:03:00+00:00"
 
 
 @pytest.mark.parametrize(("code", "message"), [
