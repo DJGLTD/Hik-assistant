@@ -8,7 +8,13 @@ If the original Hikvision Next integration is already configured, the Home Assis
 
 Add this repository as a custom **Integration** repository in HACS, install Hik Assistant and restart Home Assistant. For manual installation copy `custom_components/hikvision_next` into your Home Assistant configuration directory. Remove any competing installation of Hikvision Next first. Existing config entries use the same domain.
 
-The published versions are prereleases. Enable **Show beta versions** in the HACS integration download dialog to select one.
+Releases use three single-digit components, such as `1.1.2`. Older beta tags remain available for existing installations.
+
+## Versioning
+
+Each component ranges from 0 to 9. Patch increments carry into the next component, so `1.2.9` becomes `1.3.0` and `1.9.9` becomes `2.0.0`. The sequence ends at `9.9.9` and never wraps. There are 1,000 combinations including `0.0.0`.
+
+Use `python scripts/version.py bump` to increment the patch, or pass `minor` or `major` to increment that component and reset the lower ones. Run `python scripts/version.py check` to validate the manifest. Release tags must match the manifest exactly, for example `v1.1.2`. CI enforces both rules.
 
 Add the integration under Settings → Devices & services. The **Hik Assistant** sidebar opens the explorer. The NVR must have ISAPI enabled and the configured account must have the relevant search, playback and live-view permissions. Device capabilities and firmware vary.
 
