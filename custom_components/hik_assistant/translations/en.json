@@ -143,6 +143,9 @@
           "verification_code": "Stream verification code",
           "presence_entities": "Presence entities",
           "notify_service": "Mobile notification service",
+          "notification_channels": "Notification cameras",
+          "notification_events": "Notification event types",
+          "notification_cooldown": "Repeat alert cooldown (seconds)",
           "configure_camera_codes": "Configure a camera verification code"
         }
       },

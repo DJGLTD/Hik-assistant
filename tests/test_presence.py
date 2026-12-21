@@ -43,9 +43,9 @@ async def test_notification_targets_only_configured_service(presence, service, e
     entry = SimpleNamespace(entry_id="entry", options={
         "presence_entities": ["person.a"], "notify_service": service,
     }, async_on_unload=Mock())
-    setup_presence(hass, entry, SimpleNamespace())
+    setup_presence(hass, entry, SimpleNamespace(get_camera_by_id=lambda _: None))
     listener = hass.bus.async_listen.call_args.args[1]
-    await listener(SimpleNamespace(data={"entry_id": "entry", "event_id": "motion"}))
+    await listener(SimpleNamespace(data={"entry_id": "entry", "channel_id": 1, "event_id": "motion"}))
     if expected:
         assert hass.services.async_call.await_args.args[:2] == ("notify", "mobile_app_test")
         assert hass.services.async_call.await_count == 1
@@ -95,4 +95,26 @@ async def test_notification_falls_back_when_recorded_frame_unavailable(monkeypat
     }))
     payload = hass.services.async_call.await_args.args[2]
     assert payload["data"]["image"].endswith("/token")
+    assert payload["data"]["attachment"] == {"url": payload["data"]["image"], "content-type": "jpeg"}
     assert "view=playback" in payload["data"]["url"]
+
+
+async def test_notification_filters_and_cooldown():
+    """Only selected camera events are delivered, with repeats suppressed."""
+    hass = SimpleNamespace(
+        states=SimpleNamespace(get=lambda _: SimpleNamespace(state="not_home")),
+        bus=SimpleNamespace(async_listen=Mock(return_value=lambda: None)),
+        services=SimpleNamespace(async_call=AsyncMock()), data={},
+    )
+    device = SimpleNamespace(get_camera_by_id=lambda _: None)
+    entry = SimpleNamespace(entry_id="entry", domain="hik_assistant", options={
+        "presence_entities": ["person.a"], "notify_service": "notify.mobile_app_test",
+        "notification_channels": ["2"], "notification_events": ["fielddetection"],
+        "notification_cooldown": 30,
+    }, async_on_unload=Mock())
+    setup_presence(hass, entry, device)
+    listener = hass.bus.async_listen.call_args.args[1]
+    for channel, event_id in [(1, "fielddetection"), (2, "motiondetection"),
+                              (2, "fielddetection"), (2, "fielddetection")]:
+        await listener(SimpleNamespace(data={"entry_id": "entry", "channel_id": channel, "event_id": event_id}))
+    assert hass.services.async_call.await_count == 1
