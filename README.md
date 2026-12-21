@@ -25,7 +25,7 @@ type: custom:hik-assistant-camera
 entity: camera.your_hik_camera
 ```
 
-The custom card is loaded automatically with the integration. Home Assistant's native more-info live player can remain on “Connecting” because native stream tokens cannot enforce the per-user policy. Use the custom card or sidebar for controlled viewing.
+The custom card is loaded automatically with the integration. Native Home Assistant camera cards, device previews and the more-info player also use the camera integration. Select the camera entity in a Picture Entity card and set its camera view to Live for continuous video. No custom card or stream URL is required. H.265 streams are converted to H.264 for browser playback using Home Assistant's FFmpeg integration.
 
 * Select a recorder and channel, then a time range of up to 24 hours. **AcuSeek status** reads the recorder's consent state, advertised search limits and assigned analysis engines.
 * **Event frames** lists indexed events for the selected camera. Select a frame, choose a target type and drag a rectangle to search for similar targets. This requires both playback and AcuSearch permission on the source camera, and Home Assistant's FFmpeg integration.
@@ -58,7 +58,7 @@ Administrators receive full access automatically. Other users see no cameras unt
 ```
 
 
-Camera and snapshot entities are hidden from automatic Home Assistant dashboards by default. Existing entities are hidden once during the upgrade and can be unhidden in the entity registry. Authenticated native camera previews require the same `live` permission as the panel. Token-only requests and native stream URLs are blocked because they cannot enforce per-user access. Use the Hik Assistant sidebar for live video and playback. Existing `enforce_panel_only` settings are no longer used.
+Native camera entities are available in the Home Assistant entity picker. The integration restores camera visibility once for entities it previously hid and preserves user-hidden entities. Snapshot entities remain unchanged. Native previews and live streams require the same `live` permission as the panel. Native HLS uses user-bound signed URLs and checks the policy on each request. Token-only requests are blocked. Existing `enforce_panel_only` settings are no longer used.
 
 Local access uses the HTTP peer address as interpreted by Home Assistant. Configure trusted proxies correctly and avoid treating a proxy address as a local client. Home Assistant can still expose entity names and metadata through its own APIs. Other integrations and direct NVR access remain outside this policy. Activity records panel sessions, searches and authenticated native snapshots. Protect the stored audit history, which includes search text and plate labels.
 

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from homeassistant.components.camera import Camera, CameraEntityFeature
+from homeassistant.components.http.auth import async_sign_path
 from homeassistant.components.http.const import KEY_HASS_USER
+from homeassistant.components.websocket_api import current_connection
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -30,6 +34,30 @@ def native_live_user(hass, device, channel):
     return user
 
 
+class NativeHlsStream:
+    """Expose a user-bound HLS session to Home Assistant's camera player."""
+
+    def __init__(self, hass, explorer, token, refresh_token_id):
+        self.hass = hass
+        self.explorer = explorer
+        self.token = token
+        self.refresh_token_id = refresh_token_id
+
+    def add_provider(self, fmt):
+        if fmt != "hls":
+            raise ValueError("Only HLS is supported")
+
+    async def start(self):
+        """The explorer has already started the stream worker."""
+
+    def endpoint_url(self, fmt):
+        self.add_provider(fmt)
+        return async_sign_path(
+            self.hass, self.explorer.stream_url(self.token), timedelta(hours=12),
+            refresh_token_id=self.refresh_token_id,
+        )
+
+
 async def async_setup_entry(
     hass: HomeAssistant, entry: HikvisionConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
@@ -49,7 +77,6 @@ class HikvisionCamera(Camera):
     """An implementation of a Hikvision IP camera."""
 
     _attr_supported_features: CameraEntityFeature = CameraEntityFeature.STREAM
-    _attr_entity_registry_visible_default = False
 
     def __init__(
         self,
@@ -92,7 +119,26 @@ class HikvisionCamera(Camera):
             await stream.stop()
 
     async def async_create_stream(self):
-        return None
+        """Create a native player session with the requesting user's permissions."""
+        from .explorer import permitted
+
+        connection = current_connection.get()
+        request = current_request.get()
+        explorer = self.hass.data.get(f"{DOMAIN}_explorer")
+        entry = self.device.entry
+        if (not connection or not request or not explorer or not entry
+                or not connection.user.is_active or not permitted(
+                    explorer.data["policy"], connection.user, self.channel_id,
+                    "live", request.remote, entry.entry_id)):
+            return None
+        source = await self.device.async_stream_source(self.stream_info, self.channel_id)
+        codec = str(self.stream_info.codec).lower()
+        worker = await explorer.play(source, transcode=codec in (
+            "h265", "h.265", "hevc", "h265+", "h.265+"))
+        token = explorer.watch(connection.user, entry.entry_id, self.channel_id, "live",
+                               worker, "Home Assistant camera player")
+        explorer.active[token]["native"] = True
+        return NativeHlsStream(self.hass, explorer, token, connection.refresh_token_id)
 
     async def async_camera_image(self, width: int | None = None, height: int | None = None) -> bytes | None:
         """Return a still image response from the camera."""

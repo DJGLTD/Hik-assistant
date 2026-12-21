@@ -74,7 +74,50 @@ async def test_native_preview_requires_user_and_channel_permission(hass, init_in
     assert await snapshot.async_image() is None
     assert await entity.async_create_stream() is None
     registry = er.async_get(hass)
-    assert registry.async_get(entity.entity_id).hidden_by == er.RegistryEntryHider.INTEGRATION
+    assert registry.async_get(entity.entity_id).hidden_by is None
+
+
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+async def test_native_stream_is_user_bound(hass, init_integration, monkeypatch):
+    """Native camera players obtain a session only with live permission."""
+    from custom_components.hikvision_next import camera
+
+    entity = get_camera_from_entity_id(hass, "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101")
+    user = SimpleNamespace(id="alice", name="Alice", is_admin=False, is_active=True)
+    request = SimpleNamespace(remote="203.0.113.1")
+    connection = SimpleNamespace(user=user, refresh_token_id="refresh")
+    monkeypatch.setattr(camera, "current_connection", SimpleNamespace(get=lambda: connection))
+    monkeypatch.setattr(camera, "current_request", SimpleNamespace(get=lambda: request))
+    ex = hass.data["hikvision_next_explorer"]
+    source = AsyncMock(return_value="rtsp://127.0.0.1/test")
+    play = AsyncMock(return_value=object())
+    monkeypatch.setattr(entity.device, "async_stream_source", source)
+    monkeypatch.setattr(ex, "play", play)
+    assert await entity.async_create_stream() is None
+    source.assert_not_awaited()
+    ex.data["policy"]["users"] = {"alice": {f"{init_integration.entry_id}:1": {"remote": ["live"]}}}
+    stream = await entity.async_create_stream()
+    assert isinstance(stream, camera.NativeHlsStream)
+    assert ex.active[stream.token]["user"] == user
+    assert ex.active[stream.token]["native"]
+    assert stream.refresh_token_id == "refresh"
+    play.assert_awaited_once()
+
+
+def test_native_playlist_signs_resources_and_removes_low_latency_tags():
+    """Native playlists use individually signed full segments."""
+    from custom_components.hikvision_next.explorer import native_playlist
+
+    playlist = ('#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n'
+                '#EXT-X-PART:DURATION=0.5,URI="./segment/1.0.m4s"\n'
+                '#EXT-X-PRELOAD-HINT:TYPE=PART,URI="./segment/1.1.m4s"\n'
+                '#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n'
+                '#EXTINF:2,\n./segment/1.m4s\nplaylist.m3u8\n')
+    result = native_playlist(playlist, "abc", lambda path: path + "?signed")
+    assert 'URI="/api/hikvision_next/stream/abc/init.mp4?signed"' in result
+    assert "/api/hikvision_next/stream/abc/segment/1.m4s?signed" in result
+    assert "/api/hikvision_next/stream/abc/playlist.m3u8?signed" in result
+    assert "#EXT-X-PART" not in result and "#EXT-X-SERVER-CONTROL" not in result
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)

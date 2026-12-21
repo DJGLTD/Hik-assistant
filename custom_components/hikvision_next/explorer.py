@@ -16,7 +16,7 @@ from xml.etree import ElementTree as ET
 from aiohttp import web
 from homeassistant.components import panel_custom
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig
-from homeassistant.components.http.const import KEY_HASS_USER
+from homeassistant.components.http.const import KEY_HASS_REFRESH_TOKEN_ID, KEY_HASS_USER
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
@@ -1251,6 +1251,27 @@ class ExplorerSnapshotView(HomeAssistantView):
         return web.Response(body=ref["image"], content_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
+def native_playlist(text, token, sign):
+    """Convert an HA playlist to signed, permission-checked full segments."""
+    resource = r"(?:\./)?(?:playlist\.m3u8|init\.mp4|segment/\d+(?:\.\d+)?\.m4s)"
+
+    def signed(path):
+        path = path.removeprefix("./")
+        return sign(f"/api/hikvision_next/stream/{token}/{path}")
+
+    lines = []
+    for line in text.splitlines():
+        if line.startswith(("#EXT-X-PART:", "#EXT-X-PART-INF:", "#EXT-X-SERVER-CONTROL:",
+                            "#EXT-X-PRELOAD-HINT:", "#EXT-X-RENDITION-REPORT:")):
+            continue
+        if re.fullmatch(resource, line):
+            line = signed(line)
+        elif line.startswith("#EXT-X-MAP:"):
+            line = re.sub(r'URI="(' + resource + r')"', lambda m: f'URI="{signed(m[1])}"', line)
+        lines.append(line)
+    return "\n".join(lines) + "\n"
+
+
 class ExplorerStreamView(HomeAssistantView):
     """Serve HLS only to the authenticated user who opened the session."""
 
@@ -1291,6 +1312,18 @@ class ExplorerStreamView(HomeAssistantView):
         session["seen"] = monotonic()
         await session["worker"].start()
         response = await view.handle(request, session["worker"], sequence, part)
+        if session.get("native") and resource.endswith(".m3u8") and response.status == 200:
+            from homeassistant.components.http.auth import async_sign_path
+
+            refresh_id = request.get(KEY_HASS_REFRESH_TOKEN_ID)
+            if not refresh_id:
+                raise web.HTTPForbidden()
+            playlist = native_playlist(response.body.decode(), token, lambda path: async_sign_path(
+                ex.hass, path, timedelta(hours=12), refresh_token_id=refresh_id))
+            response = web.Response(text=playlist, content_type="application/vnd.apple.mpegurl")
+        if session.get("native") and resource.startswith("segment/") and response.status == 200:
+            if session.get("playing_since") is None:
+                ex.watch_activity(session, True)
         response.headers["Cache-Control"] = "no-store"
         return response
 
