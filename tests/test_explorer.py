@@ -53,6 +53,16 @@ def test_unknown_user_defaults_to_admin_only():
     assert permitted({}, SimpleNamespace(id="a", is_admin=True), 1, "live", "127.0.0.1")
 
 
+def test_event_history_uses_playback_permission_independently_of_intelligent_search():
+    user = SimpleNamespace(id="alice", is_admin=False)
+    policy = {"users": {"alice": {"rec:1": {"remote": ["playback"]}}}}
+    for action in ("events", "viewer_events", "access_revision", "access_events", "access_frame"):
+        assert permitted(policy, user, 1, explorer.ACTION_PERMISSIONS[action], "203.0.113.1", "rec")
+        assert not permitted(policy, user, 2, explorer.ACTION_PERMISSIONS[action], "203.0.113.1", "rec")
+    assert not permitted(policy, user, 1, explorer.ACTION_PERMISSIONS["capture"], "203.0.113.1", "rec")
+    assert not permitted(policy, user, 1, explorer.ACTION_PERMISSIONS["search"], "203.0.113.1", "rec")
+
+
 def test_buffered_seek_audit_checks_owner_permission_and_range():
     user = SimpleNamespace(id="alice", is_admin=False)
     start = parse_time("2026-01-01T12:00:00Z")

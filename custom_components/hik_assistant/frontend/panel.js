@@ -990,15 +990,15 @@ class HikAssistantPanel extends HTMLElement {
       }
     });
     else this.badge.textContent = "Live access unavailable";
-    if (camera.permissions.includes("acusearch") && camera.permissions.includes("playback"))
+    if (camera.permissions.includes("playback"))
       this.el("p", "Loading event history…", this.eventList);
-    if (camera.permissions.includes("acusearch") && camera.permissions.includes("playback"))
+    if (camera.permissions.includes("playback"))
       this.loadViewerEvents(entry, channel).catch(() => {
         if (this.entry.value === entry && Number(this.channel.value) === channel)
           this.el("p", "Event history is currently unavailable.", this.eventList);
       });
-    else this.el("p", "Event history requires search and playback access.", this.eventList);
-    if (camera.permissions.includes("acusearch") && camera.permissions.includes("playback")) {
+    else this.el("p", "Event history requires playback access.", this.eventList);
+    if (camera.permissions.includes("playback")) {
       let ticks = 0, refreshing = false;
       this.accessEventTimer = setInterval(async () => {
         if (!this.isConnected || this.viewer.hidden) return clearInterval(this.accessEventTimer);
@@ -1076,7 +1076,7 @@ class HikAssistantPanel extends HTMLElement {
     this.updateTimelineLabel();
     this.renderTimeline();
     const camera = this.devices?.find(d => d.id === entry)?.cameras.find(c => c.id === channel);
-    if (camera?.permissions.includes("acusearch")) {
+    if (camera?.permissions.includes("playback")) {
       const events = await this.api("viewer_events", {entry, channel, start:start.toISOString(), end:end.toISOString()}).catch(() => null);
       if (this.entry.value !== entry || Number(this.channel.value) !== channel || this.timelineDate.value !==
           `${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,"0")}-${String(start.getDate()).padStart(2,"0")}`) return;

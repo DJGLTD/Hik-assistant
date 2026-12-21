@@ -65,6 +65,28 @@ test("camera workspace and navigation", async ({page}, info) => {
   expect(errors).toEqual([]);
 });
 
+test("playback users can review event history without AcuSearch", async ({page}) => {
+  await configureFixture(page);
+  const actions = [];
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const action = route.request().postDataJSON()?.action;
+    actions.push(action);
+    if (action !== "devices") return route.continue();
+    const response = await route.fetch();
+    const data = await response.json();
+    for (const device of data.devices) for (const camera of device.cameras)
+      camera.permissions = camera.permissions.filter(p => p !== "acusearch");
+    await route.fulfill({response, json:data});
+  });
+  await page.goto("/hik-assistant");
+  await expect(page.locator(".camera-tile img[src]").first()).toBeVisible({timeout:30000});
+  await page.getByRole("button", {name:"View North entrance live"}).click();
+  await expect.poll(() => actions.includes("viewer_events")).toBe(true);
+  await expect(page.locator(".viewer-event").first()).toBeVisible();
+  await page.locator(".toolbar").getByRole("button", {name:"Playback", exact:true}).click();
+  await expect(page.getByRole("group", {name:/Recording timeline/})).toBeVisible();
+});
+
 test("live view, playback timeline and camera switching", async ({page}, info) => {
   const seeks = [];
   page.on("request", request => {

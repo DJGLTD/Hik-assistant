@@ -61,7 +61,7 @@ Linked events appear in the camera's event history and as orange markers and a b
 
 Hik Assistant retains up to 5,000 paired event summaries for 30 days, including across Home Assistant restarts. Removing a link immediately hides its events from that camera. Recorded images have a separate bounded cache.
 
-The bridge reads AK's retained Home Assistant event history and requires an AK version that provides its `access_history` store. Event availability follows AK's retention settings. The dashboards remain independent and no access credentials or raw access logs are copied into Hik Assistant. Viewing linked events and images requires the camera's `acusearch` and `playback` permissions. Only administrators can change links.
+The bridge reads AK's retained Home Assistant event history and requires an AK version that provides its `access_history` store. Event availability follows AK's retention settings. The dashboards remain independent and no access credentials or raw access logs are copied into Hik Assistant. Viewing camera event history and linked access events requires the camera's `playback` permission. Searching a recorded image for similar targets also requires `acusearch`. Only administrators can change links.
 
 Recorded JPEGs are stored locally in Home Assistant, bounded to 100 images and 32 MiB of encoded data. Background capture checks every five seconds after a 15-second indexing delay and limits concurrent recorder requests. The live viewer checks for linked events every ten seconds and refreshes recorder events each minute. Removing a link stops future capture and hides its events. Previously captured images remain in the bounded cache until evicted.
 

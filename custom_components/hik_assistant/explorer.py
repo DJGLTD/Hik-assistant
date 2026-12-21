@@ -30,6 +30,15 @@ from .search_jobs import SearchBusyError, SearchJobs
 
 _LOGGER = logging.getLogger(__name__)
 PERMISSIONS = {"live", "playback", "anpr", "acusearch", "acuseek", "mark", "ptz"}
+ACTION_PERMISSIONS = {
+    "seek": "acuseek", "seek_status": "acuseek", "seek_examples": "acuseek",
+    "search": "acusearch", "search_status": "acusearch", "capture": "acusearch",
+    "events": "playback", "viewer_events": "playback", "access_revision": "playback",
+    "access_events": "playback", "access_frame": "playback", "recordings": "playback", "play": "playback",
+    "stream_status": "live", "live": "live", "native_live": "live",
+    "plates": "anpr", "marks": "anpr", "mark": "mark", "nvr_mark": "mark", "mark_and_nvr": "mark",
+    "ptz": "ptz", "ptz_status": "ptz", "ptz_preset": "ptz",
+}
 PREVIEW_INTERVAL = 3600
 SEARCH_RESULT_LIMIT = 5000
 
@@ -1177,14 +1186,7 @@ class ExplorerView(HomeAssistantView):
             camera = device.get_camera_by_id(channel)
             if not camera:
                 raise ValueError("Unknown channel")
-            permission = {"seek": "acuseek", "seek_status": "acuseek", "seek_examples": "acuseek", "search": "acusearch",
-                          "stream_status": "live",
-                          "search_status": "acusearch",
-                          "viewer_events": "acusearch", "access_revision": "acusearch",
-                          "events": "acusearch", "access_events": "acusearch", "access_frame": "acusearch", "capture": "acusearch", "plates": "anpr",
-                          "mark": "mark", "nvr_mark": "mark", "mark_and_nvr": "mark", "marks": "anpr", "recordings": "playback",
-                          "play": "playback", "live": "live", "native_live": "live", "ptz": "ptz",
-                          "ptz_status": "ptz", "ptz_preset": "ptz"}.get(action)
+            permission = ACTION_PERMISSIONS.get(action)
             if not permitted(ex.data["policy"], user, channel, permission, request.remote, entry.entry_id):
                 raise web.HTTPForbidden()
             if action == "stream_status":
