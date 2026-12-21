@@ -18,7 +18,11 @@ async function capture(page, name, project) {
 
 test("camera workspace and navigation", async ({page}, info) => {
   const errors = [];
-  page.on("pageerror", e => errors.push(String(e)));
+  page.on("pageerror", e => {
+    // Home Assistant can supersede a browser View Transition during navigation.
+    if (e.name === "AbortError" && /Transition was skipped|New ViewTransition started/i.test(e.message)) return;
+    errors.push(String(e));
+  });
   await openPanel(page);
   await expect(page.locator(".camera-tile")).toHaveCount(4);
   await expect(page.getByRole("button",{name:"Cameras",exact:true})).toHaveAttribute("aria-pressed","true");
