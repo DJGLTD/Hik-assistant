@@ -32,6 +32,8 @@ Recorded JPEGs are stored locally in Home Assistant, bounded to 100 images and 3
 
 The sidebar opens a camera grid grouped by recorder. Tiles show authenticated JPEG previews refreshed hourly, with the capture time displayed. Select a tile for live video, rotation, fullscreen, snapshots, event review and the recording timeline. Cameras that report PTZ support expose directional, zoom and preset controls to users with the separate `ptz` permission. Each directional command sends a stop command after a short movement. PTZ requires the recorder account to have control rights.
 
+If live video fails to start, the viewer retries with browser-compatible H.264 and then offers an explicitly labelled snapshot preview refreshed every few seconds. Snapshot preview has no audio. Use Stream format to retry video.
+
 Preview images are cached in Home Assistant memory and refreshed on startup and hourly. Live viewing and previews require `live` access. Event history requires `acusearch` and `playback` access. The search and access settings remain under **Search, ANPR and settings**.
 
 For a preview on a regular Home Assistant dashboard, add a **Hik Assistant Camera** card in the card picker and select a permitted camera. The card opens live view in Hik Assistant. Its preview uses the authenticated hourly snapshot cache and rechecks access every minute. YAML dashboards can also use:

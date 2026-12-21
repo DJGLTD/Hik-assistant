@@ -530,6 +530,7 @@ async def test_camera_preview_is_shared_and_refreshed_hourly(monkeypatch):
     entry = SimpleNamespace(entry_id="rec", runtime_data=device)
     ex = explorer.Explorer.__new__(explorer.Explorer)
     ex.preview_cache, ex.preview_locks, ex.ptz_locks = {}, {}, {}
+    ex.live_previews, ex.live_preview_locks = {}, {}
     first, second = await asyncio.gather(ex.preview(entry, 1), ex.preview(entry, 1))
     assert first == second and fetch.await_count == 1
     clock[0] += 3600
@@ -537,6 +538,23 @@ async def test_camera_preview_is_shared_and_refreshed_hourly(monkeypatch):
     assert fetch.await_count == 2
     ex.clear_previews("rec")
     assert not ex.preview_cache and not ex.preview_locks
+
+
+async def test_live_snapshots_are_fresh_and_shared(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(explorer, "monotonic", lambda: clock[0])
+    fetch = AsyncMock(return_value=b"\xff\xd8image")
+    camera = SimpleNamespace(streams=["main", "sub"])
+    device = SimpleNamespace(get_camera_by_id=lambda _: camera, get_camera_image=fetch)
+    entry = SimpleNamespace(entry_id="rec", runtime_data=device)
+    ex = explorer.Explorer.__new__(explorer.Explorer)
+    ex.live_previews, ex.live_preview_locks = {}, {}
+    first, second = await asyncio.gather(ex.live_snapshot(entry, 1), ex.live_snapshot(entry, 1))
+    assert first == second and fetch.await_count == 1
+    fetch.assert_awaited_once_with("sub", 1280, 720)
+    clock[0] += 3
+    await ex.live_snapshot(entry, 1)
+    assert fetch.await_count == 2
 
 
 async def test_ptz_stops_after_failed_command():

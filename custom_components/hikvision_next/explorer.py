@@ -521,6 +521,8 @@ class Explorer:
         self.active = {}
         self.images = {}
         self.snapshots = {}
+        self.live_previews = {}
+        self.live_preview_locks = {}
         self.plate_locks = {}
         self.preview_cache = {}
         self.preview_locks = {}
@@ -546,6 +548,24 @@ class Explorer:
             self.preview_cache[key] = (monotonic(), image, stamp)
             return image, stamp
 
+    async def live_snapshot(self, entry, channel):
+        """Share short-lived fresh snapshots between live viewers."""
+        key = (entry.entry_id, channel)
+        lock = self.live_preview_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            cached = self.live_previews.get(key)
+            if cached and monotonic() - cached[0] < 2:
+                return cached[1]
+            device = entry.runtime_data
+            camera = device.get_camera_by_id(channel)
+            if not camera or not camera.streams:
+                raise ValueError("Camera unavailable")
+            image = await asyncio.wait_for(device.get_camera_image(camera.streams[-1], 1280, 720), 15)
+            if not image or not image.startswith(b"\xff\xd8") or len(image) > 8 * 1024 * 1024:
+                raise ValueError("Invalid camera image")
+            self.live_previews[key] = (monotonic(), image)
+            return image
+
     async def refresh_previews(self, entry):
         """Refresh configured cameras sequentially to limit recorder load."""
         for camera in entry.runtime_data.cameras:
@@ -558,7 +578,8 @@ class Explorer:
 
     def clear_previews(self, entry_id):
         """Release cached images when a recorder is unloaded."""
-        for mapping in (self.preview_cache, self.preview_locks, self.ptz_locks):
+        for mapping in (self.preview_cache, self.preview_locks, self.ptz_locks,
+                        self.live_previews, self.live_preview_locks):
             for key in list(mapping):
                 if key[0] == entry_id:
                     mapping.pop(key, None)
@@ -1049,8 +1070,7 @@ class ExplorerView(HomeAssistantView):
                 if not camera.streams:
                     raise ValueError("No stream")
                 source = await device.async_stream_source(camera.streams[0], channel)
-                codec = str(camera.streams[0].codec).lower()
-                convert = bool(body.get("compatible")) and codec in ("h265", "h.265", "hevc", "h265+", "h.265+")
+                convert = bool(body.get("compatible"))
                 worker = await ex.play(source, transcode=convert)
                 ex.audit(user, action, entry.entry_id, channel)
                 token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"))
@@ -1221,6 +1241,18 @@ class ExplorerPreviewView(HomeAssistantView):
         config = ex.hass.config_entries.async_get_entry(entry)
         if not config or config.domain != DOMAIN or not getattr(config, "runtime_data", None):
             raise web.HTTPNotFound()
+        if request.query.get("fresh") == "1":
+            ex.prune()
+            token = request.headers.get("X-Hik-Session", "")
+            session = ex.active.get(token)
+            if (not session or session["user"].id != user.id or session["kind"] != "live"
+                    or session["entry"] != entry or session["channel"] != channel):
+                raise web.HTTPForbidden()
+            try:
+                image = await ex.live_snapshot(config, channel)
+            except Exception:
+                raise web.HTTPServiceUnavailable() from None
+            return web.Response(body=image, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
         try:
             image, stamp = await ex.preview(config, channel)
         except (ValueError, TimeoutError, httpx.HTTPError):
