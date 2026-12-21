@@ -311,14 +311,25 @@ async def test_text_search_collects_multiple_pages(monkeypatch):
     assert request.await_args_list[2].args[2]["searchResultPosition"] == 101
 
 
-@pytest.mark.parametrize("total,limited", [(500, False), (501, True)])
+@pytest.mark.parametrize("total,limited", [(5000, False), (5001, True)])
 async def test_text_search_reports_result_limit(monkeypatch, total, limited):
     request = AsyncMock(side_effect=[{"taskID": "task"},
         {"runStatus": "completed", "totalMatches": total, "matchResults": []},
-        *[{"matchResults": []} for _ in range(4)], {}])
+        *[{"matchResults": [{"channelID": 1}]} for _ in range(49)], {}])
     monkeypatch.setattr(explorer, "json_request", request)
     result = await explorer.text_search(object(), {"text": "person"})
     assert result["resultLimitReached"] is limited
+    assert result["resultLimit"] == 5000
+    assert request.await_args_list[-2].args[2]["searchResultPosition"] == 4901
+
+
+async def test_text_search_reports_missing_page(monkeypatch):
+    request = AsyncMock(side_effect=[{"taskID": "task"},
+        {"runStatus": "completed", "totalMatches": 201, "matchResults": []},
+        {"matchResults": []}, {}])
+    monkeypatch.setattr(explorer, "json_request", request)
+    result = await explorer.text_search(object(), {"text": "person"})
+    assert result["resultsIncomplete"] is True
 
 
 async def test_text_search_forwards_similarity_to_each_page(monkeypatch):
@@ -462,6 +473,33 @@ async def test_picture_search_uses_recorder_task_flow(kind, binary):
         result = await explorer.picture_search(device, ref, [1], start, start.replace(minute=1), 85)
     assert result["targetInfo"] == []
     assert calls[-1][0] == "DELETE"
+
+
+async def test_picture_search_collects_beyond_500_results():
+    import json
+
+    offsets = []
+    async def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"progress": 100})
+        if request.method == "DELETE":
+            return httpx.Response(200, json={"statusCode": 1})
+        body = json.loads(await request.aread())
+        if "searchResultPosition" not in body:
+            return httpx.Response(200, json={"taskID": "task"})
+        offset = body["searchResultPosition"]
+        offsets.append(offset)
+        return httpx.Response(200, json={"totalMatches": 501, "targetInfo": [{"channelID": 1}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(host="http://recorder", _session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        start = parse_time("2026-01-01T12:00:00Z")
+        result = await explorer.picture_search(device, {"path": "/picture?id=1", "target": {"type": "human"}},
+                                               [1], start, start.replace(minute=1))
+    assert offsets == [0, 100, 200, 300, 400, 500]
+    assert len(result["targetInfo"]) == 6
+    assert not result["resultLimitReached"]
 
 
 async def test_recorder_anpr_search_uses_event_index(monkeypatch):

@@ -10,6 +10,8 @@ Roboto with system fallbacks, compact headings, rounded surfaces and a consisten
 
 The recording timeline keeps its playhead at the centre. Drag the timeline to scrub and release to seek. Seeks within the current playback buffer move the video immediately without opening another recorder session. Buffered seeks are recorded in the activity log after the server verifies the session owner, playback permission and time range. Pinch in any direction, use the zoom buttons, or use the mouse wheel to change the time scale. Drag updates are rendered once per animation frame. Arrow keys seek and plus/minus zoom. Recording and event types use distinct colors with a text legend. PTZ is available in supported live views and hidden while reviewing recordings.
 
+Intelligent search renders results in batches of 50. The recorder adapter collects up to 5,000 matches and explains when the limit is reached or the recorder stops returning pages early.
+
 ## Screenshots
 
 All footage below is synthetic and the Home Assistant instance is an isolated test fixture.
@@ -63,7 +65,7 @@ The existing backend and API contracts remain unchanged. This branch can be reve
 - `frontend/camera-card.js` corrects the HLS latency configuration used by the card.
 - `tests/ui/`, `playwright.config.cjs` and npm files provide the isolated browser fixture and test suite.
 - `tests/test_camera_card.cjs` checks the corrected HLS settings.
-- The manifest version is 1.8.4. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
+- The manifest version is 1.8.5. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
 
 ## Tooling
 

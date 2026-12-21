@@ -175,12 +175,18 @@ test("intelligent search explains truncated results", async ({page}, info) => {
   await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
   await page.locator("hik-assistant-panel").evaluate(async panel => {
     panel.searchChannels.options[0].selected = true;
-    panel.backgroundSearch = async () => ({result:{resultLimitReached:true, matchResults:[]}});
+    panel.backgroundSearch = async () => ({result:{resultLimitReached:true, resultLimit:5000,
+      matchResults:Array.from({length:65}, (_, i) => ({channelID:1, time:`2026-01-01T12:00:${String(i%60).padStart(2,"0")}Z`}))}});
     await panel.search("seek");
   });
-  await expect(page.getByRole("status").filter({hasText:"Showing the first 500 results"})).toBeVisible();
-  await page.getByRole("status").filter({hasText:"Showing the first 500 results"}).scrollIntoViewIfNeeded();
+  const notice = page.getByRole("status").filter({hasText:"Showing up to 5000 results"});
+  await expect(notice).toBeVisible();
+  await notice.scrollIntoViewIfNeeded();
   await capture(page, "ha-search-limit", info.project.name);
+  await expect(page.getByText("Load more results (50 of 65)")).toBeVisible();
+  await page.getByRole("button", {name:"Load more results (50 of 65)"}).click();
+  await expect(page.getByRole("button", {name:/Load more results/})).toBeHidden();
+  await expect(page.locator(".cards article")).toHaveCount(65);
 });
 
 test("dark theme and immersive controls", async ({page}, info) => {

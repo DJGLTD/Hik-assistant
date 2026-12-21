@@ -1833,16 +1833,30 @@ class HikAssistantPanel extends HTMLElement {
     } else {
       if (action === "seek" || action === "search") {
         if (items?.resultLimitReached) {
-          const notice = this.el("p", "Showing the first 500 results. Narrow the time range or camera selection to see more.", this.results);
+          const notice = this.el("p", `Showing up to ${items.resultLimit || 500} results. Narrow the time range or camera selection to see more.`, this.results);
+          notice.setAttribute("role", "status");
+        }
+        if (items?.resultsIncomplete) {
+          const notice = this.el("p", "The recorder stopped returning results before the search finished. Try a narrower search.", this.results);
           notice.setAttribute("role", "status");
         }
         const cards = this.el("div", undefined, this.results);
         cards.className = "cards";
+        const matches = [];
         const collect = value => {
           if (!value || typeof value !== "object") return;
           const token = value.image?.previewToken || value.previewToken;
           const stamp = value.time || value.startTime || value.picTime || value.captureTime;
           if (!Array.isArray(value) && value.channelID != null && (token || stamp)) {
+            matches.push(value);
+            return;
+          }
+          Object.values(value).forEach(collect);
+        };
+        collect(items);
+        const renderCard = value => {
+            const token = value.image?.previewToken || value.previewToken;
+            const stamp = value.time || value.startTime || value.picTime || value.captureTime;
             const card = this.el("article", undefined, cards);
             const channel = Number(value.channelID || value.channel || selectedChannel);
             this.el("p", [stamp, value.targetType, `Camera ${channel}`,
@@ -1871,15 +1885,22 @@ class HikAssistantPanel extends HTMLElement {
                 await this.search("search");
               });
             }
-            return;
-          }
-          Object.values(value).forEach(collect);
         };
-        collect(items);
+        let shown = 0;
+        const more = this.button(this.results, "Load more results", () => renderBatch());
+        const renderBatch = () => {
+          const end = Math.min(shown + 50, matches.length);
+          while (shown < end) renderCard(matches[shown++]);
+          more.hidden = shown >= matches.length;
+          more.textContent = `Load more results (${shown} of ${matches.length})`;
+        };
+        renderBatch();
       }
       const details = this.el("details", undefined, this.results);
       this.el("summary", "Device results", details);
-      this.el("pre", JSON.stringify(items, null, 2), details);
+      details.addEventListener("toggle", () => {
+        if (details.open && !details.querySelector("pre")) this.el("pre", JSON.stringify(items, null, 2), details);
+      });
     }
   }
   async loadImage(img, token, kind = "image") {

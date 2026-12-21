@@ -31,6 +31,7 @@ from .search_jobs import SearchBusyError, SearchJobs
 _LOGGER = logging.getLogger(__name__)
 PERMISSIONS = {"live", "playback", "anpr", "acusearch", "acuseek", "mark", "ptz"}
 PREVIEW_INTERVAL = 3600
+SEARCH_RESULT_LIMIT = 5000
 
 
 def ptz_payload(pan=0, tilt=0, zoom=0):
@@ -551,7 +552,7 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
             raise DeviceSearchError("Recorder picture search did not finish within three minutes.")
         combined = None
         result_path = path + (f"/result/{task_id}" if kind == "vehicle" else "/result")
-        for offset in range(0, 500, 100):
+        for offset in range(0, SEARCH_RESULT_LIMIT, 100):
             query = {"format": "json"}
             if kind == "face":
                 query["taskID"] = str(task_id)
@@ -566,10 +567,14 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
                     combined["targetInfo"] = combined.pop("targets")
             else:
                 combined.setdefault("targetInfo", []).extend(page.get("targetInfo", page.get("targets", [])) or [])
+            if not (page.get("targetInfo") or page.get("targets")):
+                combined["resultsIncomplete"] = offset < int(combined.get("totalMatches", 0))
+                break
             if offset + 100 >= int(page.get("totalMatches", 0)):
                 break
         if combined is not None:
-            combined["resultLimitReached"] = int(combined.get("totalMatches", 0)) > 500
+            combined["resultLimitReached"] = int(combined.get("totalMatches", 0)) > SEARCH_RESULT_LIMIT
+            combined["resultLimit"] = SEARCH_RESULT_LIMIT
         return combined
     finally:
         with suppress(Exception):
@@ -1825,11 +1830,15 @@ async def text_search(device, payload, similarity=60):
                 if result.get("runStatus") == "completed" or result.get("progress") == 100:
                     if result.get("matchResults") is None:
                         result["matchResults"] = []
-                    result["resultLimitReached"] = int(result.get("totalMatches", 0)) > 500
-                    for position in range(101, min(int(result.get("totalMatches", 0)), 500) + 1, 100):
+                    result["resultLimitReached"] = int(result.get("totalMatches", 0)) > SEARCH_RESULT_LIMIT
+                    result["resultLimit"] = SEARCH_RESULT_LIMIT
+                    for position in range(101, min(int(result.get("totalMatches", 0)), SEARCH_RESULT_LIMIT) + 1, 100):
                         page = await json_request(device, "ContentMgmt/SearchTextTaskStatus",
                             {"taskID": task_id, "searchResultPosition": position, "maxResults": 100, "similarity": similarity})
                         result.setdefault("matchResults", []).extend(page.get("matchResults") or [])
+                        if not page.get("matchResults"):
+                            result["resultsIncomplete"] = True
+                            break
                     return result
                 await asyncio.sleep(2)
     except TimeoutError:
