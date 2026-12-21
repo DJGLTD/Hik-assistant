@@ -77,3 +77,5 @@ A read-only check against the authorized recorder decoded 30 frames each from an
 This check did not exercise encrypted streams, browser WebRTC, audio, playback seeking or PTZ on the physical recorder. Those remain separate hardware checks. No recorder settings were changed.
 
 The same read-only check returned 29 recording search matches for a 24-hour interval and decoded 30 frames from one selected recording through the playback relay. This verifies the recorder search and relay path for that sample. It does not verify browser seek latency or encrypted playback.
+
+Three separate playback-relay starts at offsets of 5, 20 and 45 seconds into one recording each decoded a first frame. Measured process startup took approximately 5.6–5.9 seconds per request, including FFmpeg startup and RTSP negotiation. These measurements do not establish frame-accurate positioning or browser seek latency. The UI debounces seek requests until the gesture is released.
