@@ -122,6 +122,28 @@ test("multi-camera layout and selection", async ({page}, info) => {
   await expect(page.locator(".camera-tile")).toHaveCount(4);
 });
 
+test("buffered playback scrubs without restarting the recorder", async ({page}) => {
+  const plays = [];
+  page.on("request", request => {
+    if (request.url().endsWith("/api/hik_assistant/explorer") &&
+        request.postDataJSON()?.action === "play") plays.push(request);
+  });
+  await openPanel(page);
+  await page.getByRole("button",{name:"View North entrance live"}).click();
+  await page.locator(".toolbar").getByRole("button",{name:"Playback",exact:true}).click();
+  const panel = page.locator("hik-assistant-panel");
+  await expect.poll(() => panel.evaluate(p => p.timelineItems?.length || 0)).toBeGreaterThan(0);
+  await panel.evaluate(p => { p.timelineSlider.value = "2"; p.shiftTimeline(0); });
+  await expect.poll(() => panel.evaluate(p => p.viewerKind === "playback" && p.playbackBufferToken === p.token && !!p.token),
+    {timeout:30000}).toBe(true);
+  await expect.poll(() => panel.evaluate(p => p.video?.buffered.length ?
+    p.video.buffered.end(p.video.buffered.length - 1) : 0), {timeout:30000}).toBeGreaterThan(5);
+  const before = plays.length;
+  await panel.evaluate(p => { p.timelineSlider.value = "3"; p.shiftTimeline(0); });
+  await expect.poll(() => panel.evaluate(p => p.video.currentTime), {timeout:10000}).toBeGreaterThanOrEqual(3);
+  expect(plays.length).toBe(before);
+});
+
 test("stream failure is visible and navigation recovers", async ({page}) => {
   await openPanel(page);
   await page.route("**/api/hik_assistant/explorer", async route => {

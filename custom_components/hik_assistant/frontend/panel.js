@@ -1214,6 +1214,19 @@ class HikAssistantPanel extends HTMLElement {
     const time = this.timelineStart + Number(this.timelineSlider.value)*1000;
     const item = this.timelineItems?.find(r => Date.parse(r.startTime) <= time && Date.parse(r.endTime) > time);
     if (!item) throw new Error("No recording at the selected time.");
+    const relative = (time - this.playbackOrigin) / 1000;
+    if (generation === this.timelineSeekGeneration && this.token && this.playbackBufferToken === this.token &&
+        this.viewerKind === "playback" &&
+        this.viewCamera?.entry === entry && this.viewCamera?.channel === channel &&
+        Number.isFinite(this.playbackOrigin) && relative >= 0 && this.video?.readyState >= 2) {
+      for (let i = 0; i < this.video.buffered.length; i++) {
+        if (relative >= this.video.buffered.start(i) && relative < this.video.buffered.end(i)) {
+          this.video.currentTime = relative;
+          if (this.video.paused) await this.video.play().catch(() => {});
+          return;
+        }
+      }
+    }
     const end = Math.min(Date.parse(item.endTime), time + 3600000);
     const stream = await this.api("play", {start:new Date(time).toISOString(), end:new Date(end).toISOString(),
       eventTime:new Date(time).toISOString()});
@@ -2006,6 +2019,8 @@ class HikAssistantPanel extends HTMLElement {
     throw new Error("Live video could not start. " + (lastError?.message || "Check the recorder stream configuration."));
   }
   async endWatch() {
+    this.playbackOrigin = null;
+    this.playbackBufferToken = null;
     this.liveAttempt = (this.liveAttempt || 0) + 1;
     clearInterval(this.liveEdgeTimer);
     clearInterval(this.heartbeat);
@@ -2059,6 +2074,7 @@ class HikAssistantPanel extends HTMLElement {
     this.liveAfterPlayback.hidden = kind !== "playback";
     this.token = token;
     if (kind === "playback" && playbackStart) {
+      this.playbackOrigin = Date.parse(playbackStart);
       this.playbackMoment = Date.parse(playbackStart) + offset * 1000;
       const date = new Date(this.playbackMoment);
       this.timelineDate.value = `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,"0")}-${String(date.getDate()).padStart(2,"0")}`;
@@ -2066,7 +2082,10 @@ class HikAssistantPanel extends HTMLElement {
       this.loadTimeline().catch(() => {});
     }
     this.stopViewing.hidden = false;
-    this.video.onplaying = () => this.reportPlayback(token, true);
+    this.video.onplaying = () => {
+      if (kind === "playback") this.playbackBufferToken = token;
+      this.reportPlayback(token, true);
+    };
     this.video.onpause = () => this.reportPlayback(token, false);
     this.video.ontimeupdate = kind === "playback" && playbackStart ? () => {
       if (this.timelineDragging || this.timelineSeeking) return;

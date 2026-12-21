@@ -230,3 +230,30 @@ test("a superseded timeline seek closes its returned session", async () => {
   assert.equal(calls[1][0], "watch_end");
   assert.equal(calls[1][1].token, "stale");
 });
+
+test("timeline seeks buffered playback locally and requests a new session outside the buffer", async () => {
+  const {panel} = setup();
+  panel.timelineStart = 0;
+  panel.timelineSlider = {value:"15"};
+  panel.timelineItems = [{startTime:new Date(0).toISOString(), endTime:new Date(60000).toISOString()}];
+  panel.timelineSeekGeneration = 3;
+  panel.playbackOrigin = 0;
+  panel.token = "current";
+  panel.playbackBufferToken = "current";
+  panel.viewerKind = "playback";
+  panel.viewCamera = {entry:"entry", channel:1};
+  panel.entry = {value:"entry"};
+  panel.channel = {value:"1"};
+  panel.video = {readyState:3, currentTime:5, paused:false,
+    buffered:{length:1, start:() => 0, end:() => 20}};
+  const calls = [];
+  panel.api = async action => { calls.push(action); return {token:"new"}; };
+  panel.watch = async () => {};
+  panel.timelinePanel = {hidden:false};
+  await panel.playTimeline(3);
+  assert.equal(panel.video.currentTime, 15);
+  assert.deepEqual(calls, []);
+  panel.timelineSlider.value = "30";
+  await panel.playTimeline(3);
+  assert.deepEqual(calls, ["play"]);
+});
