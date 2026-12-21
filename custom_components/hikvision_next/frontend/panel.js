@@ -884,7 +884,7 @@ class HikAssistantPanel extends HTMLElement {
     const section = this.el("section", undefined, main);
     this.el("h2", "Access and activity", section);
     const form = this.el("div", undefined, section);
-    this.el("p", "Administrators have full access. Other users see no cameras until you grant permissions for each camera.", section);
+    this.el("p", "Administrators have full access in Hik Assistant. Other users see no dashboard cameras until you grant permissions. Native Home Assistant camera entities use Home Assistant access and are not tracked here.", section);
     const editor = this.el("textarea", undefined, section);
     editor.rows = 10;
     this.button(section, "Load settings and activity", async () => {

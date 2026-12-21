@@ -15,9 +15,7 @@ from homeassistant.helpers.template import Template
 from homeassistant.util import slugify
 
 from . import HikvisionConfigEntry
-from .camera import native_live_user
 from .const import ACTION_UPDATE_SNAPSHOT
-from .const import DOMAIN
 from .hikvision_device import HikvisionDevice
 from .isapi import CameraStreamInfo
 
@@ -66,22 +64,11 @@ class SnapshotFile(ImageEntity):
         ImageEntity.__init__(self, hass)
 
         self._attr_unique_id = slugify(f"{device.device_info.serial_no.lower()}_{stream_info.id}_snapshot")
-        self.entity_id = f"camera.{self.unique_id}"
+        self.entity_id = f"image.{self.unique_id}"
         self._attr_translation_key = "snapshot"
         self._attr_translation_placeholders = {"camera": camera.name}
         self.device = device
         self.channel_id = camera.id
-
-    async def async_image(self) -> bytes | None:
-        """Protect saved snapshots with the same camera policy."""
-        user = native_live_user(self.hass, self.device, self.channel_id)
-        if not user:
-            return None
-        image = await super().async_image()
-        if image:
-            self.hass.data[f"{DOMAIN}_explorer"].audit(
-                user, "snapshot", self.device.entry.entry_id, self.channel_id, "Saved camera snapshot")
-        return image
 
     def image(self) -> bytes | None:
         """Return bytes of image."""

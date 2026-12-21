@@ -58,9 +58,9 @@ Administrators receive full access automatically. Other users see no cameras unt
 ```
 
 
-Native camera entities are available in the Home Assistant entity picker. The integration restores camera visibility once for entities it previously hid and preserves user-hidden entities. Snapshot entities remain unchanged. Native previews and live streams require the same `live` permission as the panel. Native HLS uses user-bound signed URLs and checks the policy on each request. Token-only requests are blocked. Existing `enforce_panel_only` settings are no longer used.
+Native camera entities are available in the Home Assistant entity picker. The integration restores camera visibility once for entities it previously hid and preserves user-hidden entities. Native previews and streams use Home Assistant's standard camera access and are outside the Hik Assistant access policy and activity log. Anyone with Home Assistant camera access may be able to view these feeds. The per-camera permissions and activity tracking apply inside the Hik Assistant dashboard and its custom card.
 
-Local access uses the HTTP peer address as interpreted by Home Assistant. Configure trusted proxies correctly and avoid treating a proxy address as a local client. Home Assistant can still expose entity names and metadata through its own APIs. Other integrations and direct NVR access remain outside this policy. Activity records panel sessions, searches and authenticated native snapshots. Protect the stored audit history, which includes search text and plate labels.
+Local access in Hik Assistant uses the HTTP peer address as interpreted by Home Assistant. Configure trusted proxies correctly and avoid treating a proxy address as a local client. Direct NVR access remains outside this policy. Activity records panel sessions and searches. Protect the stored audit history, which includes search text and plate labels.
 
 ## Presence notifications
 

@@ -35,92 +35,18 @@ async def test_channel_codes_reach_live_and_playback_relays(hass, init_integrati
         await device.async_playback_source("rtsp://recorder/Streaming/tracks/201", 1)
 
 
-@pytest.fixture
-def native_camera_access(hass, init_integration, monkeypatch):
-    """Supply an authenticated administrator request for native snapshots."""
-    from custom_components.hikvision_next import camera
-    request = {KEY_HASS_USER: SimpleNamespace(id="admin", name="Admin", is_admin=True)}
-    monkeypatch.setattr(camera, "current_request", SimpleNamespace(
-        get=lambda: SimpleNamespace(get=request.get, remote="127.0.0.1")))
-
-
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
-async def test_native_preview_requires_user_and_channel_permission(hass, init_integration, monkeypatch):
-    """Token-only requests and unassigned users cannot retrieve native stills."""
-    from custom_components.hikvision_next import camera
-
+async def test_native_camera_uses_standard_stream(hass, init_integration, monkeypatch):
+    """Native cameras expose their stream and stills to Home Assistant."""
     entity = get_camera_from_entity_id(hass, "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101")
-    fetch = AsyncMock(return_value=b"jpeg")
-    monkeypatch.setattr(entity.device, "get_camera_image", fetch)
-    request = [None]
-    monkeypatch.setattr(camera, "current_request", SimpleNamespace(get=lambda: request[0]))
-    assert await entity.async_camera_image() is None
-    user = SimpleNamespace(id="alice", name="Alice", is_admin=False)
-    request[0] = SimpleNamespace(get={KEY_HASS_USER: user}.get, remote="203.0.113.1")
-    policy = hass.data["hikvision_next_explorer"].data["policy"]
-    policy["enforce_panel_only"] = False
-    assert await entity.async_camera_image() is None
-    fetch.assert_not_awaited()
-    policy["users"] = {"alice": {f"{init_integration.entry_id}:1": {"remote": ["live"]}}}
-    assert await entity.async_camera_image() == b"jpeg"
-    from custom_components.hikvision_next.image import SnapshotFile
-    snapshot = SnapshotFile(hass, entity.device, entity.device.get_camera_by_id(1), entity.stream_info)
-    snapshot.hass = hass
-    monkeypatch.setattr(snapshot, "image", lambda: b"saved jpeg")
-    assert await snapshot.async_image() == b"saved jpeg"
-    request[0].remote = "127.0.0.1"
-    policy["local_networks"] = ["127.0.0.0/8"]
-    assert await entity.async_camera_image() is None
-    assert await snapshot.async_image() is None
-    assert await entity.async_create_stream() is None
-    registry = er.async_get(hass)
-    assert registry.async_get(entity.entity_id).hidden_by is None
-
-
-@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
-async def test_native_stream_is_user_bound(hass, init_integration, monkeypatch):
-    """Native camera players obtain a session only with live permission."""
-    from custom_components.hikvision_next import camera
-
-    entity = get_camera_from_entity_id(hass, "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101")
-    user = SimpleNamespace(id="alice", name="Alice", is_admin=False, is_active=True)
-    request = SimpleNamespace(remote="203.0.113.1")
-    connection = SimpleNamespace(user=user, refresh_token_id="refresh")
-    monkeypatch.setattr(camera, "current_connection", SimpleNamespace(get=lambda: connection))
-    monkeypatch.setattr(camera, "current_request", SimpleNamespace(get=lambda: request))
-    ex = hass.data["hikvision_next_explorer"]
     source = AsyncMock(return_value="rtsp://127.0.0.1/test")
-    worker = MagicMock()
-    worker.dynamic_stream_settings = SimpleNamespace(preload_stream=False)
-    worker.stop = AsyncMock()
-    play = AsyncMock(return_value=worker)
+    image = AsyncMock(return_value=b"jpeg")
     monkeypatch.setattr(entity.device, "async_stream_source", source)
-    monkeypatch.setattr(ex, "play", play)
-    assert await entity.async_create_stream() is None
-    source.assert_not_awaited()
-    ex.data["policy"]["users"] = {"alice": {f"{init_integration.entry_id}:1": {"remote": ["live"]}}}
-    stream = await entity.async_create_stream()
-    assert isinstance(stream, camera.NativeHlsStream)
-    assert ex.active[stream.token]["user"] == user
-    assert ex.active[stream.token]["native"]
-    assert stream.refresh_token_id == "refresh"
-    play.assert_awaited_once()
-
-
-def test_native_playlist_signs_resources_and_removes_low_latency_tags():
-    """Native playlists use individually signed full segments."""
-    from custom_components.hikvision_next.explorer import native_playlist
-
-    playlist = ('#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n'
-                '#EXT-X-PART:DURATION=0.5,URI="./segment/1.0.m4s"\n'
-                '#EXT-X-PRELOAD-HINT:TYPE=PART,URI="./segment/1.1.m4s"\n'
-                '#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n'
-                '#EXTINF:2,\n./segment/1.m4s\nplaylist.m3u8\n')
-    result = native_playlist(playlist, "abc", lambda path: path + "?signed")
-    assert 'URI="/api/hikvision_next/stream/abc/init.mp4?signed"' in result
-    assert "/api/hikvision_next/stream/abc/segment/1.m4s?signed" in result
-    assert "/api/hikvision_next/stream/abc/playlist.m3u8?signed" in result
-    assert "#EXT-X-PART" not in result and "#EXT-X-SERVER-CONTROL" not in result
+    monkeypatch.setattr(entity.device, "get_camera_image", image)
+    assert await entity.stream_source() == "rtsp://127.0.0.1/test"
+    assert await entity.async_camera_image() == b"jpeg"
+    assert type(entity).async_create_stream is not None
+    assert er.async_get(hass).async_get(entity.entity_id).hidden_by is None
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
@@ -155,7 +81,7 @@ async def test_lovelace_camera_resolution_checks_permissions(hass, init_integrat
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
-async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, monkeypatch, native_camera_access) -> None:
+async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, monkeypatch) -> None:
     """Test camera initialization."""
 
     assert len(hass.states.async_entity_ids(CAMERA_DOMAIN)) == 3
@@ -168,8 +94,7 @@ async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, mo
     assert camera_entity.name == "garden"
 
     monkeypatch.setattr(LiveRelay, "start", AsyncMock(return_value="rtsp://127.0.0.1:12345/test"))
-    assert await camera_entity.stream_source() is None
-    stream_url = await camera_entity.device.async_stream_source(camera_entity.stream_info, camera_entity.channel_id)
+    stream_url = await camera_entity.stream_source()
     assert stream_url == "rtsp://127.0.0.1:12345/test"
     relay = camera_entity.device.live_relays[camera_entity.stream_info.id]
     assert relay.host == "1.0.0.255" and relay.port == 10554
@@ -188,7 +113,7 @@ async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, mo
 
 @respx.mock
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
-async def test_camera_snapshot(hass: HomeAssistant, init_integration: MockConfigEntry, native_camera_access) -> None:
+async def test_camera_snapshot(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
     """Test camera snapshot."""
 
     entity_id = "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101"
@@ -202,7 +127,7 @@ async def test_camera_snapshot(hass: HomeAssistant, init_integration: MockConfig
 
 @respx.mock
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
-async def test_camera_snapshot_device_error(hass: HomeAssistant, init_integration: MockConfigEntry, native_camera_access) -> None:
+async def test_camera_snapshot_device_error(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
     """Test camera snapshot with 2 attempts."""
 
     entity_id = "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101"
@@ -222,7 +147,7 @@ async def test_camera_snapshot_device_error(hass: HomeAssistant, init_integratio
 
 @respx.mock
 @pytest.mark.parametrize("init_integration", ["DS-7616NI-Q2"], indirect=True)
-async def test_camera_snapshot_alternate_url(hass: HomeAssistant, init_integration: MockConfigEntry, native_camera_access) -> None:
+async def test_camera_snapshot_alternate_url(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
     """Test camera snapshot with alternate url."""
 
     entity_id = "camera.ds_7616ni_q2_00p0000000000ccrre00000000wcvu_101"
@@ -255,7 +180,7 @@ device_data = {
 }
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2", "DS-7616NI-Q2"], indirect=True)
-async def test_camera_stream_info(hass: HomeAssistant, init_integration: MockConfigEntry, monkeypatch, native_camera_access) -> None:
+async def test_camera_stream_info(hass: HomeAssistant, init_integration: MockConfigEntry, monkeypatch) -> None:
     """Test camera snapshot with alternate url."""
 
     data = device_data[init_integration.title]
@@ -267,7 +192,6 @@ async def test_camera_stream_info(hass: HomeAssistant, init_integration: MockCon
     assert camera_entity.stream_info.height == data["height"]
 
     monkeypatch.setattr(LiveRelay, "start", AsyncMock(return_value="rtsp://127.0.0.1:12345/test"))
-    assert await camera_entity.stream_source() is None
     stream_url = await camera_entity.device.async_stream_source(camera_entity.stream_info, camera_entity.channel_id)
     assert stream_url == "rtsp://127.0.0.1:12345/test"
     relay = camera_entity.device.live_relays[camera_entity.stream_info.id]
