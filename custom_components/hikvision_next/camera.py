@@ -84,7 +84,6 @@ class HikvisionCamera(Camera):
                 converter = TranscodeRelay(
                     get_ffmpeg_manager(self.hass).binary,
                     source,
-                    snapshot=lambda: self.device.get_camera_image(self.stream_info, 1280, 720),
                 )
                 url = await converter.start()
                 self._native_converter = (converter, url)

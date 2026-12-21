@@ -43,7 +43,7 @@ type: custom:hik-assistant-camera
 entity: camera.your_hik_camera
 ```
 
-The custom card is loaded automatically with the integration. Native Home Assistant camera cards, device previews and the more-info player also use the camera integration. Select the camera entity in a Picture Entity card and set its camera view to Live for continuous video. No custom card or stream URL is required. H.265 streams are converted to H.264 for browser playback using Home Assistant's FFmpeg integration.
+The custom card is loaded automatically with the integration. Native Home Assistant camera cards, device previews and the more-info player also use the camera integration. Select the camera entity in a Picture Entity card and set its camera view to Live for continuous video. No custom card or stream URL is required. H.265 streams are converted to H.264 for browser playback using Home Assistant's FFmpeg integration. The native stream now tolerates recoverable HEVC startup errors and stops if video conversion fails. It never substitutes a sequence of JPEG snapshots.
 
 * Select a recorder and channel, then a time range of up to 24 hours. **AcuSeek status** reads the recorder's consent state, advertised search limits and assigned analysis engines.
 * **Event frames** lists indexed events for the selected camera. Select a frame, choose a target type and drag a rectangle to search for similar targets. This requires both playback and AcuSearch permission on the source camera, and Home Assistant's FFmpeg integration.
