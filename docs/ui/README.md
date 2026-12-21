@@ -10,7 +10,7 @@ The navigation stays at the bottom of the panel viewport, with space for the mob
 
 Roboto with system fallbacks, compact headings, rounded surfaces and a consistent outlined SVG icon set establish the hierarchy. Controls have accessible names, keyboard focus styles and responsive touch layouts. The camera overview groups previews by recorder. Single view places controls below footage, and the grid retains camera selection and paging.
 
-The recording timeline keeps its playhead at the centre. Drag the timeline to scrub and release to seek. Seeks within the current playback buffer move the video immediately without opening another recorder session. Buffered seeks are recorded in the activity log after the server verifies the session owner, playback permission and time range. Pinch in any direction, use the zoom buttons, or use the mouse wheel to change the time scale. Drag updates are rendered once per animation frame. Arrow keys seek and plus/minus zoom. Recording and event types use distinct colors with a text legend. PTZ is available in supported live views and hidden while reviewing recordings.
+The recording timeline keeps its red playhead fixed at the horizontal centre of the workspace. Drag right to move backwards in time or left to move forwards, then release to seek. Dragging can begin on an event marker. Seeks within the current playback buffer move the video immediately without opening another recorder session. Buffered seeks are recorded in the activity log after the server verifies the session owner, playback permission and time range. Pinch in any direction, use the zoom buttons, or use the mouse wheel to change the time scale. Drag updates are rendered once per animation frame. Arrow keys seek and plus/minus zoom. Recording and event types use distinct colors with a text legend. PTZ is available in supported live views and hidden while reviewing recordings.
 
 Intelligent search renders results in batches of 50. The recorder adapter collects up to 5,000 matches and explains when the limit is reached or the recorder stops returning pages early.
 
@@ -27,6 +27,7 @@ All footage below is synthetic and the Home Assistant instance is an isolated te
 | Live view | [Desktop](screenshots/ha-live-desktop.png) | [Mobile](screenshots/ha-live-mobile.png) |
 | Multi-camera grid | [Desktop](screenshots/ha-grid-desktop.png) | [Mobile](screenshots/ha-grid-mobile.png) |
 | Recording timeline | [Desktop](screenshots/ha-playback-desktop.png) | [Mobile](screenshots/ha-playback-mobile.png) |
+| Centered playhead | [Desktop](screenshots/ha-centered-timeline-desktop.png) | [Mobile](screenshots/ha-centered-timeline-mobile.png) |
 | Smart Search | [Desktop](screenshots/ha-search-desktop.png) | [Mobile](screenshots/ha-search-mobile.png) |
 | Settings | [Desktop](screenshots/ha-settings-desktop.png) | [Mobile](screenshots/ha-settings-mobile.png) |
 | Search result limit notice | [Desktop](screenshots/ha-search-limit-desktop.png) | [Mobile](screenshots/ha-search-limit-mobile.png) |
@@ -68,7 +69,7 @@ The existing backend and API contracts remain unchanged. This branch can be reve
 - `frontend/camera-card.js` corrects the HLS latency configuration used by the card.
 - `tests/ui/`, `playwright.config.cjs` and npm files provide the isolated browser fixture and test suite.
 - `tests/test_camera_card.cjs` checks the corrected HLS settings.
-- The manifest version is 1.8.8. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
+- The manifest version is 1.8.9. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
 
 Event thumbnails use the recorder's picture when available. When it is missing or cannot be retrieved, the integration attempts to decode a frame from the recording at the event time. This requires playback permission and a retained recording. Concurrent extraction is limited and recent results are cached.
 

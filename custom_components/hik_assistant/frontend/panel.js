@@ -194,7 +194,11 @@ class HikAssistantPanel extends HTMLElement {
         border:0; transform:translateX(-50%); background:transparent; display:grid; place-items:center }
       .timeline button::after { content:''; width:9px; height:9px; border-radius:2px;
         transform:rotate(45deg); background:var(--event-color) }
-      .timeline .playhead { position:absolute; top:0; bottom:0; width:2px; background:#ff5252; pointer-events:none; z-index:2 }
+      .timeline-content { position:absolute; inset:0; overflow:hidden }
+      .timeline .playhead { position:absolute; top:0; bottom:0; left:50%; width:2px; transform:translateX(-50%);
+        background:#ff5252; pointer-events:none; z-index:2 }
+      .timeline .playhead::before { content:''; position:absolute; top:0; left:50%; transform:translateX(-50%);
+        width:9px; height:8px; background:#ff5252; clip-path:polygon(0 0,100% 0,50% 100%) }
       .timeline-legend { font-size:12px; color:var(--secondary-text-color); gap:8px 14px }
       .timeline-legend span::before { content:''; display:inline-block; width:9px; height:9px; margin-right:6px; background:var(--event-color); border-radius:2px }
       .time-slider { width:100%; padding:0; box-sizing:border-box }
@@ -476,8 +480,11 @@ class HikAssistantPanel extends HTMLElement {
     this.timelineBar.tabIndex = 0;
     this.timelineBar.setAttribute("role", "group");
     this.timelineBar.setAttribute("aria-label", "Recording timeline. Use arrow keys to seek and plus or minus to zoom.");
+    this.timelineContent = this.el("div", undefined, this.timelineBar); this.timelineContent.className = "timeline-content";
+    this.timelineHead = this.el("span", undefined, this.timelineBar); this.timelineHead.className = "playhead";
+    this.timelineHead.setAttribute("aria-hidden", "true");
     this.timelineSlider = this.el("input", undefined, this.timelinePanel); this.timelineSlider.type = "range";
-    this.timelineSlider.min = 0; this.timelineSlider.max = 86399; this.timelineSlider.value = 0;
+    this.timelineSlider.min = 0; this.timelineSlider.max = 86399; this.timelineSlider.step = "any"; this.timelineSlider.value = 0;
     this.timelineSlider.className = "time-slider"; this.timelineSlider.hidden = true;
     this.timelineWindow = 3600;
     this.bindTimelineGestures();
@@ -1109,15 +1116,12 @@ class HikAssistantPanel extends HTMLElement {
     const selected = new Date(this.timelineStart + Number(this.timelineSlider.value)*1000);
     this.timelineLabel.textContent = selected.toLocaleTimeString();
     this.timelineLabel.setAttribute("aria-label", selected.toLocaleString());
-    if (this.timelineHead && this.timelineWindow) {
-      this.timelineHead.style.left = "50%";
-    }
   }
   renderTimeline() {
     if (!Number.isFinite(this.timelineStart)) return;
     const span = this.timelineWindow || 3600, value = Number(this.timelineSlider.value);
     const left = this.timelineLeft = value - span / 2;
-    const bar = this.timelineBar; bar.replaceChildren();
+    const bar = this.timelineContent; bar.replaceChildren();
     const position = seconds => (seconds - left) / span * 100;
     const step = [1, 5, 10, 30, 60, 300, 600, 1800, 3600, 10800, 21600].find(n => span / n <= 8) || 21600;
     for (let t = Math.ceil(Math.max(0, left) / step) * step; t < Math.min(86400, left + span); t += step) {
@@ -1136,12 +1140,12 @@ class HikAssistantPanel extends HTMLElement {
       const t = (Date.parse(event.time) - this.timelineStart) / 1000;
       if (!colors[event.category] || !Number.isFinite(t) || t < left || t >= left + span) continue;
       const marker = this.el("button", undefined, bar); marker.style.left = position(t) + "%";
+      marker.dataset.time = String(t);
       marker.style.setProperty("--event-color", colors[event.category]);
       marker.title = `${event.type} · ${new Date(event.time).toLocaleString()}`;
       marker.setAttribute("aria-label", marker.title);
-      marker.onclick = () => { this.shiftTimeline(t - Number(this.timelineSlider.value)); this.scheduleTimelineSeek(); };
+      marker.onclick = e => { if (e.detail === 0) this.shiftTimeline(t - Number(this.timelineSlider.value)); };
     }
-    this.timelineHead = this.el("span", undefined, bar); this.timelineHead.className = "playhead";
     this.updateTimelineLabel();
   }
   shiftTimeline(delta) {
@@ -1172,7 +1176,7 @@ class HikAssistantPanel extends HTMLElement {
   }
   bindTimelineGestures() {
     const bar = this.timelineBar, pointers = new Map();
-    let distance = 0, originX = 0, originTime = 0, moved = false, pinched = false;
+    let distance = 0, originX = 0, originTime = 0, moved = false, pinched = false, markerTime = null;
     let frame = 0;
     const separation = () => {
       const [a, b] = pointers.values();
@@ -1185,9 +1189,10 @@ class HikAssistantPanel extends HTMLElement {
       if (frame) { cancelAnimationFrame(frame); frame = 0; this.renderTimeline(); }
     };
     bar.onpointerdown = e => {
-      if (e.target.closest("button")) return;
       pointers.set(e.pointerId, {x:e.clientX, y:e.clientY}); bar.setPointerCapture(e.pointerId);
       if (pointers.size === 1) {
+        const marker = e.target.closest("button[data-time]");
+        markerTime = marker ? Number(marker.dataset.time) : null;
         originX = e.clientX; originTime = Number(this.timelineSlider.value);
         moved = false; pinched = false; this.timelineDragging = true;
         this.cancelTimelineSeek();
@@ -1205,7 +1210,7 @@ class HikAssistantPanel extends HTMLElement {
         if (Math.abs(dx) > 3) moved = true;
         if (moved) {
           this.timelineSlider.value = Math.max(0, Math.min(86399,
-            Math.round(originTime - dx / width * this.timelineWindow)));
+            originTime - dx / width * this.timelineWindow));
           renderNextFrame();
         }
       }
@@ -1216,7 +1221,8 @@ class HikAssistantPanel extends HTMLElement {
       if (!pointers.size) this.timelineDragging = false;
       if (!pointers.size) {
         flush();
-        if (moved) this.scheduleTimelineSeek();
+        if (moved && !pinched) this.scheduleTimelineSeek();
+        else if (!pinched && markerTime !== null) this.shiftTimeline(markerTime - Number(this.timelineSlider.value));
       }
       distance = separation();
     };

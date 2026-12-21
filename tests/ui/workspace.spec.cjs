@@ -134,6 +134,57 @@ test("live view, playback timeline and camera switching", async ({page}, info) =
   await expect(page.locator(".viewer-head h2")).toHaveText("Courtyard");
 });
 
+test("timeline stays centered while dragging in either direction", async ({page}, info) => {
+  await openPanel(page);
+  await page.getByRole("button", {name:"View North entrance live"}).click();
+  await page.locator(".toolbar").getByRole("button", {name:"Playback", exact:true}).click();
+  const timeline = page.getByRole("group", {name:/Recording timeline/});
+  await expect(timeline).toBeVisible();
+  const panel = page.locator("hik-assistant-panel");
+  await expect.poll(() => panel.evaluate(p => p.timelineItems?.length || 0)).toBeGreaterThan(0);
+  await panel.evaluate(p => {
+    p.cancelTimelineSeek(); p.video.pause(); p.video.ontimeupdate = null;
+    p.timelineWindow = 3600; p.timelineSlider.value = 43200; p.renderTimeline();
+    p.testHead = p.timelineHead; p.testSeeks = [];
+    p.playTimeline = async () => { p.testSeeks.push(Number(p.timelineSlider.value)); };
+  });
+  await timeline.evaluate(el => el.scrollIntoView({block:"center"}));
+  if (process.env.CAPTURE_UI === "1" && info.project.name !== "tablet") {
+    await page.locator(".timeline-panel").screenshot({path:path.join("docs/ui/screenshots", `ha-centered-timeline-${info.project.name}.png`)});
+    await timeline.evaluate(el => el.scrollIntoView({block:"center"}));
+  }
+  const box = await timeline.boundingBox();
+  const workspace = await panel.boundingBox();
+  expect(Math.abs(box.x + box.width / 2 - workspace.x - workspace.width / 2)).toBeLessThanOrEqual(2);
+  const head = page.locator(".timeline .playhead");
+  const center = async () => {
+    const h = await head.boundingBox();
+    expect(Math.abs(h.x + h.width / 2 - box.x - box.width / 2)).toBeLessThanOrEqual(1);
+    expect(await panel.evaluate(p => p.timelineHead === p.testHead)).toBe(true);
+  };
+  const x = box.x + box.width / 2, y = box.y + 45;
+  const cdp = info.project.name === "mobile" ? await page.context().newCDPSession(page) : null;
+  const touch = (type, px) => cdp.send("Input.dispatchTouchEvent", {
+    type, touchPoints:type === "touchEnd" ? [] : [{x:px,y}]
+  });
+  if (cdp) await touch("touchStart", x);
+  else { await page.mouse.move(x,y); await page.mouse.down(); }
+  if (cdp) await touch("touchMove", x + box.width * .2);
+  else await page.mouse.move(x + box.width * .2,y, {steps:5});
+  await center();
+  expect(await panel.evaluate(p => Number(p.timelineSlider.value))).toBeLessThan(43200);
+  if (cdp) await touch("touchMove", x - box.width * .2);
+  else await page.mouse.move(x - box.width * .2,y, {steps:5});
+  await center();
+  expect(await panel.evaluate(p => Number(p.timelineSlider.value))).toBeGreaterThan(43200);
+  await page.waitForTimeout(350);
+  expect(await panel.evaluate(p => p.testSeeks.length)).toBe(0);
+  if (cdp) { await touch("touchEnd", x); await cdp.detach(); }
+  else await page.mouse.up();
+  await expect.poll(() => panel.evaluate(p => p.testSeeks.length)).toBe(1);
+  await center();
+});
+
 test("multi-camera layout and selection", async ({page}, info) => {
   await openPanel(page);
   await page.getByRole("button",{name:"Live grid"}).click();
