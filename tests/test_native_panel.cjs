@@ -62,6 +62,26 @@ function setup() {
   return {panel, player, listeners};
 }
 
+test("background searches consume completed results and cancel stale starts", async () => {
+  const {panel} = setup();
+  panel.isConnected = true;
+  panel.searchGeneration = 1;
+  panel.button = () => {};
+  const calls = [];
+  panel.api = async (action, data) => {
+    calls.push([action, data]);
+    if (action === "seek") return {token:"job"};
+    if (action === "search_poll") return {status:"complete", result:[]};
+    return {ok:true};
+  };
+  const result = await panel.backgroundSearch("seek", {}, 1);
+  assert.equal(result.status, "complete");
+  assert.equal(panel.pendingSearch, null);
+  assert.deepEqual(calls.map(c => c[0]), ["seek", "search_poll"]);
+  await panel.backgroundSearch("seek", {}, 0);
+  assert.deepEqual(calls.slice(-2).map(c => c[0]), ["seek", "search_cancel"]);
+});
+
 test("automatic immersive mode works without requesting native fullscreen", () => {
   const {panel} = setup();
   const classes = new Set();
