@@ -1719,6 +1719,7 @@ async def setup_explorer(hass):
         StaticPathConfig("/hik-assistant-static", hass.config.path("custom_components", DOMAIN, "frontend"), False)
     ])
     from homeassistant.components import frontend
+    frontend.add_extra_js_url(hass, "/hik-assistant-static/realtime.js")
     frontend.add_extra_js_url(hass, "/hik-assistant-static/camera-card.js")
     await panel_custom.async_register_panel(hass, frontend_url_path="hik-assistant",
         webcomponent_name="hik-assistant-panel", module_url="/hik-assistant-static/panel.js",

@@ -11,7 +11,7 @@ class HikAssistantCameraCard extends HTMLElement {
         button:focus-visible { outline:2px solid var(--primary-color); outline-offset:-2px }
         .frame { position:relative; aspect-ratio:16/9; display:grid; place-items:center }
         img,video { width:100%; height:100%; position:absolute; inset:0; object-fit:cover }
-        ha-camera-stream { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
+        ha-camera-stream, hik-assistant-realtime { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
         .transport { position:absolute; top:8px; left:8px; z-index:2; background:#111c;
           color:white; border-radius:12px; padding:3px 8px; font-size:11px; pointer-events:none }
         [hidden] { display:none !important }
@@ -243,7 +243,8 @@ class HikAssistantCameraCard extends HTMLElement {
       }
       this.token = token;
       this.nativeEntity = session.entity_id;
-      const player = document.createElement("ha-camera-stream");
+      const realtime = customElements.get("hik-assistant-realtime");
+      const player = document.createElement(realtime ? "hik-assistant-realtime" : "ha-camera-stream");
       this.nativePlayer = player;
       player.stateObj = this._hass.states[session.entity_id];
       player.muted = true;
@@ -280,6 +281,7 @@ class HikAssistantCameraCard extends HTMLElement {
       });
       this.nativeTimeout = setTimeout(fallback, 20000);
       this.shadowRoot.querySelector(".frame").append(player);
+      if (realtime) player.start(this._hass, session.entity_id);
       return true;
     } catch (_) {
       if (token && this.token !== token) await this.request("watch_end", {token}).catch(() => {});
