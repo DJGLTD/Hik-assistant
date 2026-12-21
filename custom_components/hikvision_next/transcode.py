@@ -38,17 +38,20 @@ class TranscodeRelay:
             if len(self.tasks) > 4:
                 return
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n")
-            output = ("-an", "-vf", "scale=w='min(1280,iw)':h=-2", "-c:v", "libx264", "-preset", "veryfast",
-                      "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-f", "mpegts", "pipe:1")
+            output = ("-an", "-vf", "scale=w='min(1280,iw)':h=-2", "-c:v", "libx264", "-threads", "2",
+                      "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-g", "12",
+                      "-f", "mpegts", "pipe:1")
             process = await asyncio.create_subprocess_exec(
-                self.binary, "-nostdin", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", self.source,
+                self.binary, "-nostdin", "-loglevel", "error", "-xerror", "-err_detect", "explode", "-threads", "2",
+                "-rtsp_transport", "tcp", "-i", self.source,
                 *output, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
             errors = asyncio.create_task(self._read_errors(process.stderr))
             try:
                 async with asyncio.timeout(12):
-                    chunk = await process.stdout.read(64 * 1024)
-            except TimeoutError:
+                    # A TS header alone does not establish that video decoded successfully.
+                    chunk = await process.stdout.readexactly(32768) if self.snapshot else await process.stdout.read(64 * 1024)
+            except (TimeoutError, asyncio.IncompleteReadError):
                 chunk = b""
             if not chunk and self.snapshot:
                 await self._stop_process(process)
