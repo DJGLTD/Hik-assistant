@@ -78,6 +78,7 @@ def search_error_hint(code):
     return {
         "lowPrivilege": "The configured recorder account lacks permission for this search. Check its search and channel permissions on the recorder.",
         "analysisEnginesAbnormaError": "The recorder reported an abnormal analysis engine. Check its AI engine status on the recorder.",
+        "deviceBusy": "The recorder is busy. Check its AI search status and retry later.",
     }.get(code)
 
 
@@ -394,115 +395,103 @@ def image_search_json(response):
     return data
 
 
-async def human_model(device, image, image_url, rect):
-    """Build the model required by the ISAPI human picture search endpoint."""
-    # The model API uses normalized 0–1 coordinates, while the panel uses 0–1000.
-    scale = 1000 if (all(isinstance(v, int) for v in rect.values())
-                     or any(abs(float(v)) > 1 for v in rect.values())) else 1
-    normalized = {key: float(rect[key]) / scale for key in ("x", "y", "width", "height")}
-    if (min(normalized["x"], normalized["y"]) < 0 or min(normalized["width"], normalized["height"]) <= 0
-            or normalized["x"] + normalized["width"] > 1 or normalized["y"] + normalized["height"] > 1):
-        raise ValueError("Invalid target rectangle")
-    payload = {"Rect": normalized}
-    url = device.get_isapi_url("Intelligent/humanModel?format=json")
-    if image_url:
-        response = await device._session.post(url, auth=device._auth_method,
-            json={**payload, "URL": image_url}, timeout=60, follow_redirects=False)
+async def picture_model(device, kind, image, rect):
+    """Build a target model using the recorder web client's multipart format."""
+    from .event_frames import normalized_rect
+
+    rect_json = json.dumps(normalized_rect(rect))
+    if kind == "human":
+        path = "Intelligent/humanModel"
+        fields = {"Rect": (None, json.dumps({"Rect": rect_json})),
+                  "picData": ("picture.jpg", bytes(image), "image/jpeg")}
+        response_key = None
+    elif kind == "vehicle":
+        path = "Intelligent/analysisImage/vehicle"
+        fields = {"vehicle": (None, json.dumps({"algorithmType": "VehicleStructMode", "Rect": rect_json})),
+                  "imageData": ("picture.jpg", bytes(image), "image/jpeg")}
+        response_key = "vehicleRecognitionTarget"
     else:
-        response = await device._session.post(url, auth=device._auth_method,
-            files={"humanModel": (None, json.dumps(payload), "text/json"),
-                   "human": ("picture.jpg", bytes(image), "image/jpeg")},
-            timeout=60, follow_redirects=False)
-    model = image_search_json(response).get("modelData")
+        path = "SDT/Face/pictureAnalysis"
+        fields = {"pictureAnalysis": (None, json.dumps({"imagesType": "binaryData", "mode": "singleface",
+                  "algorithmType": "faceModel", "faceRect": rect_json})),
+                  "facePicture": ("picture.jpg", bytes(image), "image/jpeg")}
+        response_key = "targets"
+    response = await device._session.post(device.get_isapi_url(path + "?format=json"),
+        auth=device._auth_method, files=fields, timeout=60, follow_redirects=False)
+    data = image_search_json(response)
+    if response_key:
+        rows = data.get(response_key) or []
+        model = (rows[0].get("targetModelData" if kind == "face" else "modelData")
+                 if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None)
+    else:
+        model = data.get("modelData")
     if not isinstance(model, str) or not model:
-        raise DeviceSearchError("Recorder did not return human model data. Check its AI search support.")
+        raise DeviceSearchError("Recorder did not return target model data. Check its AI search support.")
     return model
 
 
 async def picture_search(device, ref, channels, start, end, similarity=60):
-    """Submit the recorder's URL search or multipart search for a captured frame."""
+    """Search indexed images or selected frames using the web client's synchronous API."""
     kind = str(ref["target"]["type"]).lower()
     kind = {"person": "human", "car": "vehicle"}.get(kind, kind)
-    paths = {
-        "face": ("SDT/Face/searchByPic", "faceInfo", "faceImage"),
-        "human": ("Intelligent/humanRecognition/searchByPic", "searchByPic", "picInfo"),
-        "vehicle": ("Intelligent/vehicleRecognition/searchByPic/async", "vehicleInfo", "vehicleImage"),
-    }
+    paths = {"face": "SDT/Face/searchByPic?supportSync=true",
+             "human": "Intelligent/humanRecognition/searchByPic/sync?format=json",
+             "vehicle": "Intelligent/vehicleRecognition/searchByPic/sync?format=json"}
     if kind not in paths:
         raise ValueError("Unsupported image type")
-    path, field, image_field = paths[kind]
     if not device._auth_method:
         await device._detect_auth_method()
     image = ref.get("image")
-    image_url = ""
     if image is None:
         image_path = ref["path"]
         if not (image_path.startswith("/ISAPI/") or image_path == "/picture" or image_path.startswith("/picture?")
                 or image_path.startswith("/picture/")):
             raise ValueError("Invalid recorder image path")
-        image_url = device.host.rstrip("/") + image_path
-    times = {"startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}
-    rect = ref["target"].get("rect") or {"x": 0, "y": 0, "width": 0, "height": 0}
-    if kind == "face":
-        info = {**times, "choiceChannel": [{"channelID": str(c)} for c in channels],
-                "similarityMin": similarity, "picURL": image_url, "rect": rect}
-    elif kind == "human":
+        source = {"URL": device.host.rstrip("/") + image_path}
+    else:
         rect = ref["target"].get("rect") or {"x": 0, "y": 0, "width": 1000, "height": 1000}
-        model = await human_model(device, image, image_url, rect)
-        info = {**times, "choiceChannel": [{"channelID": str(c)} for c in channels],
-                "modelData": model, "maxResults": 100, "similarity": similarity / 100}
+        source = {"modelData": await picture_model(device, kind, image, rect)}
+    times = {"startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    common = {"searchResultPosition": 0, "maxResults": 100, **times, "sortType": "similarity", "modelMaxNum": 1000}
+    choice = [{"channelID": str(c)} for c in channels]
+    if kind == "human":
+        payload = {**common, "choiceChannel": choice, "similarity": similarity / 100, **source}
+    elif kind == "vehicle":
+        payload = {**common, "choiceChannel": choice,
+                   "vehicleInfo": {**times, "similarity": similarity / 100, **source}}
     else:
-        info = {"vehicleInfo": {**times, "Rect": rect, "channels": channels}}
-        if image_url:
-            info["vehicleInfo"]["URL"] = image_url
-    if image_url or kind == "human":
-        response = await device._session.post(device.get_isapi_url(path + "?format=json"),
-            auth=device._auth_method, json=info, timeout=60, follow_redirects=False)
-    else:
-        response = await device._session.post(device.get_isapi_url(path + "?format=json"),
-            auth=device._auth_method, files={field: (None, json.dumps(info)),
-                image_field: ("picture.jpg", bytes(image), "image/jpeg")}, timeout=60, follow_redirects=False)
-    task = image_search_json(response).get("taskID")
-    if not isinstance(task, str) or not task:
-        raise DeviceSearchError("Recorder did not return an image search task ID.")
-    query = urlencode({"format": "json", "taskID": task})
-    status_path = (path + "/progress?" + query if kind != "vehicle"
-                   else path + "/progress/" + quote(str(task), safe="") + "?format=json")
-    result_path = (path + "/result?" + query if kind != "vehicle"
-                   else path + "/result/" + quote(str(task), safe="") + "?format=json")
-    try:
-        for _ in range(60):
-            response = await device._session.get(device.get_isapi_url(status_path),
-                auth=device._auth_method, timeout=15)
-            progress = image_search_json(response).get("progress")
-            if not isinstance(progress, (int, float)):
-                raise DeviceSearchError("Recorder did not return image search progress.")
-            if progress >= 100:
-                break
-            await asyncio.sleep(1)
+        payload = {**common, "searchID": str(uuid4()), "choiceChannel": choice, "similarityMin": similarity / 100}
+        if image is None:
+            payload.update({"dataType": "URL", "faceURL": source["URL"]})
         else:
-            raise ValueError("Image search timed out")
-        combined = None
-        for position in range(0, 500, 100):
-            conditions = {"taskID": task, "searchResultPosition": position, "maxResults": 100}
-            if kind != "human":
-                conditions["similarity"] = similarity / 100
-            response = await device._session.post(device.get_isapi_url(result_path),
-                auth=device._auth_method, json=conditions, timeout=30)
-            page = image_search_json(response)
-            if combined is None:
-                combined = page
-            else:
-                for key in ("targetInfo", "targets"):
-                    if isinstance(page.get(key), list):
-                        combined.setdefault(key, []).extend(page[key])
-            if position + 100 >= int(page.get("totalMatches", 0)):
-                break
-        return combined
-    finally:
-        with suppress(Exception):
-            await device._session.delete(device.get_isapi_url(path + "?" + query),
-                auth=device._auth_method, timeout=10)
+            payload.update({"dataType": "modelData", "targetModelData": source["modelData"]})
+    combined = None
+    one_based = False
+    for offset in range(0, 500, 100):
+        payload["searchResultPosition"] = offset + int(one_based)
+        response = await device._session.post(device.get_isapi_url(paths[kind]),
+            auth=device._auth_method, json=payload, timeout=90, follow_redirects=False)
+        # Some firmware rejects zero for the first synchronous search position.
+        if offset == 0 and response.is_error:
+            try:
+                error = response.json()
+            except ValueError:
+                error = {}
+            if "searchResultPosition" in str(error.get("errorMsg", "")):
+                one_based = True
+                payload["searchResultPosition"] = 1
+                response = await device._session.post(device.get_isapi_url(paths[kind]),
+                    auth=device._auth_method, json=payload, timeout=90, follow_redirects=False)
+        page = image_search_json(response)
+        if combined is None:
+            combined = page
+        else:
+            for key in ("targetInfo", "targets", "matchResults"):
+                if isinstance(page.get(key), list):
+                    combined.setdefault(key, []).extend(page[key])
+        if offset + 100 >= int(page.get("totalMatches", 0)):
+            break
+    return combined
 
 
 def safe_rtsp(device, uri, start=None, end=None):
@@ -648,8 +637,8 @@ class Explorer:
         seconds = session.get("played_seconds", 0)
         if session.get("playing_since") is not None:
             seconds += monotonic() - session["playing_since"]
-        media = f' · {session["media"]}' if session.get("media") else ""
-        return f'{session["kind"]} · {session["purpose"]}{media} · {int(seconds)}s viewed'
+        media = f' Â· {session["media"]}' if session.get("media") else ""
+        return f'{session["kind"]} Â· {session["purpose"]}{media} Â· {int(seconds)}s viewed'
 
     def watch_activity(self, session, playing):
         """Record playback transitions and exclude paused time from viewing duration."""
@@ -692,7 +681,7 @@ class Explorer:
                               "playing_since": None, "played_seconds": 0,
                               "started_at": datetime.now(UTC).isoformat(), "purpose": purpose,
                               "media": str(media)[:100], "worker": worker}
-        self.audit(user, "watch_start", entry, channel, f"{kind} · {purpose}" + (f" · {media}" if media else ""))
+        self.audit(user, "watch_start", entry, channel, f"{kind} Â· {purpose}" + (f" Â· {media}" if media else ""))
         from homeassistant.helpers.event import async_call_later
 
         @callback
@@ -843,7 +832,7 @@ class ExplorerView(HomeAssistantView):
                     device = getattr(entry, "runtime_data", None)
                     for camera in getattr(device, "cameras", []):
                         cameras.append({"key": f"{entry.entry_id}:{camera.id}",
-                                        "name": f"{entry.title} · {camera.name}"})
+                                        "name": f"{entry.title} Â· {camera.name}"})
                 return web.json_response({"policy": ex.data["policy"],
                                           "active": active, "cameras": cameras})
             if action in ("audit_page", "audit_export"):
@@ -1008,7 +997,7 @@ class ExplorerView(HomeAssistantView):
                 image = await extract_frame(ex.hass, device, safe_rtsp(device, uri, moment, end), channel)
                 token = ex.captured_image(image, user, entry.entry_id, channel, kind)
                 ex.audit(user, "capture", entry.entry_id, channel,
-                         f'{moment.isoformat()} · {str(body.get("purpose") or "Event review")[:128]}')
+                         f'{moment.isoformat()} Â· {str(body.get("purpose") or "Event review")[:128]}')
                 return web.json_response({"token": token})
             channels = [channel]
             if action in ("seek", "search"):
@@ -1052,7 +1041,7 @@ class ExplorerView(HomeAssistantView):
                 lock = ex.plate_locks.setdefault(entry.entry_id, asyncio.Lock())
                 async with lock:
                     await update_recorder_plate(ex.hass, device, plate, group)
-                ex.audit(user, action, entry.entry_id, channel, f"{plate} · {'allow' if group else 'block'}")
+                ex.audit(user, action, entry.entry_id, channel, f"{plate} Â· {'allow' if group else 'block'}")
                 ex.hass.bus.async_fire(f"{DOMAIN}_plate_mark", {
                     "entry_id": entry.entry_id, "channel": channel,
                 })
@@ -1071,16 +1060,16 @@ class ExplorerView(HomeAssistantView):
             max_days = 7 if action in ("seek", "search", "plates", "events", "access_events") else 1
             if end <= start or end - start > timedelta(days=max_days):
                 raise ValueError(f"Choose a time range of up to {max_days} day(s)")
-            detail = f"{start.isoformat()} – {end.isoformat()}"
+            detail = f"{start.isoformat()} â€“ {end.isoformat()}"
             if action == "seek":
-                detail += f' · {str(body.get("type", "all"))[:32]} · {str(body.get("text", ""))[:128]}'
+                detail += f' Â· {str(body.get("type", "all"))[:32]} Â· {str(body.get("text", ""))[:128]}'
             elif action == "plates" and body.get("plate"):
-                detail += f' · Plate filter {str(body["plate"])[:32]}'
+                detail += f' Â· Plate filter {str(body["plate"])[:32]}'
             if action == "search":
                 image_ref = ex.images.get(body.get("imageToken"), {})
-                detail = f"Image {image_ref.get('target', {}).get('imageUUID') if image_ref.get('target') else 'unknown'} · {detail}"
+                detail = f"Image {image_ref.get('target', {}).get('imageUUID') if image_ref.get('target') else 'unknown'} Â· {detail}"
             if purpose := str(body.get("purpose") or "").strip()[:128]:
-                detail = f"{detail} · {purpose}"
+                detail = f"{detail} Â· {purpose}"
             for selected in channels:
                 ex.audit(user, action, entry.entry_id, selected, detail)
             if action in ("events", "access_events"):
@@ -1117,7 +1106,7 @@ class ExplorerView(HomeAssistantView):
                     except Exception:
                         await relay.close()
                         raise
-                    media = f"{playback_from.isoformat()} – {end.isoformat()}"
+                    media = f"{playback_from.isoformat()} â€“ {end.isoformat()}"
                     token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"), media)
                     return web.json_response({"url": ex.stream_url(token), "token": token})
                 for item in result:

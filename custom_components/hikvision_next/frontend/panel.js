@@ -199,6 +199,8 @@ class HikAssistantPanel extends HTMLElement {
     this.timelineLabel = this.el("p", "", this.timelinePanel);
     this.timelineSlider.oninput = () => this.updateTimelineLabel();
     this.button(this.timelinePanel, "Play selected time", () => this.playTimeline());
+    this.timelineAccess = this.el("div", undefined, this.timelinePanel);
+    this.timelineAccess.className = "viewer-events";
     this.ptzButton = this.button(this.toolbar, "PTZ", () => { this.ptzPanel.hidden = !this.ptzPanel.hidden; });
     this.ptzPanel = this.el("section", undefined, this.viewer); this.ptzPanel.hidden = true;
     this.el("h3", "PTZ control", this.ptzPanel);
@@ -464,6 +466,7 @@ class HikAssistantPanel extends HTMLElement {
     this.timelinePanel.hidden = true;
   }
   async loadTimeline() {
+    const entry = this.entry.value, channel = Number(this.channel.value);
     const start = new Date(this.timelineDate.value + "T00:00:00");
     if (isNaN(start)) throw new Error("Select a valid date.");
     const end = new Date(start.getTime() + 86400000);
@@ -478,18 +481,73 @@ class HikAssistantPanel extends HTMLElement {
       const segment = this.el("i", undefined, this.timelineBar);
       segment.style.left = `${a/864}%`; segment.style.width = `${(b-a)/864}%`;
     }
-    const access = await this.api("access_events", {start:start.toISOString(), end:end.toISOString()}).catch(() => null);
-    for (const event of access?.result || []) {
+    this.timelineAccess.replaceChildren();
+    const access = await this.api("access_events", {entry, channel, start:start.toISOString(), end:end.toISOString()}).catch(() => null);
+    if (this.entry.value !== entry || Number(this.channel.value) !== channel) return;
+    const linked = (access?.result || []).slice().sort((a,b) => Date.parse(b.time)-Date.parse(a.time))
+      .filter(event => {
+        const seconds = (Date.parse(event.time) - this.timelineStart) / 1000;
+        return Number.isFinite(seconds) && seconds >= 0 && seconds < 86400;
+      });
+    for (const event of linked.slice(0, 500)) {
       const seconds = (Date.parse(event.time) - this.timelineStart) / 1000;
       if (seconds < 0 || seconds >= 86400) continue;
       const marker = this.el("button", undefined, this.timelineBar);
       marker.style.left = `${seconds / 864}%`;
       marker.title = `${event.deviceName} · ${event.type} · ${new Date(event.time).toLocaleString()}`;
       marker.setAttribute("aria-label", marker.title);
-      marker.onclick = () => { this.timelineSlider.value = Math.floor(seconds); this.updateTimelineLabel(); };
+      marker.onclick = () => {
+        this.timelineSlider.value = Math.floor(seconds);
+        this.updateTimelineLabel();
+        this.run(() => this.reviewPlate(event.time, entry, channel));
+      };
+    }
+    if (linked.length) {
+      this.el("h4", "Linked access events", this.timelineAccess);
+      const list = this.el("div", undefined, this.timelineAccess);
+      let offset = 0;
+      const next = () => {
+        for (const event of linked.slice(offset, offset + 50)) {
+          const row = this.el("div", undefined, list);
+          row.className = "viewer-event";
+          const label = this.el("span", undefined, row);
+          this.button(label, `${event.deviceName} · ${event.type} · ${new Date(event.time).toLocaleString()}`,
+            () => this.reviewPlate(event.time, entry, channel));
+          this.addAccessFrame(row, event, entry, channel);
+        }
+        offset += 50;
+        if (offset >= linked.length) more?.remove();
+      };
+      const more = linked.length > 50 ? this.button(this.timelineAccess, "More access events", next) : null;
+      next();
     }
     this.timelineSlider.value = this.timelineItems.length ? Math.max(0, Math.floor((Date.parse(this.timelineItems[0].startTime)-this.timelineStart)/1000)) : 0;
     this.updateTimelineLabel();
+  }
+  addAccessFrame(row, event, entry, channel) {
+    const img = this.el("img", undefined, row);
+    img.alt = "Recorded access event";
+    img.hidden = true;
+    const show = async cachedOnly => {
+      const frame = await this.api("access_frame", {entry, channel, eventId:event.accessEventId, cachedOnly});
+      if (!frame.image) return false;
+      img.src = "data:image/jpeg;base64," + frame.image;
+      img.hidden = false;
+      return true;
+    };
+    const button = this.button(row, "Load recorded image", async () => {
+      if (await show(false)) button.remove();
+    });
+    const refresh = async attempts => {
+      if (!row.isConnected) return;
+      try {
+        if (await show(true)) { button.remove(); return; }
+      } catch (_) { return; }
+      const age = Date.now() - Date.parse(event.time);
+      if (attempts > 0 && age >= 0 && age < 300000)
+        setTimeout(() => refresh(attempts - 1), 30000);
+    };
+    refresh(8);
   }
   updateTimelineLabel() {
     this.timelineLabel.textContent = new Date(this.timelineStart + Number(this.timelineSlider.value)*1000).toLocaleString();
@@ -543,17 +601,7 @@ class HikAssistantPanel extends HTMLElement {
       const prefix = event.accessEventId ? `AK · ${event.deviceName} · ` : "";
       this.button(label, `${prefix}${names[event.type] || event.type} · ${new Date(event.time).toLocaleString()}`, () => this.reviewPlate(event.time, entry, channel));
       if (event.accessEventId) {
-        const img = this.el("img", undefined, row); img.alt = "Access event recording";
-        img.hidden = true;
-        const show = async (cachedOnly) => {
-          const frame = await this.api("access_frame", {entry, channel, eventId:event.accessEventId, cachedOnly});
-          if (frame.image) { img.src = "data:image/jpeg;base64," + frame.image; img.hidden = false; return true; }
-          return false;
-        };
-        const button = this.button(row, "Load recorded image", async () => {
-          if (await show(false)) button.remove();
-        });
-        show(true).then(found => { if (found) button.remove(); }).catch(() => {});
+        this.addAccessFrame(row, event, entry, channel);
       }
       if (event.image?.previewToken) {
         const img = this.el("img", undefined, row); img.alt = "Event preview";
@@ -700,16 +748,7 @@ class HikAssistantPanel extends HTMLElement {
         const row = this.el("div", undefined, this.results);
         this.el("span", event.time + " · " + (event.accessEventId ? "AK · " + event.deviceName + " · " : "") + event.type, row);
         if (event.accessEventId) {
-          const img = this.el("img", undefined, row);
-          img.alt = "Recorded access event"; img.width = 160; img.hidden = true;
-          const show = async cachedOnly => {
-            const frame = await this.api("access_frame", {entry:selectedEntry, channel:selectedChannel,
-              eventId:event.accessEventId, cachedOnly});
-            if (!frame.image) return false;
-            img.src = "data:image/jpeg;base64," + frame.image; img.hidden = false; return true;
-          };
-          const button = this.button(row, "Load recorded image", async () => { if (await show(false)) button.remove(); });
-          show(true).then(found => { if (found) button.remove(); }).catch(() => {});
+          this.addAccessFrame(row, event, selectedEntry, selectedChannel);
           this.button(row, "Review event", () => this.reviewPlate(event.time, selectedEntry, selectedChannel));
           continue;
         }

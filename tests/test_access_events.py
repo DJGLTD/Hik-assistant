@@ -60,3 +60,25 @@ async def test_capture_requires_a_recording_at_the_event_time(hass):
     with pytest.raises(ValueError, match="No recording"):
         await frames.frame(normalize_event(raw()), entry, 2)
     assert not frames.frames
+
+
+async def test_linked_event_captures_and_caches_recorded_frame(hass, monkeypatch):
+    from custom_components.hikvision_next import event_frames, explorer
+
+    event = normalize_event(raw())
+    recording = """<root><searchMatchItem>
+      <startTime>2023-11-14T22:00:00Z</startTime>
+      <endTime>2023-11-14T23:00:00Z</endTime>
+      <playbackURI>rtsp://recorder/Streaming/tracks/201</playbackURI>
+    </searchMatchItem></root>"""
+    device = SimpleNamespace(get_camera_by_id=lambda channel: channel == 2,
+                             request=AsyncMock(return_value=recording))
+    entry = SimpleNamespace(entry_id="nvr", runtime_data=device)
+    monkeypatch.setattr(explorer, "safe_rtsp", lambda *args: "recorded-source")
+    capture = AsyncMock(return_value=b"jpeg")
+    monkeypatch.setattr(event_frames, "extract_frame", capture)
+    frames = AccessFrames(hass, SimpleNamespace())
+    image = await frames.frame(event, entry, 2)
+    assert image == "anBlZw=="
+    assert await frames.frame(event, entry, 2) == image
+    capture.assert_awaited_once_with(hass, device, "recorded-source", 2)
