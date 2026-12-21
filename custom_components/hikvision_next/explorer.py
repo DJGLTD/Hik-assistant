@@ -1291,6 +1291,8 @@ class ExplorerStreamView(HomeAssistantView):
         user = request[KEY_HASS_USER]
         if not session or session["user"].id != user.id:
             raise web.HTTPNotFound()
+        if session.get("native") and resource == "master_playlist.m3u8":
+            _LOGGER.warning("Native camera HLS master requested for channel %s", session["channel"])
         permission = "live" if session["kind"] == "live" else "playback"
         if not permitted(ex.data["policy"], user, session["channel"], permission, request.remote, session["entry"]):
             raise web.HTTPForbidden()
@@ -1312,6 +1314,8 @@ class ExplorerStreamView(HomeAssistantView):
         session["seen"] = monotonic()
         await session["worker"].start()
         response = await view.handle(request, session["worker"], sequence, part)
+        if session.get("native") and resource == "master_playlist.m3u8":
+            _LOGGER.warning("Native camera HLS master response %s", response.status)
         if session.get("native") and resource.endswith(".m3u8") and response.status == 200:
             from homeassistant.components.http.auth import async_sign_path
 

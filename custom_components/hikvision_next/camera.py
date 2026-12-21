@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import logging
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.components.http.auth import async_sign_path
@@ -18,6 +19,8 @@ from . import HikvisionConfigEntry
 from .const import DOMAIN
 from .hikvision_device import HikvisionDevice
 from .isapi import AnalogCamera, CameraStreamInfo, IPCamera
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def native_live_user(hass, device, channel):
@@ -126,11 +129,14 @@ class HikvisionCamera(Camera):
         request = current_request.get()
         explorer = self.hass.data.get(f"{DOMAIN}_explorer")
         entry = self.device.entry
+        _LOGGER.warning("Native camera stream context channel %s connection=%s request=%s",
+                        self.channel_id, bool(connection), bool(request))
         if (not connection or not request or not explorer or not entry
                 or not connection.user.is_active or not permitted(
                     explorer.data["policy"], connection.user, self.channel_id,
                     "live", request.remote, entry.entry_id)):
             return None
+        _LOGGER.warning("Native camera stream requested for channel %s", self.channel_id)
         source = await self.device.async_stream_source(self.stream_info, self.channel_id)
         codec = str(self.stream_info.codec).lower()
         worker = await explorer.play(source, transcode=codec in (
@@ -138,6 +144,7 @@ class HikvisionCamera(Camera):
         token = explorer.watch(connection.user, entry.entry_id, self.channel_id, "live",
                                worker, "Home Assistant camera player")
         explorer.active[token]["native"] = True
+        _LOGGER.warning("Native camera stream session ready for channel %s", self.channel_id)
         return NativeHlsStream(self.hass, explorer, token, connection.refresh_token_id)
 
     async def async_camera_image(self, width: int | None = None, height: int | None = None) -> bytes | None:
