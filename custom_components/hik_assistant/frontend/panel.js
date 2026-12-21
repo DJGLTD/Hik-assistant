@@ -145,11 +145,11 @@ class HikAssistantPanel extends HTMLElement {
       .stage { position:relative; width:min(100%,97.78vh); margin:auto; aspect-ratio:16/9; overflow:hidden; background:#111; border-radius:10px }
       .stage video { position:absolute; width:100%; height:100%; max-height:none; object-fit:contain; top:50%; left:50%;
         transform:translate(-50%,-50%); background:#111 }
-      .stage ha-camera-stream { position:absolute; width:100%; height:100%; top:50%; left:50%;
+      .stage ha-camera-stream, .stage hik-assistant-realtime { position:absolute; width:100%; height:100%; top:50%; left:50%;
         transform:translate(-50%,-50%); background:#111 }
       .stage.rotated { aspect-ratio:9/16; width:min(100%,40vh); margin:auto }
       .stage.rotated video { width:177.778%; height:56.25%; transform:translate(-50%,-50%) rotate(90deg) }
-      .stage.rotated ha-camera-stream { width:177.778%; height:56.25%; transform:translate(-50%,-50%) rotate(90deg) }
+      .stage.rotated ha-camera-stream, .stage.rotated hik-assistant-realtime { width:177.778%; height:56.25%; transform:translate(-50%,-50%) rotate(90deg) }
       .stage:fullscreen { width:100vw; height:100vh; aspect-ratio:auto; border-radius:0 }
       .stage.rotated:fullscreen { width:100vw; height:100vh }
       .stage.rotated:fullscreen video { width:100vh; height:100vw }
@@ -1287,7 +1287,8 @@ class HikAssistantPanel extends HTMLElement {
         this.token = token;
         this.stopViewing.hidden = false;
         this.nativeEntity = session.entity_id;
-        const player = this.el("ha-camera-stream", undefined, this.stage);
+        const realtime = customElements.get("hik-assistant-realtime");
+        const player = this.el(realtime ? "hik-assistant-realtime" : "ha-camera-stream", undefined, this.stage);
         this.nativePlayer = player;
         player.stateObj = this._hass.states[session.entity_id];
         player.muted = this.video.muted;
@@ -1316,6 +1317,7 @@ class HikAssistantPanel extends HTMLElement {
           }
         });
         this.liveTimeout = setTimeout(fallback, 20000);
+        if (realtime) player.start(this._hass, session.entity_id);
         this.heartbeat = setInterval(() => this.reportPlayback(token, !!this.activeVideo() && !this.activeVideo().paused), 10000);
         const camera = this.devices?.find(d => d.id === selection.entry)?.cameras
           .find(c => c.id === Number(selection.channel));
