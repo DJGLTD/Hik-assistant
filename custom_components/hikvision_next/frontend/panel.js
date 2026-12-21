@@ -222,6 +222,9 @@ class HikAssistantPanel extends HTMLElement {
     this.status = this.el("p", "", main);
     this.status.className = "panel-status"; this.status.setAttribute("role", "status");
     main.insertBefore(this.status, this.grid);
+    this.notificationRetry = this.button(main, "Retry alert", () => this.handleNotificationLink());
+    this.notificationRetry.hidden = true;
+    main.insertBefore(this.notificationRetry, this.grid);
     this.entry.onchange = () => this.channels();
     this.searchArea = this.el("section", undefined, this.tools);
     this.el("h2", "Search and review", this.searchArea);
@@ -341,37 +344,7 @@ class HikAssistantPanel extends HTMLElement {
       this.channels();
       this.renderGrid();
       this.previewTimer = setInterval(() => this.refreshTiles(), 3600000);
-      const panelPath = location.pathname;
-      this.handleNotificationLink = async () => {
-        if (location.pathname !== panelPath || !location.search) { this.lastNotificationLink = null; return; }
-        if (this.lastNotificationLink === location.href) return;
-        const params = new URLSearchParams(location.search);
-        if (!params.has("view") && !params.has("time")) return;
-        this.lastNotificationLink = location.href;
-        if (params.has("entry")) {
-          const device = this.devices.find(d => d.id === params.get("entry"));
-          if (!device?.cameras.some(c => String(c.id) === params.get("channel")))
-            throw new Error("This camera is unavailable or you do not have access.");
-          this.entry.value = device.id;
-          this.channels();
-          this.channel.value = params.get("channel");
-          this.searchCameraOptions();
-        }
-        if (params.has("view")) this.purpose.value = "CCTV alert review";
-        if (params.has("view")) this.video.muted = true;
-        if (params.get("view") === "live") {
-          await this.watch(await this.api("live"));
-          return;
-        }
-        if (params.has("time")) {
-          const t = new Date(params.get("time"));
-          if (isNaN(t)) throw new Error("Invalid event timestamp.");
-          this.start.value = local(new Date(t - 15000));
-          this.end.value = local(new Date(t.getTime() + 45000));
-          await this.search("recordings");
-          if (params.get("view") === "playback") await this.playFirstRecording(t);
-        }
-      };
+      this.panelPath = location.pathname;
       this.onLocationChanged = () => this.run(() => this.handleNotificationLink());
       window.addEventListener("location-changed", this.onLocationChanged);
       window.addEventListener("popstate", this.onLocationChanged);
@@ -720,18 +693,71 @@ class HikAssistantPanel extends HTMLElement {
     this.searchCameraOptions();
     return camera;
   }
-  async reviewPlate(time, entry, channel) {
+  async handleNotificationLink() {
+    const href = location.href;
+    if (location.pathname !== this.panelPath || !location.search) {
+      this.lastNotificationLink = null;
+      this.notificationRetry.hidden = true;
+      return;
+    }
+    const params = new URLSearchParams(location.search);
+    if ((!params.has("view") && !params.has("time")) ||
+        this.lastNotificationLink === href || this.pendingNotificationLink === href) return;
+    this.pendingNotificationLink = href;
+    this.notificationRetry.hidden = true;
+    const current = () => location.href === href;
+    try {
+      if (params.has("entry")) this.selectCamera(params.get("entry"), params.get("channel"));
+      if (params.has("view")) {
+        this.purpose.value = "CCTV alert review";
+        this.video.muted = true;
+      }
+      if (params.get("view") === "live") {
+        const stream = await this.api("live");
+        if (!current()) { await this.api("watch_end", {token:stream.token}).catch(() => {}); return; }
+        await this.watch(stream);
+      } else if (params.has("time")) {
+        const moment = new Date(params.get("time"));
+        if (isNaN(moment)) throw new Error("Invalid event timestamp.");
+        if (params.get("view") === "playback") {
+          await this.reviewPlate(moment.toISOString(), this.entry.value, Number(this.channel.value),
+            {current, retryRecent:true});
+        } else {
+          const local = d => new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,19);
+          this.start.value = local(new Date(moment.getTime() - 15000));
+          this.end.value = local(new Date(moment.getTime() + 45000));
+          await this.search("recordings");
+        }
+      }
+      if (current()) this.lastNotificationLink = href;
+    } catch (error) {
+      if (current()) this.notificationRetry.hidden = false;
+      throw error;
+    } finally {
+      if (this.pendingNotificationLink === href) this.pendingNotificationLink = null;
+    }
+  }
+  async reviewPlate(time, entry, channel, {current = () => true, retryRecent = false} = {}) {
     const moment = new Date(time);
     if (isNaN(moment)) throw new Error("The detection has no valid timestamp.");
     this.selectCamera(entry, channel);
     const range = {start:new Date(moment.getTime() - 15000).toISOString(),
       end:new Date(moment.getTime() + 45000).toISOString()};
-    const data = await this.api("recordings", {...range, entry, channel});
-    const recording = data.result.find(r => Date.parse(r.startTime) <= moment.getTime() &&
-      Date.parse(r.endTime) >= moment.getTime());
+    let recording;
+    const attempts = retryRecent && Date.now() - moment.getTime() < 120000 &&
+      moment.getTime() <= Date.now() ? 4 : 1;
+    for (let attempt = 0; attempt < attempts && current(); attempt++) {
+      const data = await this.api("recordings", {...range, entry, channel});
+      recording = data.result.find(r => Date.parse(r.startTime) <= moment.getTime() &&
+        Date.parse(r.endTime) >= moment.getTime());
+      if (recording || attempt === attempts - 1) break;
+      await new Promise(resolve => setTimeout(resolve, 4000));
+    }
+    if (!current()) return;
     if (!recording) throw new Error("No recording contains this event.");
     const stream = await this.api("play", {...this.recordingRange(recording, range),
       entry, channel, eventTime:moment.toISOString()});
+    if (!current()) { await this.api("watch_end", {token:stream.token}).catch(() => {}); return; }
     await this.watch(stream, "playback");
   }
   recordingRange(item, range) {

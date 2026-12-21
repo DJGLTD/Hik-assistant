@@ -30,7 +30,7 @@ jobs:
           pytest
 
       - name: Test camera card lifecycle
-        run: node --test tests/test_camera_card.cjs
+        run: node --test tests/*.cjs
 
       - name: Validate single-digit version
         run: python scripts/version.py check
