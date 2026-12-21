@@ -3,7 +3,9 @@
 import pytest
 import respx
 import httpx
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from homeassistant.components.http.const import KEY_HASS_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.const import STATE_IDLE
 from homeassistant.components.camera.helper import get_camera_from_entity_id
@@ -34,9 +36,39 @@ async def test_channel_codes_reach_live_and_playback_relays(hass, init_integrati
 
 
 @pytest.fixture
-def native_camera_access(hass, init_integration):
-    """Exercise the explicitly enabled native camera compatibility mode."""
-    hass.data["hikvision_next_explorer"].data["policy"]["enforce_panel_only"] = False
+def native_camera_access(hass, init_integration, monkeypatch):
+    """Supply an authenticated administrator request for native snapshots."""
+    from custom_components.hikvision_next import camera
+    request = {KEY_HASS_USER: SimpleNamespace(id="admin", name="Admin", is_admin=True)}
+    monkeypatch.setattr(camera, "current_request", SimpleNamespace(
+        get=lambda: SimpleNamespace(get=request.get, remote="127.0.0.1")))
+
+
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+async def test_native_preview_requires_user_and_channel_permission(hass, init_integration, monkeypatch):
+    """Token-only requests and unassigned users cannot retrieve native stills."""
+    from custom_components.hikvision_next import camera
+
+    entity = get_camera_from_entity_id(hass, "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101")
+    fetch = AsyncMock(return_value=b"jpeg")
+    monkeypatch.setattr(entity.device, "get_camera_image", fetch)
+    request = [None]
+    monkeypatch.setattr(camera, "current_request", SimpleNamespace(get=lambda: request[0]))
+    assert await entity.async_camera_image() is None
+    user = SimpleNamespace(id="alice", name="Alice", is_admin=False)
+    request[0] = SimpleNamespace(get={KEY_HASS_USER: user}.get, remote="203.0.113.1")
+    policy = hass.data["hikvision_next_explorer"].data["policy"]
+    policy["enforce_panel_only"] = False
+    assert await entity.async_camera_image() is None
+    fetch.assert_not_awaited()
+    policy["users"] = {"alice": {f"{init_integration.entry_id}:1": {"remote": ["live"]}}}
+    assert await entity.async_camera_image() == b"jpeg"
+    request[0].remote = "127.0.0.1"
+    policy["local_networks"] = ["127.0.0.0/8"]
+    assert await entity.async_camera_image() is None
+    assert await entity.async_create_stream() is None
+    registry = er.async_get(hass)
+    assert registry.async_get(entity.entity_id).hidden_by == er.RegistryEntryHider.INTEGRATION
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
@@ -53,7 +85,8 @@ async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, mo
     assert camera_entity.name == "garden"
 
     monkeypatch.setattr(LiveRelay, "start", AsyncMock(return_value="rtsp://127.0.0.1:12345/test"))
-    stream_url = await camera_entity.stream_source()
+    assert await camera_entity.stream_source() is None
+    stream_url = await camera_entity.device.async_stream_source(camera_entity.stream_info, camera_entity.channel_id)
     assert stream_url == "rtsp://127.0.0.1:12345/test"
     relay = camera_entity.device.live_relays[camera_entity.stream_info.id]
     assert relay.host == "1.0.0.255" and relay.port == 10554
@@ -151,7 +184,8 @@ async def test_camera_stream_info(hass: HomeAssistant, init_integration: MockCon
     assert camera_entity.stream_info.height == data["height"]
 
     monkeypatch.setattr(LiveRelay, "start", AsyncMock(return_value="rtsp://127.0.0.1:12345/test"))
-    stream_url = await camera_entity.stream_source()
+    assert await camera_entity.stream_source() is None
+    stream_url = await camera_entity.device.async_stream_source(camera_entity.stream_info, camera_entity.channel_id)
     assert stream_url == "rtsp://127.0.0.1:12345/test"
     relay = camera_entity.device.live_relays[camera_entity.stream_info.id]
     assert relay.host == "1.0.0.255" and relay.port == data["rtsp_port"]

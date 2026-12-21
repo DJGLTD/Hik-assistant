@@ -82,6 +82,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) ->
     from .explorer import PREVIEW_INTERVAL
     from homeassistant.helpers.event import async_track_time_interval
     explorer = hass.data[f"{DOMAIN}_explorer"]
+    # Hide existing camera entities once, preserving subsequent user choices.
+    hidden_entries = explorer.data.setdefault("hidden_camera_entries", [])
+    if entry.entry_id not in hidden_entries:
+        registry = er.async_get(hass)
+        for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+            if (entity.domain in ("camera", "image") and entity.platform == DOMAIN
+                    and entity.hidden_by is None):
+                registry.async_update_entity(entity.entity_id, hidden_by=er.RegistryEntryHider.INTEGRATION)
+        hidden_entries.append(entry.entry_id)
+        explorer.save()
     preview_task = None
 
     async def refresh_previews(_now=None):

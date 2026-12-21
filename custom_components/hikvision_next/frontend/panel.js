@@ -32,7 +32,23 @@ class HikAssistantPanel extends HTMLElement {
   button(parent, title, fn) {
     const b = this.el("button", title, parent);
     b.onclick = () => this.run(fn);
+    if (parent === this.toolbar) this.setButtonIcon(b, title);
     return b;
+  }
+  setButtonIcon(button, title) {
+    const icons = {
+      Play:"play", Pause:"pause", Unmute:"volume-high", Mute:"volume-off",
+      Rotate:"phone-rotate-landscape", Fullscreen:"fullscreen",
+      "Stream format":"video-settings", Snapshot:"camera", Playback:"history",
+      "Live view":"access-point", PTZ:"pan", Cameras:"cctv"
+    };
+    button.replaceChildren();
+    button.title = title;
+    button.setAttribute("aria-label", title);
+    const icon = this.el("ha-icon", undefined, button);
+    icon.setAttribute("icon", "mdi:" + (icons[title] || "help-circle"));
+    icon.setAttribute("aria-hidden", "true");
+    this.el("span", title, button);
   }
   async run(fn) {
     try {
@@ -106,8 +122,12 @@ class HikAssistantPanel extends HTMLElement {
       .time-slider { width:100%; padding:0; box-sizing:border-box }
       .badge { position:absolute; top:10px; left:10px; color:white; background:#0009; padding:5px 9px;
         border-radius:16px; font-size:12px; pointer-events:none }
-      .toolbar { padding:10px 0; justify-content:center }
-      .toolbar button { border-radius:24px; padding:9px 15px }
+      .toolbar { padding:12px 0; justify-content:center; gap:8px }
+      .toolbar button { border-radius:12px; padding:8px 5px; margin:0; min-width:58px; min-height:56px;
+        display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
+        background:var(--secondary-background-color); color:var(--primary-text-color); font-size:11px }
+      .toolbar ha-icon { --mdc-icon-size:24px }
+      .toolbar button:hover,.toolbar button:focus-visible { border-color:var(--primary-color); color:var(--primary-color) }
       .panel-status:empty { display:none }
       .event-icon { color:var(--error-color,#e65a5a); font-size:18px; margin-right:8px }
       .ptz-pad { display:grid; grid-template-columns:repeat(3,44px); gap:3px }
@@ -133,10 +153,10 @@ class HikAssistantPanel extends HTMLElement {
     this.toolbar = this.el("div", undefined, this.viewer); this.toolbar.className = "toolbar";
     this.pauseButton = this.button(this.toolbar, "Pause", async () => {
       if (this.video.paused) await this.video.play(); else this.video.pause();
-      this.pauseButton.textContent = this.video.paused ? "Play" : "Pause";
+      this.setButtonIcon(this.pauseButton, this.video.paused ? "Play" : "Pause");
     });
     this.audioButton = this.button(this.toolbar, "Unmute", () => {
-      this.video.muted = !this.video.muted; this.audioButton.textContent = this.video.muted ? "Unmute" : "Mute";
+      this.video.muted = !this.video.muted; this.setButtonIcon(this.audioButton, this.video.muted ? "Unmute" : "Mute");
     });
     this.button(this.toolbar, "Rotate", () => this.stage.classList.toggle("rotated"));
     this.button(this.toolbar, "Fullscreen", async () => {
@@ -864,7 +884,7 @@ class HikAssistantPanel extends HTMLElement {
     const section = this.el("section", undefined, main);
     this.el("h2", "Access and activity", section);
     const form = this.el("div", undefined, section);
-    this.el("p", "Assigning any permission creates a user policy. Unlisted cameras are then denied for that user.", section);
+    this.el("p", "Administrators have full access. Other users see no cameras until you grant permissions for each camera.", section);
     const editor = this.el("textarea", undefined, section);
     editor.rows = 10;
     this.button(section, "Load settings and activity", async () => {
@@ -874,7 +894,6 @@ class HikAssistantPanel extends HTMLElement {
       form.replaceChildren();
       const networks = this.field(form, "Local networks (CIDR, comma separated)");
       networks.value = (data.policy.local_networks || []).join(", ");
-      const enforce = this.field(form, "Restrict native camera entities to the Hik Assistant panel", "checkbox");
       const retention = this.field(form, "Retained activity records", "number");
       retention.min = 1000; retention.max = 100000;
       retention.value = data.policy.audit_limit || 10000;
@@ -883,27 +902,34 @@ class HikAssistantPanel extends HTMLElement {
         p.audit_limit = Number(retention.value);
         editor.value = JSON.stringify(p, null, 2);
       };
-      enforce.checked = data.policy.enforce_panel_only ?? true;
-      const setEnforcement = () => {
-        const p = JSON.parse(editor.value);
-        p.enforce_panel_only = enforce.checked;
-        editor.value = JSON.stringify(p, null, 2);
-      };
-      enforce.onchange = setEnforcement;
-      setEnforcement();
-      this.el("p", "When enabled, native camera entities cannot stream or return snapshots. Use this panel for controlled access.", form);
-      const user = this.el("select", undefined, form);
-      const camera = this.el("select", undefined, form);
-      for (const u of users) this.el("option", u.name || u.id, user).value = u.id;
+      const userLabel = this.el("label", "Home Assistant user", form);
+      const user = this.el("select", undefined, userLabel);
+      const cameraLabel = this.el("label", "Camera", form);
+      const camera = this.el("select", undefined, cameraLabel);
+      this.el("option", "Select a user", user).value = "";
+      for (const u of users.filter(u => u.is_active && !u.system_generated))
+        this.el("option", u.name || u.id, user).value = u.id;
+      this.el("option", "Select a camera", camera).value = "";
       for (const c of data.cameras) this.el("option", c.name, camera).value = c.key;
       const checks = this.el("div", undefined, form);
       const render = () => {
         checks.replaceChildren();
+        if (!user.value || !camera.value) {
+          this.el("p", "Select a user and camera to configure access.", checks);
+          return;
+        }
+        const selected = users.find(u => u.id === user.value);
+        if (selected?.is_owner || selected?.group_ids?.includes("system-admin")) {
+          this.el("p", "Administrators have full access automatically.", checks);
+          return;
+        }
         const policy = JSON.parse(editor.value);
         for (const scope of ["local", "remote"]) {
           this.el("h3", scope === "local" ? "Onsite" : "Remote", checks);
           for (const permission of ["live","playback","ptz","anpr","mark","acusearch","acuseek"]) {
-            const label = this.el("label", permission, checks);
+            const names = {live:"Live view", playback:"Playback", ptz:"PTZ control", anpr:"ANPR review",
+              mark:"Mark plates", acusearch:"AcuSearch", acuseek:"AcuSeek"};
+            const label = this.el("label", names[permission], checks);
             const box = this.el("input", undefined, label);
             box.type = "checkbox";
             box.checked = (policy.users?.[user.value]?.[camera.value]?.[scope] || []).includes(permission);
@@ -943,7 +969,13 @@ class HikAssistantPanel extends HTMLElement {
         }
       }, 10000);
     });
-    this.button(section, "Save access policy", () => this.api("save_policy", {policy:JSON.parse(editor.value)}));
+    this.button(section, "Save access policy", async () => {
+      if (!editor.value) throw new Error("Load settings first.");
+      const policy = JSON.parse(editor.value);
+      delete policy.enforce_panel_only;
+      await this.api("save_policy", {policy});
+      this.status.textContent = "Access policy saved.";
+    });
     this.el("h3", "Current viewers", section);
     this.activeViewers = this.el("div", "Load settings to view activity.", section);
     this.el("h3", "Activity history", section);

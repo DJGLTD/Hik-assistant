@@ -49,6 +49,7 @@ class SnapshotFile(ImageEntity):
     """An entity for displaying snapshot files."""
 
     _attr_has_entity_name = True
+    _attr_entity_registry_visible_default = False
     file_path = None
 
     def __init__(

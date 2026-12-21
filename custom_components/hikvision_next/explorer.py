@@ -83,9 +83,11 @@ def permitted(policy, user, channel, permission, address, entry=""):
     """Evaluate a channel permission using the request peer address."""
     if permission not in PERMISSIONS:
         return False
+    if user.is_admin:
+        return True
     rule = policy.get("users", {}).get(user.id)
     if rule is None:
-        return user.is_admin
+        return False
     try:
         peer = ipaddress.ip_address(address)
         local = any(peer in ipaddress.ip_network(n, strict=False) for n in policy.get("local_networks", []))

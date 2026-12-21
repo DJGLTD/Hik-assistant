@@ -597,18 +597,14 @@ async def test_stream_proxy_serves_only_known_resources(monkeypatch):
         await view.get(request, "token", "../master_playlist.m3u8")
 
 
-def test_native_camera_policy_defaults_to_panel_when_users_are_configured():
-    from custom_components.hikvision_next.camera import HikvisionCamera
-
-    hass = SimpleNamespace(data={"hikvision_next_explorer": SimpleNamespace(
-        data={"policy": {"users": {"alice": {}}}})})
-    camera = SimpleNamespace(hass=hass)
-    assert HikvisionCamera.panel_only(camera)
-    hass.data["hikvision_next_explorer"].data["policy"] = {}
-    assert HikvisionCamera.panel_only(camera)
-    hass.data["hikvision_next_explorer"].data["policy"]["users"] = {"alice": {}}
-    hass.data["hikvision_next_explorer"].data["policy"]["enforce_panel_only"] = False
-    assert not HikvisionCamera.panel_only(camera)
+def test_administrators_have_full_access_even_with_existing_rules():
+    policy = {"users": {"admin": {}}, "enforce_panel_only": False}
+    admin = SimpleNamespace(id="admin", is_admin=True)
+    user = SimpleNamespace(id="alice", is_admin=False)
+    for permission in explorer.PERMISSIONS:
+        assert permitted(policy, admin, 1, permission, "203.0.113.1", "rec")
+        assert not permitted(policy, user, 1, permission, "127.0.0.1", "rec")
+    assert not permitted(policy, admin, 1, "unknown", "127.0.0.1", "rec")
 
 
 def test_notification_selects_recording_containing_event():

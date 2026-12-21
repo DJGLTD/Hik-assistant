@@ -32,7 +32,7 @@ Preview images are cached in Home Assistant memory and refreshed on startup and 
 
 ## Access policy
 
-The explorer defaults to administrators. An administrator can load and save a JSON policy in the panel. The panel displays the current user ID. Recorder IDs appear in the recorder selector values and can be obtained from the authenticated `devices` explorer response. Use the config entry ID and channel number together as the key.
+Administrators receive full access automatically. Other users see no cameras until an administrator opens **Search, ANPR and settings → Access and activity**, loads settings, selects a Home Assistant user and camera, and grants individual onsite or remote permissions. Save the policy after making changes. Unlisted cameras remain unavailable. The JSON editor also accepts the config entry ID and channel number together as the key.
 
 ```json
 {
@@ -48,9 +48,10 @@ The explorer defaults to administrators. An administrator can load and save a JS
 }
 ```
 
-Unlisted administrators retain access. Other unlisted users have no explorer access. A listed user receives only the permissions specified. Local access uses the HTTP peer address as interpreted by Home Assistant. Configure trusted proxies correctly and avoid treating a proxy address as a local client.
 
-**Security scope** **Restrict native camera entities to the Hik Assistant panel** is enabled by default. This disables native camera streams and snapshots from this integration. The panel provides the permitted streams and snapshots. Its HLS requests require the opening user's Home Assistant authentication and recheck the network policy. Disable this setting to retain native camera entity access, which bypasses panel rules and auditing. Other integrations, administrator services and direct NVR access remain outside this policy. Activity records panel sessions and searches. Protect the stored audit history, which includes search text and plate labels.
+Camera and snapshot entities are hidden from automatic Home Assistant dashboards by default. Existing entities are hidden once during the upgrade and can be unhidden in the entity registry. Authenticated native camera previews require the same `live` permission as the panel. Token-only requests and native stream URLs are blocked because they cannot enforce per-user access. Use the Hik Assistant sidebar for live video and playback. Existing `enforce_panel_only` settings are no longer used.
+
+Local access uses the HTTP peer address as interpreted by Home Assistant. Configure trusted proxies correctly and avoid treating a proxy address as a local client. Home Assistant can still expose entity names and metadata through its own APIs. Other integrations and direct NVR access remain outside this policy. Activity records panel sessions, searches and authenticated native snapshots. Protect the stored audit history, which includes search text and plate labels.
 
 ## Presence notifications
 
