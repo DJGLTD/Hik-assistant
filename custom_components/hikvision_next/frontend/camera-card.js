@@ -191,7 +191,12 @@ class HikAssistantCameraCard extends HTMLElement {
         this.message.textContent = "Live video unavailable. Retrying…";
         if (this.isConnected && this.visible) this.liveRetry = setTimeout(() => this.startLive(camera), 15000);
       };
-      this.hls = new window.Hls({xhrSetup: async (xhr, target) => {
+      this.hls = new window.Hls({
+        manifestLoadPolicy: {default: {...window.Hls.DefaultConfig.manifestLoadPolicy.default,
+          maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
+        playlistLoadPolicy: {default: {...window.Hls.DefaultConfig.playlistLoadPolicy.default,
+          maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
+        xhrSetup: async (xhr, target) => {
         const dest = new URL(target, location.href);
         if (dest.origin !== location.origin || !dest.pathname.startsWith("/api/hikvision_next/stream/"))
           throw new Error("Unexpected stream URL");
@@ -201,6 +206,7 @@ class HikAssistantCameraCard extends HTMLElement {
         xhr.setRequestHeader("Authorization", "Bearer " + auth.accessToken);
       }});
       this.hls.on(window.Hls.Events.ERROR, (_, data) => { if (data.fatal) fail(); });
+      this.hls.on(window.Hls.Events.MANIFEST_PARSED, () => this.video.play().catch(() => {}));
       this.video.onplaying = () => {
         clearTimeout(this.liveRetry);
         this.message.hidden = true;
@@ -214,7 +220,7 @@ class HikAssistantCameraCard extends HTMLElement {
       this.hls.loadSource(stream.url);
       this.hls.attachMedia(this.video);
       this.video.play().catch(() => {});
-      this.liveRetry = setTimeout(() => { if (this.video.paused || !this.video.videoWidth) fail(); }, 30000);
+      this.liveRetry = setTimeout(() => { if (this.video.paused || !this.video.videoWidth) fail(); }, 120000);
     } catch (_) {
       if (this.liveRequest !== request) return;
       this.stopLive();

@@ -951,7 +951,12 @@ class HikAssistantPanel extends HTMLElement {
       await this.endWatch();
       throw new Error("This browser does not support authenticated HLS playback.");
     }
-    this.hls = new window.Hls({xhrSetup: async (xhr, target) => {
+    this.hls = new window.Hls({
+      manifestLoadPolicy: {default: {...window.Hls.DefaultConfig.manifestLoadPolicy.default,
+        maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
+      playlistLoadPolicy: {default: {...window.Hls.DefaultConfig.playlistLoadPolicy.default,
+        maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
+      xhrSetup: async (xhr, target) => {
       const dest = new URL(target, location.href);
       if (dest.origin !== location.origin || !dest.pathname.startsWith("/api/hikvision_next/stream/")) {
         throw new Error("Unexpected stream URL");
@@ -968,6 +973,7 @@ class HikAssistantPanel extends HTMLElement {
         this.endWatch();
       }
     });
+    this.hls.on(window.Hls.Events.MANIFEST_PARSED, () => this.video.play().catch(() => {}));
     this.hls.loadSource(url);
     this.hls.attachMedia(this.video);
     this.video.play().catch(() => {});
@@ -981,7 +987,7 @@ class HikAssistantPanel extends HTMLElement {
       };
       this.liveTimeout = setTimeout(() => {
         if (this.token === token && !playing) this.recoverLive(token);
-      }, 25000);
+      }, 120000);
     }
     const camera = this.devices?.find(d => d.id === this.entry.value)?.cameras
       .find(c => String(c.id) === this.channel.value);
