@@ -99,6 +99,43 @@ async def test_notification_falls_back_when_recorded_frame_unavailable(monkeypat
     assert "view=playback" in payload["data"]["url"]
 
 
+@pytest.mark.parametrize("change", ["presence", "service", "channel"])
+async def test_notification_rechecks_policy_after_frame_extraction(monkeypatch, change):
+    state = SimpleNamespace(state="not_home")
+    hass = SimpleNamespace(
+        states=SimpleNamespace(get=lambda _: state),
+        bus=SimpleNamespace(async_listen=Mock(return_value=lambda: None)),
+        services=SimpleNamespace(async_call=AsyncMock()), data={},
+    )
+    entry = SimpleNamespace(entry_id="entry", domain="hik_assistant", options={
+        "presence_entities": ["person.a"], "notify_service": "notify.mobile_app_test",
+    }, async_on_unload=Mock())
+    async def extract(*args):
+        if change == "presence":
+            state.state = "home"
+        elif change == "service":
+            entry.options["notify_service"] = ""
+        else:
+            entry.options["notification_channels"] = ["2"]
+        return b"jpeg"
+    monkeypatch.setattr("custom_components.hik_assistant.presence.recorded_event_image", extract)
+    monkeypatch.setattr("custom_components.hik_assistant.presence.er.async_get",
+                        lambda _: SimpleNamespace(async_get_entity_id=lambda *args: None))
+    hass.data["hik_assistant_explorer"] = SimpleNamespace(snapshot=Mock(return_value="token"))
+    device = SimpleNamespace(device_info=SimpleNamespace(serial_no="test"),
+                             get_camera_by_id=lambda _: SimpleNamespace(streams=[SimpleNamespace(id=1)]))
+    setup_presence(hass, entry, device)
+    listener = hass.bus.async_listen.call_args.args[1]
+    event = SimpleNamespace(data={"entry_id": "entry", "channel_id": 1, "time": "2026-01-01T12:00:00Z"})
+    await listener(event)
+    hass.services.async_call.assert_not_awaited()
+    state.state = "not_home"
+    entry.options.update(notify_service="notify.mobile_app_test", notification_channels=["1"])
+    monkeypatch.setattr("custom_components.hik_assistant.presence.recorded_event_image", AsyncMock(return_value=b"jpeg"))
+    await listener(event)
+    hass.services.async_call.assert_awaited_once()
+
+
 async def test_notification_filters_and_cooldown():
     """Only selected camera events are delivered, with repeats suppressed."""
     hass = SimpleNamespace(

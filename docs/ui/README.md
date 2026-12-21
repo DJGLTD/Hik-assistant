@@ -51,7 +51,7 @@ Linux Chromium also compares desktop and mobile screenshots for the camera overv
 
 Run existing tests with `node --test tests/*.cjs` and `python -m pytest -q` in the project test environment.
 
-The interface workflow runs the isolated browser suite on pushes and pull requests. The Windows browser run passed 18 tests with 6 platform or optional captures skipped, alongside 245 Python tests and 30 JavaScript tests. Linux CI also runs the screenshot comparisons. The browser tests include synthetic stream failures and dark-theme and immersive controls.
+The interface workflow runs the isolated browser suite on pushes and pull requests. The Windows browser run passed 21 tests with 6 platform or optional captures skipped. The Python suite passed 252 tests and the JavaScript suite passed 30 tests. Linux CI also runs the screenshot comparisons. The browser tests include synthetic stream failures and dark-theme and immersive controls.
 
 ## Scope and limitations
 
@@ -65,7 +65,7 @@ The existing backend and API contracts remain unchanged. This branch can be reve
 - `frontend/camera-card.js` corrects the HLS latency configuration used by the card.
 - `tests/ui/`, `playwright.config.cjs` and npm files provide the isolated browser fixture and test suite.
 - `tests/test_camera_card.cjs` checks the corrected HLS settings.
-- The manifest version is 1.8.5. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
+- The manifest version is 1.8.6. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
 
 ## Tooling
 

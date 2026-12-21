@@ -104,7 +104,8 @@ def setup_presence(hass, entry, device):
                     except Exception:
                         _LOGGER.debug("CCTV event frame unavailable")
                 if not image:
-                    image = await device.get_camera_image(camera.streams[0], None, None)
+                    async with asyncio.timeout(5):
+                        image = await device.get_camera_image(camera.streams[0], None, None)
                 if image:
                     token = explorer.snapshot(image, entry.entry_id, channel)
                     if token:
@@ -116,6 +117,15 @@ def setup_presence(hass, entry, device):
         if data.get("image"):
             # iOS needs an explicit type for API URLs without a file extension.
             data["attachment"] = {"url": data["image"], "content-type": "jpeg"}
+        # Presence and configuration can change while the recorder prepares the image.
+        current = entry.options
+        if (current.get("notify_service", "") != service
+                or not all_away(hass, current.get("presence_entities", []))
+                or (current.get("notification_channels") and str(channel) not in current["notification_channels"])
+                or (current.get("notification_events") and event_id not in current["notification_events"])):
+            if last_sent.get(key) == now:
+                last_sent.pop(key, None)
+            return
         try:
             await hass.services.async_call("notify", service.split(".", 1)[1],
                 {"title": "CCTV alert", "message": f"{event.data.get('camera_name', '')}: {event.data.get('event_id', '')}",
