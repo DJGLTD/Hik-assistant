@@ -64,3 +64,12 @@ test("search diagnostics respect individual permissions and distinguish camera-s
   assert.deepEqual(calls, [["search_status", 1]]);
   assert.match(panel.seekStatus.textContent, /Gate: No NVR engine reported; camera-side AI may still be enabled/);
 });
+
+test("access pairing filters types by device and category and preserves saved types", () => {
+  const {panel} = setup();
+  const events = [{device:"gate", category:"access", type:"Card"},
+    {device:"gate", category:"call", type:"Ring"}, {device:"door", category:"access", type:"PIN"}];
+  assert.equal(JSON.stringify(panel.accessTypeChoices(events, "gate", "access", "Older")),
+    JSON.stringify(["Card", "Older"]));
+  assert.equal(JSON.stringify(panel.accessTypeChoices(events, "gate", "all")), JSON.stringify(["Card", "Ring"]));
+});

@@ -1263,6 +1263,14 @@ class HikAssistantPanel extends HTMLElement {
     this.status.textContent = "Live video could not start. Select Live view to retry.";
     await this.endWatch();
   }
+  accessTypeChoices(events, device, category, selected = "all") {
+    const types = new Set((events || []).filter(event =>
+      event.device === device && (category === "all" || event.category === category)
+    ).map(event => event.type));
+    if (selected && selected !== "all") types.add(selected);
+    types.delete("all");
+    return [...types].sort();
+  }
   accessLinkSettings(parent) {
     const section = this.el("section", undefined, parent);
     this.el("h2", "AK Access Control links", section);
@@ -1288,7 +1296,17 @@ class HikAssistantPanel extends HTMLElement {
         const camera = select("Camera", settings.cameras.map(c => [c.key, c.name]),
           link.entry ? link.entry + ":" + link.channel : undefined);
         const category = select("Category", ["all", "access", "call", "system"].map(v => [v, v]), link.category || "all");
-        const type = select("Event type", [["all", "All types"], ...data.types.filter(t => t !== "all").map(t => [t, t])], link.type || "all");
+        const type = select("Event type", [["all", "All types"]], "all");
+        const refreshTypes = (selected = "all") => {
+          // Keep saved filters even when their events have aged out of history.
+          const types = this.accessTypeChoices(data.event_types, device.value, category.value, selected);
+          type.replaceChildren();
+          this.el("option", "All types", type).value = "all";
+          for (const value of types) this.el("option", value, type).value = value;
+          type.value = selected;
+        };
+        refreshTypes(link.type || "all");
+        device.onchange = category.onchange = () => refreshTypes();
         const preview = this.el("div", undefined, row);
         this.button(row, "Test pairing", async () => {
           preview.replaceChildren();

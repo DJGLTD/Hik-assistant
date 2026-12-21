@@ -74,6 +74,14 @@ def access_signature(events):
     return hashlib.sha256(",".join(sorted({event["id"] for event in events})).encode()).hexdigest()
 
 
+def access_event_types(events):
+    """List observed event types by access device and category for pairing."""
+    return [{"device": device, "category": category, "type": event_type}
+            for device, category, event_type in sorted({
+                (event["device"], event["category"], event["type"]) for event in events
+            })]
+
+
 class AccessFrames:
     """Capture a bounded cache of recorded frames for newly linked AK events."""
 

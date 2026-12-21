@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from custom_components.hikvision_next.access_events import (
-    AccessFrames, access_signature, history_events, linked_events, normalize_event,
+    AccessFrames, access_event_types, access_signature, history_events, linked_events, normalize_event,
 )
 
 
@@ -17,6 +17,15 @@ def raw(**changes):
     return {"_key": "door:123", "_device_id": "door", "_device": "Gate",
             "_category": "access", "_t": 1700000000, "Type": "Card",
             "CardNo": "secret", "PIN": "1234", **changes}
+
+
+def test_event_types_are_grouped_by_device_and_category():
+    events = [normalize_event(raw()), normalize_event(raw(_key="second")),
+              normalize_event(raw(_key="third", _device_id="intercom", _category="call", Type="Ring"))]
+    assert access_event_types(events) == [
+        {"device": "door", "category": "access", "type": "Card"},
+        {"device": "intercom", "category": "call", "type": "Ring"},
+    ]
 
 
 def test_normalization_omits_credentials_and_rejects_bad_timestamps():

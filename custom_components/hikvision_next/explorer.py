@@ -842,7 +842,7 @@ class ExplorerView(HomeAssistantView):
             body = await request.json()
             action = body["action"]
             if action in ("access_links", "save_access_links", "test_access_link"):
-                from .access_events import AK_DOMAIN, linked_events
+                from .access_events import AK_DOMAIN, access_event_types, linked_events
                 if not user.is_admin:
                     raise web.HTTPForbidden()
                 events = ex.access_frames.history()
@@ -895,6 +895,7 @@ class ExplorerView(HomeAssistantView):
                     "installed": bool(ex.hass.config_entries.async_entries(AK_DOMAIN)) or AK_DOMAIN in ex.hass.data,
                     "devices": [{"id": k, "name": v} for k, v in devices.items()],
                     "types": sorted({e["type"] for e in events}),
+                    "event_types": access_event_types(events),
                     "links": ex.data["access_links"],
                 })
             if action == "settings":
