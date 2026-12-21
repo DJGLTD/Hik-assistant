@@ -35,7 +35,13 @@ jobs:
               npm run test:ui
               exit 0
             fi
+            if ! kill -0 "$fixture_pid" 2>/dev/null; then
+              echo "Isolated Home Assistant fixture exited early"
+              cat /tmp/hik-ui-ha.log
+              exit 1
+            fi
             sleep 1
           done
           echo "Isolated Home Assistant fixture failed to start"
+          cat /tmp/hik-ui-ha.log
           exit 1
