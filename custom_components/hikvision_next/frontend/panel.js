@@ -448,12 +448,22 @@ class HikAssistantPanel extends HTMLElement {
       });
     else this.el("p", "Event history requires search and playback access.", this.eventList);
     if (camera.permissions.includes("acusearch") && camera.permissions.includes("playback")) {
+      let ticks = 0, refreshing = false;
       this.accessEventTimer = setInterval(async () => {
         if (!this.isConnected || this.viewer.hidden) return clearInterval(this.accessEventTimer);
-        if (!this.token) return;
-        const data = await this.api("access_revision", {entry, channel, token:this.token}).catch(() => null);
-        if (!data || this.entry.value !== entry || Number(this.channel.value) !== Number(channel)) return;
-        if (data.signature !== this.accessSignature) await this.loadViewerEvents(entry, channel, true).catch(() => {});
+        if (!this.token || refreshing) return;
+        refreshing = true;
+        try {
+          const data = await this.api("access_revision", {entry, channel, token:this.token});
+          if (this.entry.value !== entry || Number(this.channel.value) !== Number(channel)) return;
+          // Refresh recorder events each minute as well as linked events when they change.
+          if (data.signature !== this.accessSignature || ++ticks >= 6) {
+            ticks = 0;
+            await this.loadViewerEvents(entry, channel, true);
+          }
+        } catch (_) {
+          // The session or permissions may have changed while the viewer was open.
+        } finally { refreshing = false; }
       }, 10000);
     }
   }
