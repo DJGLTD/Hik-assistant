@@ -122,6 +122,8 @@ Tapping the notification opens event playback. The notification also includes **
 
 ## Encrypted streams
 
+Administrators can open **Stream diagnostics** in the Hik Assistant dashboard to check the NVR's reported encryption setting, whether a verification code is configured for the selected camera, and any recorded relay failure. The check never displays verification codes. The NVR setting may differ from a directly connected camera's setting.
+
 In the integration’s Configure dialog, enter the recorder verification code as the default. To use a different code for a camera, select **Configure a camera verification code**, choose the camera, and select **set**. Select **clear** for an unencrypted camera or **inherit** to restore the recorder default. Repeat Configure for additional cameras. The selected code applies to live video, playback and event frame extraction.
 
 The loopback RTSP relay handles recorder authentication for live and recorded streams. In Configure, enter the NVR's stream verification code to decrypt H.264 or H.265 video. The code is stored in the Home Assistant config entry. Encrypted audio is unsupported. The relay is based on the Apache-2.0 licensed implementation in [Hikvision Bridge](https://github.com/yannik2480/hikvision_bridge), with its license included in `LICENSE-relay.txt`. HEVC protocol findings come from [Sentinel Eye](https://github.com/dsameendra/sentinel-eye), whose MIT license is in `LICENSE-hevc-reference.txt`. The bundled HLS player license is in `frontend/hls.js.LICENSE.txt`.

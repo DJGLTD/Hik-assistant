@@ -184,6 +184,26 @@ async def test_analysis_engines_unavailable_is_distinct_from_unassigned():
         assert await explorer.analysis_engines(device, 1) is None
 
 
+@pytest.mark.parametrize(("response", "expected"), [
+    (httpx.Response(200, json={"enable": False}), False),
+    (httpx.Response(200, json={"enable": True}), True),
+    (httpx.Response(403), None),
+    (httpx.Response(200, json={"enable": "unknown"}), None),
+])
+async def test_stream_diagnostics_never_exposes_codes(response, expected):
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: response)) as client:
+        stream = SimpleNamespace(id="101", codec="H.264", enabled=True)
+        camera = SimpleNamespace(id=1, streams=[stream])
+        entry = SimpleNamespace(options={"verification_code": "private", "camera_verification_codes": {"1": ""}})
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"), live_relays={},
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        result = await explorer.stream_diagnostics(device, entry, camera)
+    assert result["encryptionEnabled"] is expected
+    assert result["codeConfigured"] is False
+    assert result["codeSource"] == "clear"
+    assert "private" not in str(result)
+
+
 async def test_seek_model_error_is_actionable():
     async def handler(request):
         return httpx.Response(500, json={"subStatusCode": "deviceError", "errorCode": 805306369,

@@ -24,7 +24,7 @@ from homeassistant.util import slugify
 
 from .const import DOMAIN
 from .event_snapshots import EventSnapshots
-from .hikvision_device import recording_channel
+from .hikvision_device import recording_channel, verification_code_for_channel
 
 _LOGGER = logging.getLogger(__name__)
 PERMISSIONS = {"live", "playback", "anpr", "acusearch", "acuseek", "mark", "ptz"}
@@ -259,6 +259,32 @@ async def analysis_engines(device, channel):
         return analysis_engine_states(response.content, channel)
     except (httpx.HTTPError, ValueError, ET.ParseError):
         return None
+
+
+async def stream_diagnostics(device, entry, camera):
+    """Report stream configuration without returning verification codes."""
+    enabled = None
+    try:
+        if not device._auth_method:
+            await device._detect_auth_method()
+        response = await device._session.get(device.get_isapi_url("Streaming/encryption?format=json"),
+            auth=device._auth_method, timeout=15, follow_redirects=False)
+        response.raise_for_status()
+        value = response.json().get("enable")
+        if isinstance(value, bool):
+            enabled = value
+    except (httpx.HTTPError, ValueError, AttributeError):
+        pass
+    options = entry.options
+    overrides = options.get("camera_verification_codes", {})
+    source = ("camera" if overrides[str(camera.id)] else "clear") if str(camera.id) in overrides else "recorder"
+    streams = []
+    for stream in camera.streams:
+        relay = device.live_relays.get(stream.id)
+        streams.append({"id": str(stream.id), "codec": str(stream.codec),
+                        "enabled": bool(stream.enabled), "failure": getattr(relay, "failure", None)})
+    return {"encryptionEnabled": enabled, "codeConfigured": bool(verification_code_for_channel(options, camera.id)),
+            "codeSource": source, "streams": streams}
 
 
 async def seek_capabilities(device, channel):
@@ -1007,6 +1033,7 @@ class ExplorerView(HomeAssistantView):
             if not camera:
                 raise ValueError("Unknown channel")
             permission = {"seek": "acuseek", "seek_status": "acuseek", "seek_examples": "acuseek", "search": "acusearch",
+                          "stream_status": "live",
                           "search_status": "acusearch",
                           "viewer_events": "acusearch", "access_revision": "acusearch",
                           "events": "acusearch", "access_events": "acusearch", "access_frame": "acusearch", "capture": "acusearch", "plates": "anpr",
@@ -1015,6 +1042,10 @@ class ExplorerView(HomeAssistantView):
                           "ptz_status": "ptz", "ptz_preset": "ptz"}.get(action)
             if not permitted(ex.data["policy"], user, channel, permission, request.remote, entry.entry_id):
                 raise web.HTTPForbidden()
+            if action == "stream_status":
+                if not user.is_admin:
+                    raise web.HTTPForbidden()
+                return web.json_response(await stream_diagnostics(device, entry, camera))
             if action == "seek_status":
                 return web.json_response(await seek_capabilities(device, channel))
             if action == "search_status":

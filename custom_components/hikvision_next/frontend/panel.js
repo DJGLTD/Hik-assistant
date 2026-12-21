@@ -1337,8 +1337,42 @@ class HikAssistantPanel extends HTMLElement {
       });
     });
   }
+  streamDiagnostics(parent) {
+    const section = this.el("section", undefined, parent);
+    this.el("h2", "Stream diagnostics", section);
+    const camera = this.el("select", undefined, this.el("label", "Camera", section));
+    const output = this.el("div", undefined, section);
+    output.setAttribute("role", "status");
+    const loadCameras = this.api("devices").then(({devices}) => {
+      for (const device of devices || []) {
+        for (const item of device.cameras || []) {
+          this.el("option", device.name + " · " + item.name, camera).value = device.id + ":" + item.id;
+        }
+      }
+      return true;
+    }).catch(() => false);
+    camera.onchange = () => output.replaceChildren();
+    this.button(section, "Check stream configuration", async () => {
+      if (!await loadCameras) throw new Error("Could not load cameras.");
+      if (!camera.value) throw new Error("Select a camera.");
+      const split = camera.value.lastIndexOf(":");
+      const status = await this.api("stream_status", {entry:camera.value.slice(0, split),
+        channel:Number(camera.value.slice(split + 1))});
+      output.replaceChildren();
+      const enabled = status.encryptionEnabled === null ? "Unknown" :
+        status.encryptionEnabled ? "Enabled" : "Disabled";
+      this.el("p", "NVR stream encryption: " + enabled, output);
+      this.el("p", "Verification code: " + (status.codeConfigured ? "Configured" : "Not configured") +
+        " · Source: " + status.codeSource, output);
+      for (const stream of status.streams) {
+        this.el("p", "Stream " + stream.id + " · " + stream.codec +
+          (stream.enabled ? "" : " · Disabled") + (stream.failure ? " · " + stream.failure : ""), output);
+      }
+    });
+  }
   settings(main) {
     this.accessLinkSettings(main);
+    this.streamDiagnostics(main);
     const section = this.el("section", undefined, main);
     this.el("h2", "Access and activity", section);
     const form = this.el("div", undefined, section);
