@@ -88,8 +88,8 @@ class AccessFrames:
     def __init__(self, hass, explorer):
         self.hass = hass
         self.explorer = explorer
-        self.store = Store(hass, 1, "hikvision_next.access_frames")
-        self.event_store = Store(hass, 1, "hikvision_next.linked_access_events")
+        self.store = Store(hass, 1, "hik_assistant.access_frames")
+        self.event_store = Store(hass, 1, "hik_assistant.linked_access_events")
         self.events = {}
         self.last_archive = None
         self.frames = {}
@@ -205,7 +205,7 @@ class AccessFrames:
                 if not linked_events([event], [link], link["entry"], link["channel"]):
                     continue
                 entry = self.hass.config_entries.async_get_entry(link["entry"])
-                if not entry or entry.domain != "hikvision_next":
+                if not entry or entry.domain != "hik_assistant":
                     continue
                 key = self.key(event["id"], entry.entry_id, link["channel"])
                 if key in self.frames:

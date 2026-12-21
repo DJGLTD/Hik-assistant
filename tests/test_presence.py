@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from custom_components.hikvision_next.presence import all_away, recorded_event_image, setup_presence
+from custom_components.hik_assistant.presence import all_away, recorded_event_image, setup_presence
 
 
 @pytest.mark.parametrize(
@@ -64,7 +64,7 @@ async def test_notification_frame_uses_matching_recording_channel(monkeypatch):
         device_info=SimpleNamespace(ip_address="192.0.2.1"), rtsp_port_forced=554,
         username="test", password="test")
     extract = AsyncMock(return_value=b"jpeg")
-    monkeypatch.setattr("custom_components.hikvision_next.event_frames.extract_frame", extract)
+    monkeypatch.setattr("custom_components.hik_assistant.event_frames.extract_frame", extract)
     assert await recorded_event_image(None, device, 1, "2026-01-01T12:00:00Z") == b"jpeg"
     assert "/Streaming/tracks/101" in extract.await_args.args[2]
     assert extract.await_args.args[3] == 1
@@ -72,22 +72,22 @@ async def test_notification_frame_uses_matching_recording_channel(monkeypatch):
 
 async def test_notification_falls_back_when_recorded_frame_unavailable(monkeypatch):
     """Send the configured service a current snapshot if recording is unavailable."""
-    monkeypatch.setattr("custom_components.hikvision_next.presence.recorded_event_image",
+    monkeypatch.setattr("custom_components.hik_assistant.presence.recorded_event_image",
                         AsyncMock(side_effect=ValueError("unavailable")))
     explorer = SimpleNamespace(snapshot=Mock(return_value="token"))
     hass = SimpleNamespace(
         states=SimpleNamespace(get=lambda _: SimpleNamespace(state="not_home")),
         bus=SimpleNamespace(async_listen=Mock(return_value=lambda: None)),
         services=SimpleNamespace(async_call=AsyncMock()),
-        data={"hikvision_next_explorer": explorer},
+        data={"hik_assistant_explorer": explorer},
     )
-    entry = SimpleNamespace(entry_id="entry", domain="hikvision_next", options={
+    entry = SimpleNamespace(entry_id="entry", domain="hik_assistant", options={
         "presence_entities": ["person.a"], "notify_service": "notify.mobile_app_test",
     }, async_on_unload=Mock())
     camera = SimpleNamespace(streams=[SimpleNamespace(id=101)])
     device = SimpleNamespace(get_camera_by_id=lambda _: camera,
         device_info=SimpleNamespace(serial_no="serial"), get_camera_image=AsyncMock(return_value=b"jpeg"))
-    monkeypatch.setattr("custom_components.hikvision_next.presence.er.async_get",
+    monkeypatch.setattr("custom_components.hik_assistant.presence.er.async_get",
                         lambda _: SimpleNamespace(async_get_entity_id=lambda *_: None))
     setup_presence(hass, entry, device)
     await hass.bus.async_listen.call_args.args[1](SimpleNamespace(data={

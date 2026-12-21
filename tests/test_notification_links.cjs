@@ -10,7 +10,7 @@ function setup(search) {
   const context = {HTMLElement:class {}, location, URLSearchParams, Date,
     setTimeout:fn => { fn(); }, customElements:{define:(_, cls) => { Panel = cls; }}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,
-    "../custom_components/hikvision_next/frontend/panel.js"), "utf8"), context);
+    "../custom_components/hik_assistant/frontend/panel.js"), "utf8"), context);
   const panel = Object.create(Panel.prototype);
   Object.assign(panel, {panelPath:"/hik-assistant", notificationRetry:{hidden:true},
     entry:{value:""}, channel:{value:""}, purpose:{}, video:{},

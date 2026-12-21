@@ -15,7 +15,7 @@ function loadCard(window = {}, overrides = {}) {
     URL, Symbol, location: {href:"http://ha/", origin:"http://ha"}, ...overrides
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,
-    "../custom_components/hikvision_next/frontend/camera-card.js"), "utf8"), context);
+    "../custom_components/hik_assistant/frontend/camera-card.js"), "utf8"), context);
   return classes["hik-assistant-camera"].prototype;
 }
 
@@ -67,6 +67,24 @@ test("live watchdog ignores startup and paused browser tabs", () => {
   card.stopLive = () => assert.fail("unexpected reconnect");
   for (let i = 0; i < 5; i++) card.checkLiveProgress("session", {});
   assert.equal(card.progress, null);
+});
+
+test("live watchdog catches up only to a seekable stream edge", () => {
+  const card = Object.create(loadCard());
+  Object.assign(card, {token:"session", visible:true, isConnected:true, hasPlayed:true,
+    transport:{}, hls:{latency:60, targetLatency:4, liveSyncPosition:95},
+    video:{currentTime:35, paused:false, seekable:{length:1, start:() => 0, end:() => 100}}});
+  card.checkLiveProgress("session", {});
+  assert.equal(card.video.currentTime, 95);
+  assert.match(card.transport.textContent, /60s behind stream edge/);
+  card.video.currentTime = 35;
+  card.video.paused = true;
+  card.checkLiveProgress("session", {});
+  assert.equal(card.video.currentTime, 35);
+  card.video.paused = false;
+  card.video.seekable.end = () => 80;
+  card.checkLiveProgress("session", {});
+  assert.equal(card.video.currentTime, 35);
 });
 
 test("a stream returned after the card leaves view is closed", async () => {

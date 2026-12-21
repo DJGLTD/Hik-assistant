@@ -1,14 +1,41 @@
 # Hik Assistant
 
-Home Assistant integration for Hikvision NVRs and IP cameras, based on [Hikvision Next](https://github.com/maciej-or/hikvision_next). The original integration domain `hikvision_next` is retained so existing installations can migrate without recreating entities. See [UPSTREAM.md](UPSTREAM.md) for the original documentation.
+Home Assistant integration for Hikvision NVRs and IP cameras, based on [Hikvision Next](https://github.com/maciej-or/hikvision_next). Hik Assistant uses the `hik_assistant` domain. [Hikvision Next](https://github.com/maciej-or/hikvision_next) uses `hikvision_next`. Both can be installed on the same Home Assistant instance, including for the same recorder.
 
 ## Installation
 
-If the original Hikvision Next integration is already configured, the Home Assistant Marketplace may refuse installation because both packages use `hikvision_next`. Back up the configuration and registries, then replace only `custom_components/hikvision_next` with the directory from this repository and restart Home Assistant. Existing config entries and entity IDs are retained. The Marketplace may continue to list the original package as installed, so avoid updating it there and install future Hik Assistant releases manually until ownership can be migrated without deleting the entries.
+Add this repository as a custom **Integration** repository in HACS, install Hik Assistant and restart Home Assistant. For manual installation, copy `custom_components/hik_assistant/` into your Home Assistant configuration directory. Install Hikvision Next separately if desired. Add each integration under Settings, Devices & services.
 
-Add this repository as a custom **Integration** repository in HACS, install Hik Assistant and restart Home Assistant. For manual installation copy `custom_components/hikvision_next` into your Home Assistant configuration directory. Remove any competing installation of Hikvision Next first. Existing config entries use the same domain.
+Each integration has its own devices, entities, services, events and storage. Hik Assistant adds a **Hik Assistant** sidebar panel. Device names may be similar, so check the integration shown in Settings when selecting entities.
 
-Releases use three single-digit components, such as `1.1.2`. Older beta tags remain available for existing installations.
+### Existing Hik Assistant installations using the old domain
+
+Releases before 1.6.0 used `hikvision_next`, the same domain as upstream. Home Assistant cannot identify which legacy entries belong to which fork. Select only the entries you intend to move.
+
+1. Make a full Home Assistant backup and stop Home Assistant Core.
+2. Obtain `scripts/migrate_legacy.py` from this release and run it on the machine containing the Home Assistant configuration. Replace the example path and entry ID below.
+
+```sh
+python3 migrate_legacy.py --config-dir /config --list
+python3 migrate_legacy.py --config-dir /config --entry-id ENTRY_ID
+python3 migrate_legacy.py --config-dir /config --entry-id ENTRY_ID --apply --ha-stopped
+```
+
+The second command is a dry run. Repeat `--entry-id` for multiple entries. The script backs up changed files in a private `hik-assistant-migration-backup-*` directory and preserves entry and entity IDs. It refuses ambiguous shared devices or conflicting IDs. Keep the backup secure because configuration files contain credentials. The migration disables Hik Assistant's automatic alarm destination management.
+
+Install the new `hik_assistant` directory, then install upstream in `custom_components/hikvision_next` if wanted. Restart Core. Review automations using old `hikvision_next` services or events and change those intended for Hik Assistant to `hik_assistant`. Existing entity IDs are retained by the migration.
+
+To roll back, stop Core and restore the full Home Assistant backup. The migration backup also contains the original changed files. Remove newly created Hik Assistant storage files only when restoring the corresponding pre-migration state.
+
+### Shared recorder settings
+
+A recorder normally has one surveillance alarm destination. Hik Assistant leaves an existing destination untouched and only manages an unused destination when explicitly enabled. Upstream can overwrite or clear that destination if its own management is enabled. Configure **only one integration** to manage it for a given recorder. Only the integration receiving those pushes gets real-time alarm notifications. Searches, playback and live viewing can still be used by both, subject to recorder support and available stream capacity.
+
+To transfer alarm delivery to Hik Assistant, first disable destination management in the other integration. Clear the old destination in the recorder's settings, then enable alarm destination management in Hik Assistant's configuration and reload the entry. A Home Assistant repair warning appears if Hik Assistant finds an occupied destination.
+
+PTZ, detection switches, alarm outputs and recorder-wide plate lists change the physical recorder or camera. Changes made through either integration affect the same hardware. Avoid conflicting automations and account for simultaneous stream and API load.
+
+See [UPSTREAM.md](UPSTREAM.md) for the original documentation.
 
 ## Versioning
 
@@ -17,6 +44,12 @@ Each component ranges from 0 to 9. Patch increments carry into the next componen
 Use `python scripts/version.py bump` to increment the patch, or pass `minor` or `major` to increment that component and reset the lower ones. Run `python scripts/version.py check` to validate the manifest. Release tags must match the manifest exactly, for example `v1.1.2`. CI enforces both rules.
 
 Add the integration under Settings → Devices & services. The **Hik Assistant** sidebar opens the explorer. The NVR must have ISAPI enabled and the configured account must have the relevant search, playback and live-view permissions. Device capabilities and firmware vary.
+
+## Live viewing
+
+Use **Live grid** on a recorder or the grid button in the viewer to open 4, 8, 9 or 16 cameras per page. Select a tile to open its focused viewer, event messages and available PTZ controls. The grid requests the recorder's secondary stream where available. Each visible tile consumes a stream, so larger layouts can increase recorder and Home Assistant load.
+
+HLS viewers attempt to catch up when playback falls substantially behind the playlist edge. The displayed delay measures distance from that edge, which may already lag the recorder. Compare the camera's on-screen clock with the recorder view to measure end-to-end delay. WebRTC is preferred when available.
 
 ## Explorer
 
@@ -56,7 +89,7 @@ The custom card is loaded automatically with the integration. It prefers Home As
 * AcuSeek submits a text task and polls its status. Select multiple permitted cameras for intelligent search. **Search similar** uses the recorder's asynchronous face, person or vehicle search task. It polls progress, retrieves results and releases the task. Frames extracted from recordings use multipart image uploads. Availability depends on the recorder's search engines. Each selected camera requires the corresponding permission.
 * Set the minimum similarity for AcuSeek and AcuSearch. **AcuSeek status** also loads the languages advertised by the recorder. Choose **Load recorder examples** to use its localized example terms. The panel sends the recorder's example key for translated searches. Search result cards offer event playback and live view when the timestamp and permissions are available.
 * Intelligent, event and ANPR searches support Today, 3 Days, 7 Days and custom ranges up to seven days. Recording searches retain a 24-hour limit. The recorder may impose its own limits.
-* ANPR searches the recorder's event index, with a channel-history fallback and incoming alerts. Use **Load more detections** to continue through the recorder's results, including when a plate filter has no matches on the first page. Duplicate plate detections at the same timestamp are merged. Review cards can open the matching recording or live camera when the user has permission. Review labels are saved in Home Assistant and broadcast as `hikvision_next_plate_mark` in real time. Administrators can explicitly update the recorder-wide allowlist or blocklist. The update preserves the exported list, checks for concurrent changes and verifies the import. Recorder lists can affect connected access-control rules. Incoming history retains the most recent 5,000 alerts.
+* ANPR searches the recorder's event index, with a channel-history fallback and incoming alerts. Use **Load more detections** to continue through the recorder's results, including when a plate filter has no matches on the first page. Duplicate plate detections at the same timestamp are merged. Review cards can open the matching recording or live camera when the user has permission. Review labels are saved in Home Assistant and broadcast as `hik_assistant_plate_mark` in real time. Administrators can explicitly update the recorder-wide allowlist or blocklist. The update preserves the exported list, checks for concurrent changes and verifies the import. Recorder lists can affect connected access-control rules. Incoming history retains the most recent 5,000 alerts.
 * Recordings search offers playback through Home Assistant's stream component. Custom live cards prefer WebRTC and fall back to authenticated, user-bound HLS. WebRTC uses the Home Assistant camera entity's access controls and reports viewing activity to Hik Assistant.
 * The **Browser-compatible H.264** option converts HEVC live video and recordings through Home Assistant's FFmpeg. Recordings are converted regardless of the reported codec. Conversion uses CPU, limits width to 1280 pixels and omits audio. Turn it off when your browser supports the source codec.
 * The activity screen records explorer searches, marks, viewing starts, pauses, resumes and ends. Enter a purpose of access to include it in the audit history. Current viewers refresh every ten seconds. Administrators can filter, page through and export retained activity. Retention defaults to 10,000 records and can be set from 1,000 to 100,000 in access settings. Viewing duration excludes reported pauses and depends on browser playback reports. **Stop viewing** closes the stream session.
@@ -67,15 +100,15 @@ The custom card is loaded automatically with the integration. It prefers Home As
 
 Home Assistant exposes administrator-only actions for ANPR, AcuSeek, AcuSearch and plate review. Searches return response data for use in scripts and automations. The recorder account needs the same search permissions as the explorer.
 
-* `hikvision_next.search_plates` accepts a config entry, channel, timezone-aware start and end, and an optional plate filter. Pass the returned `next_page` as `page` to continue with the same search parameters.
-* `hikvision_next.search_acuseek` accepts channels, a text query, a time range, language and similarity.
-* `hikvision_next.search_acusearch` accepts a source channel and event time, target channels, target type, a time range and an optional rectangle in 0–1000 coordinates.
-* `hikvision_next.mark_plate` saves a review label. Setting `nvr_list` to `allow` or `block` explicitly updates the recorder-wide list and may affect connected access control. Omit it for a Home Assistant review label only.
+* `hik_assistant.search_plates` accepts a config entry, channel, timezone-aware start and end, and an optional plate filter. Pass the returned `next_page` as `page` to continue with the same search parameters.
+* `hik_assistant.search_acuseek` accepts channels, a text query, a time range, language and similarity.
+* `hik_assistant.search_acusearch` accepts a source channel and event time, target channels, target type, a time range and an optional rectangle in 0–1000 coordinates.
+* `hik_assistant.mark_plate` saves a review label. Setting `nvr_list` to `allow` or `block` explicitly updates the recorder-wide list and may affect connected access control. Omit it for a Home Assistant review label only.
 
 For example, a script can collect a page of plate detections with `response_variable`.
 
 ```yaml
-action: hikvision_next.search_plates
+action: hik_assistant.search_plates
 data:
   config_entry_id: YOUR_CONFIG_ENTRY_ID
   channel: 1
@@ -130,6 +163,6 @@ The loopback RTSP relay handles recorder authentication for live and recorded st
 
 ## Development
 
-Install `requirements.test.txt` in a compatible Python environment and run `pytest`. The upstream integration and its tests remain in place. Report the NVR model, firmware and sanitized logs when reporting issues. Never post credentials, verification codes or private footage.
+Install `requirements.test.txt` in a compatible Python environment and run `pytest`. Run `node --test tests/*.cjs` for the frontend tests. The Python suite uses simulated recorder responses. Report the NVR model, firmware and sanitized logs when reporting issues. Never post credentials, verification codes or private footage.
 
 For a browser-only panel preview, run `python -m http.server --bind 127.0.0.1 8765` from the repository root and open `http://127.0.0.1:8765/tests/panel_harness.html`. The harness uses synthetic data and does not connect to a recorder or Home Assistant.

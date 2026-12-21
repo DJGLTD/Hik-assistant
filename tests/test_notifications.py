@@ -3,8 +3,8 @@
 import pytest
 from http import HTTPStatus
 from homeassistant.core import HomeAssistant, Event
-from custom_components.hikvision_next.notifications import EventNotificationsView
-from custom_components.hikvision_next.const import HIKVISION_EVENT, RTSP_PORT_FORCED
+from custom_components.hik_assistant.notifications import EventNotificationsView
+from custom_components.hik_assistant.const import HIKVISION_EVENT, RTSP_PORT_FORCED
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from unittest.mock import MagicMock
 from tests.conftest import load_fixture, TEST_HOST_IP, TEST_CONFIG, TEST_CONFIG_OUTSIDE_NETWORK
@@ -39,7 +39,7 @@ async def test_concurrent_alerts_keep_their_own_device(monkeypatch):
     monkeypatch.setattr(view, "source_matches", source_matches)
     monkeypatch.setattr(view, "parse_event_request", AsyncMock(return_value=("<event />", None)))
     monkeypatch.setattr(view, "process_plate_event", AsyncMock(return_value=False))
-    monkeypatch.setattr("custom_components.hikvision_next.notifications.ISAPIClient.parse_event_notification",
+    monkeypatch.setattr("custom_components.hik_assistant.notifications.ISAPIClient.parse_event_notification",
                         lambda _: SimpleNamespace())
     update, trigger = Mock(), Mock()
     monkeypatch.setattr(view, "update_alert_channel", update)
@@ -71,7 +71,7 @@ async def test_nvr_intrusion_detection_alert(
 ) -> None:
     """Test incoming intrusion detection event alert from nvr."""
 
-    entity_id = "binary_sensor.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_2_fielddetection"
+    entity_id = "binary_sensor.hik_assistant_ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_2_fielddetection"
     bus_events = []
     def bus_event_listener(event: Event) -> None:
         bus_events.append(event)
@@ -100,7 +100,7 @@ async def test_nvr_intrusion_detection_alert(
 async def test_alert_forwarded_without_enabled_sensor(hass, init_integration, monkeypatch):
     """Notifications still work when the matching binary sensor is disabled."""
     from types import SimpleNamespace
-    from custom_components.hikvision_next import notifications
+    from custom_components.hik_assistant import notifications
 
     monkeypatch.setattr(notifications, "async_get", lambda _: SimpleNamespace(
         async_get_entity_id=lambda *args: None))
@@ -133,7 +133,7 @@ async def test_ipc_intrusion_detection_alert(
 ) -> None:
     """Test incoming intrusion detection event alert from ip camera."""
 
-    entity_id = "binary_sensor.ds_2cd2386g2_iu00000000aawrj00000000_1_fielddetection"
+    entity_id = "binary_sensor.hik_assistant_ds_2cd2386g2_iu00000000aawrj00000000_1_fielddetection"
 
     assert (sensor := hass.states.get(entity_id))
     assert sensor.state == STATE_OFF
@@ -153,7 +153,7 @@ async def test_ipc_motion_detection_on_thermometry_channel_alert(
 ) -> None:
     """Test incoming motion detection event alert on thermometry channel from ip multi channel camera."""
 
-    entity_id = "binary_sensor.ds_2td1228_2_qa_xxxxxxxxxxxxxxxxxx_2_motiondetection"
+    entity_id = "binary_sensor.hik_assistant_ds_2td1228_2_qa_xxxxxxxxxxxxxxxxxx_2_motiondetection"
 
     assert (sensor := hass.states.get(entity_id))
     assert sensor.state == STATE_OFF
@@ -173,7 +173,7 @@ async def test_field_detection_alert(
 ) -> None:
     """Test incoming field detection event with detection target."""
 
-    entity_id = "binary_sensor.ds_2cd2146g2_isu00000000aawrg00000000_1_fielddetection"
+    entity_id = "binary_sensor.hik_assistant_ds_2cd2146g2_isu00000000aawrg00000000_1_fielddetection"
     bus_events = []
     def bus_event_listener(event: Event) -> None:
         bus_events.append(event)
@@ -232,12 +232,12 @@ async def test_nvr_and_cam_notification_alert(
 
     monkeypatch.setattr(EventNotificationsView, "get_ip", lambda self, host: TEST_HOST_IP)
     """A NVR IN THE SAME NETWORK without macAddress in notification"""
-    entity_nvr_1_id = "binary_sensor.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_2_fielddetection"
+    entity_nvr_1_id = "binary_sensor.hik_assistant_ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_2_fielddetection"
 
     """ANOTHER CAMERAS OUTSIDE THE NETWORK with macAddress in notification"""
-    entity_cam_1_id = "binary_sensor.ds_2cd2t46g2_isu_sl00000000aawrg00000000_1_io"
-    entity_cam_2_id = "binary_sensor.ds_2cd2346g2_isu_sl00000000aawrj00000000_1_io"
-    entity_cam_3_id = "binary_sensor.ds_2cd2t86g2_isu_sl00000000aawrae0000000_1_io"
+    entity_cam_1_id = "binary_sensor.hik_assistant_ds_2cd2t46g2_isu_sl00000000aawrg00000000_1_io"
+    entity_cam_2_id = "binary_sensor.hik_assistant_ds_2cd2346g2_isu_sl00000000aawrj00000000_1_io"
+    entity_cam_3_id = "binary_sensor.hik_assistant_ds_2cd2t86g2_isu_sl00000000aawrae0000000_1_io"
 
     bus_events = []
 

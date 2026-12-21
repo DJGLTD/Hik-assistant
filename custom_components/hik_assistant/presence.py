@@ -75,7 +75,7 @@ def setup_presence(hass, entry, device):
                 "actions": [{"action": "URI", "title": "Play event", "uri": playback_path},
                             {"action": "URI", "title": "Live view", "uri": live_path}]}
         if event.data.get("snapshot"):
-            data["image"] = "/api/hikvision_next/explorer/snapshot/" + event.data["snapshot"]
+            data["image"] = "/api/hik_assistant/explorer/snapshot/" + event.data["snapshot"]
         elif camera and camera.streams and (explorer := hass.data.get(f"{entry.domain}_explorer")):
             try:
                 image = None
@@ -90,7 +90,7 @@ def setup_presence(hass, entry, device):
                 if image:
                     token = explorer.snapshot(image, entry.entry_id, channel)
                     if token:
-                        data["image"] = "/api/hikvision_next/explorer/snapshot/" + token
+                        data["image"] = "/api/hik_assistant/explorer/snapshot/" + token
             except Exception:
                 _LOGGER.debug("CCTV notification snapshot unavailable")
         elif entity_id:

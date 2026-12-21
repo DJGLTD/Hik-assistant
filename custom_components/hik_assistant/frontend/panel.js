@@ -8,16 +8,19 @@ class HikAssistantPanel extends HTMLElement {
   set hass(value) {
     this._hass = value;
     if (this.nativePlayer) this.nativePlayer.stateObj = value.states[this.nativeEntity];
+    for (const card of this.multiCards || []) card.hass = value;
     if (!this.initialized && value) {
       this.initialized = true;
       this.init();
     }
   }
   async api(action, extra = {}) {
-    const response = await this._hass.fetchWithAuth("/api/hikvision_next/explorer", {
+    const response = await this._hass.fetchWithAuth("/api/hik_assistant/explorer", {
       method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({
       action, entry: this.entry?.value, channel: Number(this.channel?.value), purpose: this.purpose?.value || "",
-      compatible: this.compatible?.checked ?? true, ...(action === "live" ? {lowLatency:true} : {}), ...extra
+      compatible: action === "live" ? (this.compatible?.checked ? true : "auto") :
+        (this.compatible?.checked || this.playbackNeedsCompatibility || false),
+      ...(action === "live" ? {lowLatency:true} : {}), ...extra
       })
     });
     const data = await response.json().catch(() => ({}));
@@ -33,7 +36,7 @@ class HikAssistantPanel extends HTMLElement {
   button(parent, title, fn) {
     const b = this.el("button", title, parent);
     b.onclick = () => this.run(fn);
-    if (parent === this.toolbar) this.setButtonIcon(b, title);
+    if (parent === this.toolbar || parent?.className === "split-actions") this.setButtonIcon(b, title);
     return b;
   }
   setButtonIcon(button, title) {
@@ -41,7 +44,8 @@ class HikAssistantPanel extends HTMLElement {
       Play:"play", Pause:"pause", Unmute:"volume-high", Mute:"volume-off",
       Rotate:"phone-rotate-landscape", Fullscreen:"fullscreen",
       "Stream format":"tune", Snapshot:"camera", Playback:"history",
-      "Live view":"access-point", PTZ:"pan", Cameras:"cctv"
+      "Live view":"access-point", "Single view":"fullscreen", "Rotate / fullscreen":"phone-rotate-landscape",
+      PTZ:"pan", Cameras:"cctv", Grid:"view-grid"
     };
     button.replaceChildren();
     button.title = title;
@@ -90,6 +94,37 @@ class HikAssistantPanel extends HTMLElement {
       [hidden] { display:none !important }
       main { max-width:1400px; padding:clamp(12px,3vw,28px) }
       .camera-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; max-width:900px }
+      .live-grid { display:grid; gap:8px; grid-template-columns:repeat(var(--columns,2),minmax(0,1fr)) }
+      .live-grid hik-assistant-camera { min-width:0 }
+      .live-grid hik-assistant-camera.selected { outline:2px solid #ef6262; outline-offset:-2px }
+      @media(max-width:600px) { .live-grid.eight { --columns:2 !important } }
+      .grid-controls { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:12px 0 }
+      .split-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 0 }
+      .split-actions button { display:inline-flex; align-items:center; gap:5px; padding:7px 10px }
+      .split-actions ha-icon { --mdc-icon-size:20px }
+      .immersive { position:fixed !important; inset:0 !important; width:100vw !important; height:100dvh !important;
+        max-width:none !important; max-height:none !important; margin:0 !important; padding:0 !important;
+        background:#000 !important; z-index:9999; overflow:hidden; box-sizing:border-box }
+      .multi-view.immersive .live-grid { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+        width:min(100vw,calc(100dvh * 1.7778)); gap:2px; --columns:2 !important }
+      .multi-view.immersive .live-grid.eight { width:min(100vw,calc(100dvh * 3.5556)); --columns:4 !important }
+      .multi-view.immersive > h2 { display:none }
+      .multi-view.immersive .grid-controls,.multi-view.immersive .split-actions,.viewer.immersive .toolbar {
+        position:absolute; left:0; right:0; z-index:5; margin:0; padding:8px 12px;
+        background:rgba(18,22,26,.78); color:white; transition:opacity .2s }
+      .multi-view.immersive .grid-controls { top:0 }
+      .multi-view.immersive .split-actions,.viewer.immersive .toolbar { bottom:0 }
+      .immersive.controls-hidden .grid-controls,.immersive.controls-hidden .split-actions,
+      .viewer.immersive.controls-hidden .toolbar { opacity:0; pointer-events:none }
+      .viewer.immersive > :not(.stage):not(.toolbar) { display:none !important }
+      .viewer.immersive > .ptz-panel:not([hidden]),.viewer.immersive > .timeline-panel:not([hidden]) {
+        display:block !important; position:absolute; bottom:76px; left:12px; right:12px; z-index:6;
+        max-height:55dvh; overflow:auto; padding:12px; background:var(--card-background-color,#222);
+        border-radius:12px }
+      .viewer.immersive.controls-hidden > .ptz-panel,.viewer.immersive.controls-hidden > .timeline-panel {
+        display:none !important }
+      .viewer.immersive .stage { position:absolute; inset:0; width:100%; height:100%; max-height:none;
+        aspect-ratio:auto; margin:0; border-radius:0 }
       .camera-tile { position:relative; display:block; width:100%; aspect-ratio:16/9; overflow:hidden;
         border:0; border-radius:12px; margin:0; padding:0; background:#222; color:white; text-align:left }
       .camera-tile img { width:100%; height:100%; object-fit:cover; display:block }
@@ -147,6 +182,9 @@ class HikAssistantPanel extends HTMLElement {
     const main = this.el("main", undefined, root);
     this.el("h1", "Hik Assistant", main);
     this.grid = this.el("div", undefined, main);
+    this.multiView = this.el("section", undefined, main);
+    this.multiView.className = "multi-view";
+    this.multiView.hidden = true;
     this.viewer = this.el("section", undefined, main);
     this.viewer.className = "viewer";
     this.viewer.hidden = true;
@@ -170,22 +208,34 @@ class HikAssistantPanel extends HTMLElement {
       if (this.nativePlayer) this.nativePlayer.muted = video.muted;
       this.setButtonIcon(this.audioButton, video.muted ? "Unmute" : "Mute");
     });
-    this.button(this.toolbar, "Rotate", () => this.stage.classList.toggle("rotated"));
-    this.button(this.toolbar, "Fullscreen", async () => {
-      if (this.shadowRoot.fullscreenElement) await document.exitFullscreen();
-      else if (this.viewer.requestFullscreen) {
-        await this.viewer.requestFullscreen();
-        try { await screen.orientation?.lock?.("landscape"); } catch (_) {}
-      }
-    });
+    this.button(this.toolbar, "Rotate", () => this.toggleImmersive(this.viewer));
+    this.button(this.toolbar, "Grid", () => this.openMultiView(this.entry.value));
+    this.button(this.toolbar, "Fullscreen", () => this.toggleImmersive(this.viewer));
     this.onFullscreenChange = () => {
-      if (!document.fullscreenElement) { try { screen.orientation?.unlock?.(); } catch (_) {} }
+      if (this.shadowRoot.fullscreenElement) this.nativeImmersive = true;
+      else if (this.nativeImmersive) {
+        this.nativeImmersive = false;
+        this.exitImmersive();
+      }
     };
     document.addEventListener("fullscreenchange", this.onFullscreenChange);
+    this.orientationMedia = window.matchMedia("(orientation: landscape) and (max-height: 600px)");
+    this.onOrientationChange = () => {
+      if (this.orientationMedia.matches) {
+        const target = !this.multiView.hidden ? this.multiView : !this.viewer.hidden ? this.viewer : null;
+        if (target && !this.immersiveTarget) {
+          this.autoImmersive = true;
+          this.enterImmersive(target, false);
+        }
+      } else if (this.autoImmersive) this.exitImmersive();
+    };
+    this.orientationMedia.addEventListener("change", this.onOrientationChange);
+    this.stage.addEventListener("pointerdown", () => this.revealImmersive(this.viewer));
+    this.multiView.addEventListener("pointerdown", () => this.revealImmersive(this.multiView));
     this.button(this.toolbar, "Stream format", async () => {
       this.compatible.checked = !this.compatible.checked;
       if (this.viewerKind === "live") await this.liveView({}, true);
-      this.status.textContent = this.compatible.checked ? "Browser-compatible stream enabled" : "Native stream enabled";
+      this.status.textContent = this.compatible.checked ? "H.264 conversion forced" : "Automatic stream selection enabled";
     });
     this.button(this.toolbar, "Snapshot", () => this.saveFrame());
     this.playbackButton = this.button(this.toolbar, "Playback", async () => {
@@ -197,6 +247,7 @@ class HikAssistantPanel extends HTMLElement {
       await this.liveView();
     });
     this.timelinePanel = this.el("section", undefined, this.viewer); this.timelinePanel.hidden = true;
+    this.timelinePanel.className = "timeline-panel";
     this.el("h3", "Recording timeline", this.timelinePanel);
     this.timelineDate = this.field(this.timelinePanel, "Date", "date");
     const today = new Date();
@@ -213,6 +264,7 @@ class HikAssistantPanel extends HTMLElement {
     this.timelineAccess.className = "viewer-events";
     this.ptzButton = this.button(this.toolbar, "PTZ", () => { this.ptzPanel.hidden = !this.ptzPanel.hidden; });
     this.ptzPanel = this.el("section", undefined, this.viewer); this.ptzPanel.hidden = true;
+    this.ptzPanel.className = "ptz-panel";
     this.el("h3", "PTZ control", this.ptzPanel);
     this.ptzControls = this.el("div", undefined, this.ptzPanel);
     this.el("h3", "Event messages", this.viewer);
@@ -223,12 +275,13 @@ class HikAssistantPanel extends HTMLElement {
     this.el("h2", "Camera", controls);
     this.entry = this.el("select", undefined, controls);
     this.channel = this.el("select", undefined, controls);
-    this.compatible = this.field(controls, "Browser-compatible H.264 (uses CPU)", "checkbox");
+    this.compatible = this.field(controls, "Force H.264 conversion (uses CPU)", "checkbox");
     this.purpose = this.field(controls, "Purpose of access");
     this.purpose.placeholder = "e.g. incident review";
     this.purpose.maxLength = 128;
     const media = window.MediaSource || window.ManagedMediaSource;
-    this.compatible.checked = !media?.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"');
+    this.playbackNeedsCompatibility = !media?.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"');
+    this.compatible.checked = false;
     this.status = this.el("p", "", main);
     this.status.className = "panel-status"; this.status.setAttribute("role", "status");
     main.insertBefore(this.status, this.grid);
@@ -346,7 +399,7 @@ class HikAssistantPanel extends HTMLElement {
         if (this.showingPlates) this.refreshPlateLabels().catch(() => {});
         else if (this.showingPlates) this.search("plates").catch(() => {});
       }
-    }, "hikvision_next_plate_mark").catch(() => null);
+    }, "hik_assistant_plate_mark").catch(() => null);
     this.unsubscribePlates = await this._hass.connection.subscribeEvents(event => {
       const plate = event.data;
       if (plate.entry_id === this.entry.value && Number(plate.channel_id) === Number(this.channel.value)) {
@@ -364,7 +417,7 @@ class HikAssistantPanel extends HTMLElement {
           this.search("plates").catch(() => {});
         }
       }
-    }, "hikvision_next_plate_detected").catch(() => null);
+    }, "hik_assistant_plate_detected").catch(() => null);
     await this.run(async () => {
       const info = await this.api("devices");
       this.devices = info.devices;
@@ -388,6 +441,7 @@ class HikAssistantPanel extends HTMLElement {
       if (!cameras.length) continue;
       const group = this.el("div", undefined, this.grid); group.className = "device-group";
       this.el("h2", device.name, group);
+      this.button(group, "Live grid", () => this.openMultiView(device.id));
       const tiles = this.el("div", undefined, group); tiles.className = "camera-grid";
       for (const camera of cameras) {
         const tile = this.el("button", undefined, tiles); tile.className = "camera-tile";
@@ -412,7 +466,7 @@ class HikAssistantPanel extends HTMLElement {
         while (queue.length && this.isConnected) {
           const tile = queue.shift();
           try {
-            const response = await this._hass.fetchWithAuth(`/api/hikvision_next/explorer/preview/${encodeURIComponent(tile.entry)}/${tile.channel}`);
+            const response = await this._hass.fetchWithAuth(`/api/hik_assistant/explorer/preview/${encodeURIComponent(tile.entry)}/${tile.channel}`);
             if (!response.ok) throw new Error();
             const url = URL.createObjectURL(await response.blob());
             if (tile.url) URL.revokeObjectURL(tile.url);
@@ -425,11 +479,151 @@ class HikAssistantPanel extends HTMLElement {
       await Promise.all([worker(), worker(), worker()]);
     } finally { this.loadingTiles = false; }
   }
+  revealImmersive(target) {
+    if (this.immersiveTarget !== target) return;
+    target.classList.remove("controls-hidden");
+    clearTimeout(this.immersiveTimer);
+    this.immersiveTimer = setTimeout(() => target.classList.add("controls-hidden"), 4000);
+  }
+  enterImmersive(target, requestNative = true) {
+    if (!target || target.hidden) return;
+    if (this.immersiveTarget && this.immersiveTarget !== target) this.exitImmersive();
+    this.immersiveTarget = target;
+    target.classList.add("immersive");
+    this.revealImmersive(target);
+    if (requestNative && target.requestFullscreen && !this.shadowRoot.fullscreenElement) {
+      target.requestFullscreen().then(() => {
+        try { screen.orientation?.lock?.("landscape")?.catch(() => {}); } catch (_) {}
+      }).catch(() => {});
+    }
+  }
+  exitImmersive() {
+    const target = this.immersiveTarget;
+    this.immersiveTarget = null;
+    this.autoImmersive = false;
+    clearTimeout(this.immersiveTimer);
+    target?.classList.remove("immersive", "controls-hidden");
+    if (target && this.shadowRoot?.fullscreenElement === target && document.exitFullscreen)
+      document.exitFullscreen().catch(() => {});
+    try { screen.orientation?.unlock?.(); } catch (_) {}
+  }
+  toggleImmersive(target) {
+    if (this.immersiveTarget === target) this.exitImmersive();
+    else this.enterImmersive(target);
+  }
+  closeMultiView() {
+    if (this.immersiveTarget === this.multiView) this.exitImmersive();
+    this.multiGeneration = (this.multiGeneration || 0) + 1;
+    this.multiCards = [];
+    if (this.multiView) {
+      this.multiView.replaceChildren();
+      this.multiView.hidden = true;
+    }
+    if (this.grid) this.grid.hidden = false;
+  }
+  async openMultiView(entry) {
+    const device = this.devices?.find(d => d.id === entry);
+    if (!device) throw new Error("Recorder unavailable.");
+    if (this.immersiveTarget === this.viewer) this.exitImmersive();
+    const generation = this.multiGeneration = (this.multiGeneration || 0) + 1;
+    clearInterval(this.accessEventTimer);
+    await this.endWatch();
+    if (generation !== this.multiGeneration) return;
+    this.viewer.hidden = true;
+    this.grid.hidden = true;
+    this.multiView.hidden = false;
+    this.multiView.replaceChildren();
+    this.el("h2", device.name + " · Live grid", this.multiView);
+    const controls = this.el("div", undefined, this.multiView);
+    controls.className = "grid-controls";
+    this.button(controls, "‹ Cameras", () => this.closeMultiView());
+    this.button(controls, "Rotate / fullscreen", () => this.toggleImmersive(this.multiView));
+    const layout = this.el("select", undefined, controls);
+    layout.setAttribute("aria-label", "Cameras per page");
+    for (const count of [4, 8, 9, 16]) this.el("option", count + " cameras", layout).value = count;
+    layout.value = "4";
+    const pageLabel = this.el("span", "", controls);
+    const grid = this.el("div", undefined, this.multiView);
+    grid.className = "live-grid";
+    const actions = this.el("div", undefined, this.multiView);
+    actions.className = "split-actions";
+    let page = 0;
+    const cameras = device.cameras.filter(c => c.permissions.includes("live"));
+    let selected = cameras[0];
+    const select = camera => {
+      selected = camera;
+      for (const card of this.multiCards || []) card.classList.toggle("selected", card.cameraChannel === camera.id);
+      actions.replaceChildren();
+      this.el("span", "Selected · " + camera.name, actions);
+      this.button(actions, "Single view", () => this.openCamera(entry, camera.id));
+      this.button(actions, "Snapshot", () => {
+        const card = this.multiCards.find(item => item.cameraChannel === camera.id);
+        return this.saveFrame(card?.nativePlayer?.videoElement || card?.video || null);
+      });
+      if (camera.permissions.includes("playback")) this.button(actions, "Playback", async () => {
+        await this.openCamera(entry, camera.id);
+        this.playbackButton.click();
+      });
+      if (camera.permissions.includes("ptz")) this.button(actions, "PTZ", async () => {
+        await this.openCamera(entry, camera.id);
+        if (!this.ptzButton.hidden) this.ptzButton.click();
+      });
+      this.button(actions, "Rotate / fullscreen", () => this.toggleImmersive(this.multiView));
+      this.revealImmersive(this.multiView);
+    };
+    const previous = this.button(controls, "Previous", () => { page--; render(); });
+    const next = this.button(controls, "Next", () => { page++; render(); });
+    const render = () => {
+      if (generation !== this.multiGeneration) return;
+      const count = Number(layout.value);
+      const pages = Math.max(1, Math.ceil(cameras.length / count));
+      page = Math.max(0, Math.min(page, pages - 1));
+      this.multiCards = [];
+      grid.replaceChildren();
+      grid.classList.toggle("eight", count === 8);
+      grid.style.setProperty("--columns", String(count === 8 ? 4 : Math.sqrt(count)));
+      pageLabel.textContent = (page + 1) + " / " + pages;
+      previous.disabled = page === 0;
+      next.disabled = page >= pages - 1;
+      selected = cameras[page * count];
+      for (const camera of cameras.slice(page * count, (page + 1) * count)) {
+        const card = document.createElement("hik-assistant-camera");
+        card.setAttribute("compact", "");
+        card.setConfig({entry, channel:camera.id, name:camera.name, mode:"live", quality:"sub"});
+        card.hass = this._hass;
+        card.cameraChannel = camera.id;
+        card.onOpen = () => select(camera);
+        this.multiCards.push(card);
+        grid.append(card);
+      }
+      if (selected) select(selected);
+    };
+    layout.onchange = () => { page = 0; render(); };
+    try {
+      await Promise.race([customElements.whenDefined("hik-assistant-camera"),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("Camera card unavailable")), 5000))]);
+      render();
+      if (this.orientationMedia?.matches && !this.immersiveTarget) {
+        this.autoImmersive = true;
+        this.enterImmersive(this.multiView, false);
+      }
+    } catch (_) {
+      if (generation === this.multiGeneration) {
+        this.closeMultiView();
+        throw new Error("Live grid could not load.");
+      }
+    }
+  }
   showViewer(kind = "live") {
     const camera = this.devices?.find(d => d.id === this.entry.value)?.cameras
       .find(c => String(c.id) === this.channel.value);
     if (!camera) return;
+    if (this.multiView && !this.multiView.hidden) this.closeMultiView();
     this.grid.hidden = true; this.viewer.hidden = false;
+    if (this.orientationMedia?.matches && !this.immersiveTarget) {
+      this.autoImmersive = true;
+      this.enterImmersive(this.viewer, false);
+    }
     this.viewerKind = kind;
     this.viewerTitle.textContent = camera.name;
     this.badge.textContent = kind === "live" ? "● Live" : "● Playback";
@@ -472,6 +666,7 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   async closeViewer() {
+    if (this.immersiveTarget === this.viewer) this.exitImmersive();
     clearInterval(this.accessEventTimer);
     await this.endWatch();
     this.viewer.hidden = true; this.grid.hidden = false;
@@ -624,8 +819,7 @@ class HikAssistantPanel extends HTMLElement {
       }
     }
   }
-  async saveFrame() {
-    const video = this.activeVideo();
+  async saveFrame(video = this.activeVideo()) {
     if (!video?.videoWidth) throw new Error("Wait for video to load.");
     const canvas = document.createElement("canvas");
     canvas.width = video.videoWidth; canvas.height = video.videoHeight;
@@ -738,7 +932,7 @@ class HikAssistantPanel extends HTMLElement {
   async captureEvent(event, kind, entry, channel) {
     if (entry !== this.entry.value) throw new Error("Select events from the current recorder first.");
     const {token} = await this.api("capture", {eventTime:event.time, kind, entry, channel});
-    const response = await this._hass.fetchWithAuth("/api/hikvision_next/explorer/image/" + token);
+    const response = await this._hass.fetchWithAuth("/api/hik_assistant/explorer/image/" + token);
     if (!response.ok) throw new Error("Recorded frame unavailable.");
     this.frameImage?.close?.();
     this.frameImage = await createImageBitmap(await response.blob());
@@ -1043,7 +1237,7 @@ class HikAssistantPanel extends HTMLElement {
   }
   async loadImage(img, token, kind = "image") {
     try {
-      const response = await this._hass.fetchWithAuth("/api/hikvision_next/explorer/" + kind + "/" + token);
+      const response = await this._hass.fetchWithAuth("/api/hik_assistant/explorer/" + kind + "/" + token);
       if (!response.ok) { img.remove(); return; }
       const url = URL.createObjectURL(await response.blob());
       img.onload = () => URL.revokeObjectURL(url);
@@ -1071,7 +1265,7 @@ class HikAssistantPanel extends HTMLElement {
   async liveView(extra = {}, forceHls = false) {
     await this.endWatch();
     const attempt = this.liveAttempt;
-    const selection = {entry:this.entry.value, channel:Number(this.channel.value), ...extra};
+    const selection = {entry:this.entry.value, channel:Number(this.channel.value), quality:"auto", ...extra};
     let token;
     if (!forceHls && window.loadCardHelpers && this._hass?.connection && window.RTCPeerConnection) {
       try {
@@ -1141,6 +1335,7 @@ class HikAssistantPanel extends HTMLElement {
   }
   async endWatch() {
     this.liveAttempt = (this.liveAttempt || 0) + 1;
+    clearInterval(this.liveEdgeTimer);
     clearInterval(this.heartbeat);
     clearTimeout(this.liveTimeout);
     if (this.nativePlayer) {
@@ -1161,6 +1356,19 @@ class HikAssistantPanel extends HTMLElement {
       this.token = null;
       await this.playbackReports?.catch(() => {});
       await this.api("watch_end", {token}).catch(() => {});
+    }
+  }
+  checkLiveEdge(token) {
+    if (this.token !== token || !this.hls || this.video.paused || this.video.seeking || document.hidden) return;
+    const latency = this.hls.latency, target = this.hls.targetLatency, sync = this.hls.liveSyncPosition;
+    if (!Number.isFinite(latency) || !Number.isFinite(target) || !Number.isFinite(sync)) return;
+    this.badge.textContent = "● HLS · ~" + Math.round(latency) + "s behind stream edge";
+    if (latency <= Math.max(15, target * 2 + 3) || sync <= this.video.currentTime + 2) return;
+    for (let i = 0; i < (this.video.seekable?.length || 0); i++) {
+      if (sync >= this.video.seekable.start(i) && sync < this.video.seekable.end(i)) {
+        this.video.currentTime = sync;
+        break;
+      }
     }
   }
   reportPlayback(token, playing) {
@@ -1199,7 +1407,8 @@ class HikAssistantPanel extends HTMLElement {
     }
     this.hls = new window.Hls({
       ...(kind === "live"
-        ? {lowLatencyMode: true, maxLiveSyncPlaybackRate: 1.05, backBufferLength: 10}
+        ? {lowLatencyMode: true, maxLiveSyncPlaybackRate: 1.05, backBufferLength: 10,
+           liveMaxLatencyDurationCount: 4, maxBufferLength: 12, maxMaxBufferLength: 20}
         : {lowLatencyMode: false, liveSyncDurationCount: 2}),
       manifestLoadPolicy: {default: {...window.Hls.DefaultConfig.manifestLoadPolicy.default,
         maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
@@ -1207,7 +1416,7 @@ class HikAssistantPanel extends HTMLElement {
         maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
       xhrSetup: async (xhr, target) => {
       const dest = new URL(target, location.href);
-      if (dest.origin !== location.origin || !dest.pathname.startsWith("/api/hikvision_next/stream/")) {
+      if (dest.origin !== location.origin || !dest.pathname.startsWith("/api/hik_assistant/stream/")) {
         throw new Error("Unexpected stream URL");
       }
       const auth = this._hass.auth;
@@ -1230,6 +1439,7 @@ class HikAssistantPanel extends HTMLElement {
     this.hls.attachMedia(this.video);
     this.video.play().catch(() => {});
     if (kind === "live") {
+      this.liveEdgeTimer = setInterval(() => this.checkLiveEdge(token), 5000);
       let playing = false;
       this.video.onplaying = () => {
         playing = true;
@@ -1515,6 +1725,9 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this.exitImmersive();
+    this.orientationMedia?.removeEventListener("change", this.onOrientationChange);
+    this.closeMultiView();
     clearInterval(this.accessEventTimer);
     if (this.onLocationChanged) {
       window.removeEventListener("location-changed", this.onLocationChanged);

@@ -1,7 +1,7 @@
-# Contributing to hikvision_next
-Everybody is invited and welcome to contribute to hikvision_next integration.
+# Contributing to Hik Assistant
+Everybody is invited and welcome to contribute to the Hik Assistant integration.
 
--   Pull requests are always created against the [**dev**](https://github.com/maciej-or/hikvision_next/tree/dev) branch.
+-   Create pull requests against the target branch for [Hik Assistant](https://github.com/DJGLTD/Hik-assistant).
 - Code must follow [Home Assistant code style guidelines](https://developers.home-assistant.io/docs/development_guidelines)
 - Line length limit must be 120 characters
 - Install Ruff extension and select ruff as default formatter in vscode settings
@@ -11,8 +11,8 @@ Everybody is invited and welcome to contribute to hikvision_next integration.
 2. Mount the integration repo in `.devcontainer/devcontainer.json`
 ```
   "mounts": [
-    "source=/path/on/your/disk/hikvision_next/custom_components/hikvision_next,
-    target=${containerWorkspaceFolder}/config/custom_components/hikvision_next,
+    "source=/path/on/your/disk/Hik-assistant/custom_components/hik_assistant,
+    target=${containerWorkspaceFolder}/config/custom_components/hik_assistant,
     type=bind"
   ]
 ```
@@ -54,8 +54,8 @@ If you just want run the tests, the simplest way is to use docker on your PC:
 
 2. in a cmd window run:
 ```
-REM go to your hikvision_next directory. example:
-cd C:\Users\john\Documents\github\hikvision_next
+REM go to your Hik Assistant directory. example:
+cd C:\Users\john\Documents\github\Hik-assistant
 
 REM Build a docker container
 docker build -f run_test.dockerfile -t mine/pytest-homeassistant-custom-component:latest .

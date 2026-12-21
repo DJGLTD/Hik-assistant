@@ -1,10 +1,11 @@
-"""Tests for the hikvision_next integration."""
+"""Tests for the hik_assistant integration."""
 
 import pytest
 from unittest.mock import patch
+from types import SimpleNamespace
 from homeassistant.core import HomeAssistant
-from custom_components.hikvision_next.const import DOMAIN
-from custom_components.hikvision_next.hikvision_device import HikvisionDevice
+from custom_components.hik_assistant.const import DOMAIN
+from custom_components.hik_assistant.hikvision_device import HikvisionDevice
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from homeassistant.config_entries import ConfigEntryState
 
@@ -142,12 +143,17 @@ async def test_async_setup_entry_nvr_with_alarm_server(hass: HomeAssistant, init
 
     entry = init_integration
 
-    with patch("custom_components.hikvision_next.isapi.ISAPIClient.set_alarm_server") as set_alarm_server_mock:
+    empty = SimpleNamespace(url="/", ip_address="0.0.0.0", host_name="", port_no=80, protocol_type="HTTP")
+    owned = SimpleNamespace(url="/api/hik_assistant/alarm", ip_address="1.0.0.11",
+                            host_name="", port_no=8123, protocol_type="HTTP")
+    with patch("custom_components.hik_assistant.isapi.ISAPIClient.set_alarm_server") as set_alarm_server_mock, \
+         patch("custom_components.hik_assistant.isapi.ISAPIClient.get_alarm_server", return_value=empty) as get_alarm:
         await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
         assert entry.state == ConfigEntryState.LOADED
-        assert set_alarm_server_mock.call_args[0] == ("http://1.0.0.11:8123", "/api/hikvision")
+        assert set_alarm_server_mock.call_args[0] == ("http://1.0.0.11:8123", "/api/hik_assistant/alarm")
+        get_alarm.return_value = owned
 
         # test successful unload
         await hass.config_entries.async_unload(entry.entry_id)

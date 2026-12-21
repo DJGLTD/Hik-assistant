@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 
-MANIFEST = Path(__file__).resolve().parents[1] / "custom_components/hikvision_next/manifest.json"
+MANIFEST = Path(__file__).resolve().parents[1] / "custom_components/hik_assistant/manifest.json"
 VERSION_PATTERN = re.compile(r"[0-9]\.[0-9]\.[0-9]")
 
 

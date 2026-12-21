@@ -6,7 +6,7 @@ import asyncio
 from contextlib import suppress
 from unittest.mock import AsyncMock
 import pytest
-from custom_components.hikvision_next.isapi import StorageInfo
+from custom_components.hik_assistant.isapi import StorageInfo
 from tests.conftest import mock_endpoint, load_fixture
 
 

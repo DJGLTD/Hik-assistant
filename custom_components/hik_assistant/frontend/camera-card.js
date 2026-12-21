@@ -16,6 +16,11 @@ class HikAssistantCameraCard extends HTMLElement {
           color:white; border-radius:12px; padding:3px 8px; font-size:11px; pointer-events:none }
         [hidden] { display:none !important }
         .caption { padding:12px 16px; font-weight:500 }
+        :host([compact]) button { position:relative }
+        :host([compact]) .caption { position:absolute; bottom:0; left:0; right:0; padding:12px 6px 4px;
+          background:linear-gradient(transparent,#000b); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+          font-size:clamp(10px, 2vw, 14px); pointer-events:none }
+        :host([compact]) .transport { top:3px; left:3px; font-size:9px; padding:2px 4px }
         .message { padding:12px; text-align:center }
       </style>
       <ha-card>
@@ -33,6 +38,7 @@ class HikAssistantCameraCard extends HTMLElement {
     this.caption = this.shadowRoot.querySelector(".caption");
     this.button.onclick = () => {
       if (!this.camera) return;
+      if (this.onOpen) { this.onOpen(this.camera); return; }
       const query = new URLSearchParams({view:"live", entry:this.camera.entry, channel:this.camera.channel});
       history.pushState(null, "", "/hik-assistant?" + query);
       window.dispatchEvent(new CustomEvent("location-changed", {detail:{replace:false}}));
@@ -95,7 +101,7 @@ class HikAssistantCameraCard extends HTMLElement {
     try {
       let camera = {entry:config.entry, channel:Number(config.channel), name:config.name || "Camera"};
       if (config.entity) {
-        const resolved = await this._hass.fetchWithAuth("/api/hikvision_next/explorer", {
+        const resolved = await this._hass.fetchWithAuth("/api/hik_assistant/explorer", {
           method:"POST", headers:{"Content-Type":"application/json"},
           body:JSON.stringify({action:"resolve_camera", entity_id:config.entity})
         });
@@ -118,7 +124,7 @@ class HikAssistantCameraCard extends HTMLElement {
         return;
       }
       const response = await this._hass.fetchWithAuth(
-        `/api/hikvision_next/explorer/preview/${encodeURIComponent(camera.entry)}/${camera.channel}`);
+        `/api/hik_assistant/explorer/preview/${encodeURIComponent(camera.entry)}/${camera.channel}`);
       if (!response.ok) throw new Error();
       const blob = await response.blob();
       if (generation !== this.generation || !this.isConnected) return;
@@ -139,7 +145,7 @@ class HikAssistantCameraCard extends HTMLElement {
     }
   }
   async request(action, extra = {}) {
-    const response = await this._hass.fetchWithAuth("/api/hikvision_next/explorer", {
+    const response = await this._hass.fetchWithAuth("/api/hik_assistant/explorer", {
       method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({action, ...extra})
     });
@@ -181,6 +187,22 @@ class HikAssistantCameraCard extends HTMLElement {
       this.progress = null;
       return;
     }
+    if (this.hls && !video.paused) {
+      const latency = this.hls.latency;
+      const target = this.hls.targetLatency;
+      const sync = this.hls.liveSyncPosition;
+      if (Number.isFinite(latency) && Number.isFinite(target) && Number.isFinite(sync) &&
+          latency > Math.max(15, target * 2 + 3) && sync > video.currentTime + 2) {
+        for (let i = 0; i < (video.seekable?.length || 0); i++) {
+          if (sync >= video.seekable.start(i) && sync < video.seekable.end(i)) {
+            video.currentTime = sync;
+            break;
+          }
+        }
+      }
+      if (this.transport && Number.isFinite(latency))
+        this.transport.textContent = "● HLS · ~" + Math.round(latency) + "s behind stream edge";
+    }
     const time = video.currentTime;
     const quality = video.getVideoPlaybackQuality?.();
     const frames = quality?.totalVideoFrames > 0
@@ -210,7 +232,7 @@ class HikAssistantCameraCard extends HTMLElement {
       }
       if (this.liveRequest !== request || !this.visible) return false;
       const session = await this.request("native_live", {entry:camera.entry, channel:camera.channel,
-        purpose:"Dashboard live view"});
+        quality:this.config?.quality || "auto", purpose:"Dashboard live view"});
       token = session.token;
       const caps = await this._hass.connection.sendMessagePromise({
         type:"camera/capabilities", entity_id:session.entity_id});
@@ -302,6 +324,9 @@ class HikAssistantCameraCard extends HTMLElement {
       this.hls = new window.Hls({
         lowLatencyMode: true,
         maxLiveSyncPlaybackRate: 1.05,
+        liveMaxLatencyDurationCount: 4,
+        maxBufferLength: 12,
+        maxMaxBufferLength: 20,
         backBufferLength: 10,
         manifestLoadPolicy: {default: {...window.Hls.DefaultConfig.manifestLoadPolicy.default,
           maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
@@ -309,7 +334,7 @@ class HikAssistantCameraCard extends HTMLElement {
           maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
         xhrSetup: async (xhr, target) => {
         const dest = new URL(target, location.href);
-        if (dest.origin !== location.origin || !dest.pathname.startsWith("/api/hikvision_next/stream/"))
+        if (dest.origin !== location.origin || !dest.pathname.startsWith("/api/hik_assistant/stream/"))
           throw new Error("Unexpected stream URL");
         const auth = this._hass.auth;
         if (auth.expired) await auth.refreshAccessToken();
@@ -363,7 +388,7 @@ class HikAssistantCameraEditor extends HTMLElement {
   }
   async load() {
     try {
-      const response = await this._hass.fetchWithAuth("/api/hikvision_next/explorer", {
+      const response = await this._hass.fetchWithAuth("/api/hik_assistant/explorer", {
         method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({action:"devices"})
       });
       if (!response.ok) throw new Error();

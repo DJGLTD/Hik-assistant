@@ -17,11 +17,12 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN
-from .hikvision_device import HikvisionDevice
+from .hikvision_device import HikvisionDevice, alarm_server_matches
 from .isapi import ISAPIUnauthorizedError
 from .notifications import EventNotificationsView
 from .services import setup_services
@@ -147,12 +148,15 @@ async def async_unload_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) -
 
     # Reset alarm server after it has been set
     device = entry.runtime_data
+    ir.async_delete_issue(hass, DOMAIN, f"alarm_server_conflict_{entry.entry_id}")
     if explorer := hass.data.get(f"{DOMAIN}_explorer"):
         explorer.close_entry(entry.entry_id)
     await device.async_close_relays()
-    if device.control_alarm_server_host:
+    if device.alarm_server_owned:
         with suppress(Exception):
-            await device.set_alarm_server("http://0.0.0.0:80", "/")
+            current = await device.get_alarm_server()
+            if alarm_server_matches(current, device.alarm_server_host):
+                await device.set_alarm_server("http://0.0.0.0:80", "/")
 
     return unload_ok
 
@@ -187,7 +191,7 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry):
         for key in old_keys:
             entity_id = f"sensor.{slugify(config_entry.unique_id)}_alarm_server_{key}"
             entity = entity_registry.async_get(entity_id)
-            if entity:
+            if entity and entity.platform == DOMAIN and entity.config_entry_id == config_entry.entry_id:
                 entity_registry.async_remove(entity_id)
 
         hass.config_entries.async_update_entry(
@@ -207,24 +211,27 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry):
 def refresh_disabled_entities_in_registry(hass: HomeAssistant, device: HikvisionDevice):
     """Set disable state according to Notify Surveillance Center flag."""
 
-    def update_entity(event, ENTITY_ID_FORMAT):
-        entity_id = ENTITY_ID_FORMAT.format(event.unique_id)
-        entity = entity_registry.async_get(entity_id)
-        if not entity:
+    def update_entity(event, entity_format, platform):
+        unique_id = entity_format.format(event.unique_id)
+        entity_id = entity_registry.async_get_entity_id(platform, DOMAIN, unique_id)
+        entity = entity_registry.async_get(entity_id) if entity_id else None
+        if not entity or entity.config_entry_id != device.entry.entry_id:
             return
-        if entity.disabled != event.disabled:
-            disabled_by = er.RegistryEntryDisabler.INTEGRATION if event.disabled else None
-            entity_registry.async_update_entity(entity_id, disabled_by=disabled_by)
+        if event.disabled and not entity.disabled:
+            entity_registry.async_update_entity(entity_id, disabled_by=er.RegistryEntryDisabler.INTEGRATION)
+        elif not event.disabled and entity.disabled_by == er.RegistryEntryDisabler.INTEGRATION:
+            entity_registry.async_update_entity(entity_id, disabled_by=None)
 
     entity_registry = er.async_get(hass)
     for camera in device.cameras:
         for event in camera.events_info:
-            update_entity(event, SWITCH_ENTITY_ID_FORMAT)
-            update_entity(event, BINARY_SENSOR_ENTITY_ID_FORMAT)
+            update_entity(event, SWITCH_ENTITY_ID_FORMAT, "switch")
+            update_entity(event, BINARY_SENSOR_ENTITY_ID_FORMAT, "binary_sensor")
 
     for event in device.events_info:
-        update_entity(event, SWITCH_ENTITY_ID_FORMAT)
-        update_entity(event, BINARY_SENSOR_ENTITY_ID_FORMAT)
+        update_entity(event, SWITCH_ENTITY_ID_FORMAT, "switch")
+        update_entity(event, BINARY_SENSOR_ENTITY_ID_FORMAT, "binary_sensor")
+
 
 async def _async_options_updated(hass, entry):
     """Apply stream and notification options after changes."""

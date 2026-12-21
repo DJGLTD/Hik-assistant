@@ -9,9 +9,9 @@ from xml.etree import ElementTree as ET
 import httpx
 import pytest
 
-from custom_components.hikvision_next import explorer
-from custom_components.hikvision_next.explorer import parse_time, permitted, recording_query, xml_items
-from custom_components.hikvision_next.presence import all_away
+from custom_components.hik_assistant import explorer
+from custom_components.hik_assistant.explorer import parse_time, permitted, recording_query, xml_items
+from custom_components.hik_assistant.presence import all_away
 
 
 def test_standard_live_playlist_omits_low_latency_hints():
@@ -92,7 +92,7 @@ def test_presence_fails_closed():
 
 async def test_presence_notification_links_to_event_and_live_view():
     from urllib.parse import parse_qs, urlsplit
-    from custom_components.hikvision_next.presence import setup_presence
+    from custom_components.hik_assistant.presence import setup_presence
 
     states = {"person.alice": SimpleNamespace(state="home")}
     listeners = []
@@ -100,7 +100,7 @@ async def test_presence_notification_links_to_event_and_live_view():
     hass = SimpleNamespace(states=SimpleNamespace(get=states.get),
         bus=SimpleNamespace(async_listen=lambda name, fn: listeners.append(fn)),
         services=SimpleNamespace(async_call=notify))
-    entry = SimpleNamespace(entry_id="rec", domain="hikvision_next",
+    entry = SimpleNamespace(entry_id="rec", domain="hik_assistant",
         options={"presence_entities": ["person.alice"], "notify_service": "notify.mobile_app_phone"},
         async_on_unload=lambda _: None)
     device = SimpleNamespace(get_camera_by_id=lambda _: None)
@@ -288,7 +288,7 @@ def test_picture_results_normalize_channel_and_type():
 def test_encrypted_nal_round_trip():
     from aiohikvision.services.crypto import cipher_key
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-    from custom_components.hikvision_next.live_relay import H264Decryptor
+    from custom_components.hik_assistant.live_relay import H264Decryptor
 
     plain = b"\x65" + bytes(range(1, 48))
     cipher = Cipher(algorithms.AES(cipher_key("ABCDEF")), modes.ECB()).encryptor()
@@ -299,7 +299,7 @@ def test_encrypted_nal_round_trip():
 def test_encrypted_hevc_fragment_round_trip():
     from aiohikvision.services.crypto import cipher_key
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-    from custom_components.hikvision_next.live_relay import H265Decryptor
+    from custom_components.hik_assistant.live_relay import H265Decryptor
 
     header = bytes([19 << 1, 1])
     body = bytes(range(35))
@@ -323,7 +323,7 @@ def test_encrypted_hevc_fragment_round_trip():
 
 
 async def test_transcode_relay_checks_token_and_streams(monkeypatch):
-    from custom_components.hikvision_next.transcode import TranscodeRelay
+    from custom_components.hik_assistant.transcode import TranscodeRelay
 
     relay = TranscodeRelay("ffmpeg", "rtsp://127.0.0.1/source")
     reader = SimpleNamespace(readuntil=AsyncMock(return_value=b"GET /wrong HTTP/1.1\r\n\r\n"))
@@ -486,7 +486,7 @@ async def test_indexed_event_images_become_scoped_search_references(monkeypatch)
 
 
 def test_recorded_frame_rectangle_and_storage_are_bounded(monkeypatch):
-    from custom_components.hikvision_next.event_frames import normalized_rect
+    from custom_components.hik_assistant.event_frames import normalized_rect
 
     assert normalized_rect({"x": 10, "y": 20, "width": 100, "height": 200})["width"] == 100
     with pytest.raises(ValueError):
@@ -737,7 +737,7 @@ def plate_workbook(plates=()):
 
 
 def test_plate_list_preserves_other_entries():
-    from custom_components.hikvision_next.plate_list import plate_entries, update_plate_list
+    from custom_components.hik_assistant.plate_list import plate_entries, update_plate_list
 
     original = plate_workbook([("TEST1", 0), ("TEST2", 1)])
     updated, _ = update_plate_list(original, "TEST1", 1)
@@ -746,7 +746,7 @@ def test_plate_list_preserves_other_entries():
 
 
 async def test_recorder_plate_update_verifies_import():
-    from custom_components.hikvision_next.plate_list import plate_entries
+    from custom_components.hik_assistant.plate_list import plate_entries
 
     current = plate_workbook([("TEST1", 0)])
     async def handler(request):
@@ -819,7 +819,7 @@ async def test_recorder_plate_update_reports_uncertain_write(failure):
 async def test_combined_plate_mark_waits_for_recorder_verification(monkeypatch, fails):
     user = SimpleNamespace(id="admin", is_admin=True)
     device = SimpleNamespace(get_camera_by_id=lambda channel: True)
-    config = SimpleNamespace(entry_id="nvr", domain="hikvision_next", runtime_data=device)
+    config = SimpleNamespace(entry_id="nvr", domain="hik_assistant", runtime_data=device)
     hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda key: config),
                            bus=SimpleNamespace(async_fire=Mock()))
     ex = SimpleNamespace(hass=hass, data={"policy": {}, "marks": {"nvr:2": {"test1": "Old"}}},
@@ -850,7 +850,7 @@ async def test_native_live_requires_camera_permission_and_tracks_session(monkeyp
     camera = SimpleNamespace(id=2, streams=[SimpleNamespace(id=201)])
     device = SimpleNamespace(get_camera_by_id=lambda channel: camera,
                              device_info=SimpleNamespace(serial_no="serial"))
-    config = SimpleNamespace(entry_id="nvr", domain="hikvision_next", runtime_data=device)
+    config = SimpleNamespace(entry_id="nvr", domain="hik_assistant", runtime_data=device)
     hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda key: config),
                            states=SimpleNamespace(get=lambda entity: object()))
     registry = SimpleNamespace(async_get_entity_id=lambda domain, platform, unique: "camera.test")
@@ -880,7 +880,7 @@ def test_closing_native_session_needs_no_hls_worker(hass):
 
 
 async def test_anpr_alert_is_forwarded_without_a_sensor():
-    from custom_components.hikvision_next.notifications import EventNotificationsView
+    from custom_components.hik_assistant.notifications import EventNotificationsView
 
     fired = []
     recorded = []
@@ -888,7 +888,7 @@ async def test_anpr_alert_is_forwarded_without_a_sensor():
     device = SimpleNamespace(device_info=SimpleNamespace(ip_address="192.0.2.1"),
         entry=SimpleNamespace(entry_id="rec"), get_camera_by_id=lambda _: camera)
     view = EventNotificationsView(SimpleNamespace(
-        data={"hikvision_next_explorer": SimpleNamespace(record_plate=recorded.append)},
+        data={"hik_assistant_explorer": SimpleNamespace(record_plate=recorded.append)},
         bus=SimpleNamespace(async_fire=lambda *args: fired.append(args))))
     view.get_isapi_device = AsyncMock(return_value=device)
     xml = ("<EventNotificationAlert><eventType>ANPR</eventType><channelID>1</channelID>"

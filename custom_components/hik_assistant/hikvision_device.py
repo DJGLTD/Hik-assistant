@@ -11,7 +11,6 @@ import httpx
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, CONF_VERIFY_SSL
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.httpx_client import get_async_client
@@ -38,6 +37,27 @@ from .isapi import (
 from .isapi.const import EVENT_IO
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def alarm_server_matches(server, base_url):
+    """Check that the recorder still points at this integration's endpoint."""
+    if not server or server.url != ALARM_SERVER_PATH:
+        return False
+    address = urlsplit(base_url)
+    host = server.host_name or server.ip_address
+    port = address.port or (443 if address.scheme == "https" else 80)
+    return (bool(host and address.hostname) and host.casefold() == address.hostname.casefold()
+            and server.port_no == port and str(server.protocol_type).lower() == address.scheme.lower())
+
+
+def alarm_server_available(server, base_url):
+    """Avoid replacing another integration's or application's alarm destination."""
+    if not server:
+        return False
+    if alarm_server_matches(server, base_url):
+        return True
+    return (not server.host_name and server.ip_address in (None, "", "0.0.0.0", "::")
+            and server.url in (None, "", "/"))
 
 
 def verification_code_for_channel(options, channel):
@@ -75,6 +95,7 @@ class HikvisionDevice(ISAPIClient):
         self.hass = hass
         self.auth_token_expired = False
         self.control_alarm_server_host = config[CONF_SET_ALARM_SERVER]
+        self.alarm_server_owned = False
         self.alarm_server_host = config[CONF_ALARM_SERVER_HOST]
 
         # init ISAPI client
@@ -163,7 +184,21 @@ class HikvisionDevice(ISAPIClient):
             self.coordinators[SECONDARY_COORDINATOR] = SecondaryCoordinator(self.hass, self)
 
         if self.control_alarm_server_host and self.capabilities.support_alarm_server:
-            await self.set_alarm_server(self.alarm_server_host, ALARM_SERVER_PATH)
+            current = await self.get_alarm_server()
+            issue_id = f"alarm_server_conflict_{self.entry.entry_id}"
+            if alarm_server_available(current, self.alarm_server_host):
+                await self.set_alarm_server(self.alarm_server_host, ALARM_SERVER_PATH)
+                self.alarm_server_owned = True
+                ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+            else:
+                _LOGGER.warning("Alarm destination for %s is already in use; leaving it unchanged", self.host)
+                ir.async_create_issue(
+                    self.hass, DOMAIN, issue_id, is_fixable=False, severity=ir.IssueSeverity.WARNING,
+                    translation_key="alarm_server_conflict",
+                    translation_placeholders={"recorder": self.host},
+                )
+        elif self.entry:
+            ir.async_delete_issue(self.hass, DOMAIN, f"alarm_server_conflict_{self.entry.entry_id}")
 
         # first data fetch
         for coordinator in self.coordinators.values():
@@ -175,7 +210,6 @@ class HikvisionDevice(ISAPIClient):
             return DeviceInfo(
                 manufacturer=self.device_info.manufacturer,
                 identifiers={(DOMAIN, self.device_info.serial_no)},
-                connections={(dr.CONNECTION_NETWORK_MAC, self.device_info.mac_address)},
                 model=self.device_info.model,
                 name=self.device_info.name,
                 sw_version=self.device_info.firmware,

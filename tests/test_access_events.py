@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from custom_components.hikvision_next.access_events import (
+from custom_components.hik_assistant.access_events import (
     AccessFrames, access_event_types, access_signature, history_events, linked_events, normalize_event,
 )
 
@@ -85,7 +85,7 @@ async def test_archive_restored_without_ak(hass, monkeypatch):
     frames = AccessFrames(hass, SimpleNamespace())
     monkeypatch.setattr(frames.store, "async_load", AsyncMock(return_value={}))
     monkeypatch.setattr(frames.event_store, "async_load", AsyncMock(return_value={event["id"]: event}))
-    monkeypatch.setattr("custom_components.hikvision_next.access_events.async_track_time_interval",
+    monkeypatch.setattr("custom_components.hik_assistant.access_events.async_track_time_interval",
                         lambda *args: lambda: None)
     await frames.setup()
     assert frames.history(1699999999, 1700000001) == [event]
@@ -110,7 +110,7 @@ async def test_capture_requires_a_recording_at_the_event_time(hass):
 
 
 async def test_linked_event_captures_and_caches_recorded_frame(hass, monkeypatch):
-    from custom_components.hikvision_next import event_frames, explorer
+    from custom_components.hik_assistant import event_frames, explorer
 
     event = normalize_event(raw())
     recording = """<root><searchMatchItem>
@@ -145,7 +145,7 @@ async def test_background_batch_continues_after_failure(hass, monkeypatch):
     now = datetime.now(UTC)
     events = [raw(_key=f"event:{i}", _t=(now - timedelta(seconds=20 + i)).timestamp()) for i in range(10)]
     hass.data["akuvox_ac"] = {"access_history": SimpleNamespace(snapshot=lambda: events)}
-    entry = SimpleNamespace(entry_id="nvr", domain="hikvision_next")
+    entry = SimpleNamespace(entry_id="nvr", domain="hik_assistant")
     monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda key: entry)
     link = {"device": "door", "entry": "nvr", "channel": 2}
     frames = AccessFrames(hass, SimpleNamespace(data={"access_links": [link]}))
@@ -167,11 +167,11 @@ async def test_background_batch_continues_after_failure(hass, monkeypatch):
 
 async def test_preview_pairing_does_not_save_link(hass, monkeypatch):
     from aiohttp import web
-    from custom_components.hikvision_next import explorer
+    from custom_components.hik_assistant import explorer
 
     event = raw()
     hass.data["akuvox_ac"] = {"access_history": SimpleNamespace(snapshot=lambda: [event])}
-    config = SimpleNamespace(entry_id="nvr", domain="hikvision_next",
+    config = SimpleNamespace(entry_id="nvr", domain="hik_assistant",
                              runtime_data=SimpleNamespace(get_camera_by_id=lambda channel: channel == 2))
     monkeypatch.setattr(hass.config_entries, "async_entries", lambda domain=None: [])
     monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda key: config if key == "nvr" else None)
@@ -198,11 +198,11 @@ async def test_preview_pairing_does_not_save_link(hass, monkeypatch):
 
 async def test_automatic_viewer_updates_require_matching_session(hass, monkeypatch):
     from aiohttp import web
-    from custom_components.hikvision_next import explorer
+    from custom_components.hik_assistant import explorer
 
     user = SimpleNamespace(id="admin", is_admin=True)
     device = SimpleNamespace(get_camera_by_id=lambda channel: True)
-    config = SimpleNamespace(entry_id="nvr", domain="hikvision_next", runtime_data=device)
+    config = SimpleNamespace(entry_id="nvr", domain="hik_assistant", runtime_data=device)
     monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda key: config)
     monkeypatch.setattr(explorer, "indexed_events", AsyncMock(return_value=[]))
     ex = SimpleNamespace(hass=hass, data={"policy": {}, "access_links": []}, audit=Mock(),

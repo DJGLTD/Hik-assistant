@@ -2,7 +2,7 @@
 
 import pytest
 
-from custom_components.hikvision_next.explorer import picture_search_rect
+from custom_components.hik_assistant.explorer import picture_search_rect
 
 
 def test_picture_search_rect_converts_panel_coordinates():

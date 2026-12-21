@@ -10,8 +10,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.const import STATE_IDLE
 from homeassistant.components.camera.helper import get_camera_from_entity_id
 from homeassistant.components.camera import DOMAIN as CAMERA_DOMAIN
-from custom_components.hikvision_next.hikvision_device import HikvisionDevice
-from custom_components.hikvision_next.live_relay import LiveRelay
+from custom_components.hik_assistant.hikvision_device import HikvisionDevice
+from custom_components.hik_assistant.live_relay import LiveRelay
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from tests.conftest import load_fixture
 from tests.conftest import TEST_HOST
@@ -44,7 +44,7 @@ async def test_stream_failure_creates_and_clears_repair(hass, init_integration, 
     stream = device.get_camera_by_id(1).streams[0]
     await device.async_stream_source(stream, 1)
     relay = device.live_relays[stream.id]
-    key = ("hikvision_next", f"stream_{init_integration.entry_id}_{stream.id}")
+    key = ("hik_assistant", f"stream_{init_integration.entry_id}_{stream.id}")
     relay.on_failure()
     assert key in ir.async_get(hass).issues
     relay.on_ready()
@@ -54,7 +54,7 @@ async def test_stream_failure_creates_and_clears_repair(hass, init_integration, 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
 async def test_native_camera_uses_standard_stream(hass, init_integration, monkeypatch):
     """Native cameras expose their stream and stills to Home Assistant."""
-    entity = get_camera_from_entity_id(hass, "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101")
+    entity = get_camera_from_entity_id(hass, "camera.hik_assistant_ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101")
     source = AsyncMock(return_value="rtsp://127.0.0.1/test")
     image = AsyncMock(return_value=b"\xff\xd8\xffimage")
     monkeypatch.setattr(entity.device, "async_stream_source", source)
@@ -68,7 +68,7 @@ async def test_native_camera_uses_standard_stream(hass, init_integration, monkey
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
 async def test_snapshot_remains_available_when_video_fails(hass, init_integration, monkeypatch):
     """A failed video worker must not hide a working JPEG preview."""
-    entity = get_camera_from_entity_id(hass, "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101")
+    entity = get_camera_from_entity_id(hass, "camera.hik_assistant_ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101")
     entity.stream = SimpleNamespace(available=False)
     assert entity.available
     image = AsyncMock(side_effect=[b"<error/>", b"\xff\xd8\xffimage"])
@@ -83,11 +83,11 @@ async def test_lovelace_camera_resolution_checks_permissions(hass, init_integrat
     """Resolve only Hik Assistant cameras with live permission."""
     import json
     from aiohttp import web
-    from custom_components.hikvision_next.explorer import ExplorerView
+    from custom_components.hik_assistant.explorer import ExplorerView
 
-    ex = hass.data["hikvision_next_explorer"]
+    ex = hass.data["hik_assistant_explorer"]
     view = ExplorerView(ex)
-    entity_id = "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101"
+    entity_id = "camera.hik_assistant_ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101"
     user = SimpleNamespace(id="alice", name="Alice", is_admin=False)
     request = SimpleNamespace(remote="203.0.113.1", json=AsyncMock(
         return_value={"action": "resolve_camera", "entity_id": entity_id}))
@@ -115,7 +115,7 @@ async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, mo
 
     assert len(hass.states.async_entity_ids(CAMERA_DOMAIN)) == 3
 
-    entity_id = "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101"
+    entity_id = "camera.hik_assistant_ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101"
     assert hass.states.get(entity_id)
 
     camera_entity = get_camera_from_entity_id(hass, entity_id)
@@ -129,12 +129,12 @@ async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, mo
     assert relay.host == "1.0.0.255" and relay.port == 10554
 
     entity_registry = er.async_get(hass)
-    entity_id = "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_102"
+    entity_id = "camera.hik_assistant_ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_102"
     camera_entity = entity_registry.async_get(entity_id)
     assert camera_entity.disabled
     assert camera_entity.original_name == "Sub-Stream"
 
-    entity_id = "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_104"
+    entity_id = "camera.hik_assistant_ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_104"
     camera_entity = entity_registry.async_get(entity_id)
     assert camera_entity.disabled
     assert camera_entity.original_name == "Transcoded Stream"
@@ -145,7 +145,7 @@ async def test_camera(hass: HomeAssistant, init_integration: MockConfigEntry, mo
 async def test_camera_snapshot(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
     """Test camera snapshot."""
 
-    entity_id = "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101"
+    entity_id = "camera.hik_assistant_ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101"
     camera_entity = get_camera_from_entity_id(hass, entity_id)
 
     image_url = f"{TEST_HOST}/ISAPI/Streaming/channels/101/picture"
@@ -159,7 +159,7 @@ async def test_camera_snapshot(hass: HomeAssistant, init_integration: MockConfig
 async def test_camera_snapshot_device_error(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
     """Test camera snapshot with 2 attempts."""
 
-    entity_id = "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101"
+    entity_id = "camera.hik_assistant_ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101"
     camera_entity = get_camera_from_entity_id(hass, entity_id)
 
     image_url = f"{TEST_HOST}/ISAPI/Streaming/channels/101/picture"
@@ -179,7 +179,7 @@ async def test_camera_snapshot_device_error(hass: HomeAssistant, init_integratio
 async def test_camera_snapshot_alternate_url(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
     """Test camera snapshot with alternate url."""
 
-    entity_id = "camera.ds_7616ni_q2_00p0000000000ccrre00000000wcvu_101"
+    entity_id = "camera.hik_assistant_ds_7616ni_q2_00p0000000000ccrre00000000wcvu_101"
     camera_entity = get_camera_from_entity_id(hass, entity_id)
 
     error_response = load_fixture("ISAPI/Streaming.channels.x0y.picture", "badXmlContent")
@@ -193,14 +193,14 @@ async def test_camera_snapshot_alternate_url(hass: HomeAssistant, init_integrati
 
 device_data = {
     "DS-7608NXI-I2": {
-        "entity_id": "camera.ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101",
+        "entity_id": "camera.hik_assistant_ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101",
         "codec": "H.264",
         "width": "3840",
         "height": "2160",
         "rtsp_port": 10554,
     },
     "DS-7616NI-Q2": {
-        "entity_id": "camera.ds_7616ni_q2_00p0000000000ccrre00000000wcvu_101",
+        "entity_id": "camera.hik_assistant_ds_7616ni_q2_00p0000000000ccrre00000000wcvu_101",
         "codec": "H.265",
         "width": "2560",
         "height": "1440",

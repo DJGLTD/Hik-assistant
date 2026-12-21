@@ -1,5 +1,9 @@
 {
   "issues": {
+    "alarm_server_conflict": {
+      "title": "Recorder alarm destination is in use",
+      "description": "Hik Assistant left the alarm destination on {recorder} unchanged. Check which integration should receive recorder alerts. Disable alarm destination management in the other integration before clearing the destination on the recorder and reloading Hik Assistant."
+    },
     "stream_configuration": {
       "title": "Check camera stream settings",
       "description": "The stream for {camera} was rejected. In Settings → Devices & services → Hik Assistant → Configure, check the camera verification code. Also check the recorder account credentials and RTSP authentication settings. The warning clears when video connects successfully."

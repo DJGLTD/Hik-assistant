@@ -7,12 +7,12 @@ const path = require("node:path");
 function setup() {
   let Panel;
   const context = {
-    HTMLElement:class {}, window:{loadCardHelpers:async () => ({}), RTCPeerConnection:class {}},
+    HTMLElement:class {}, document:{hidden:false}, screen:{orientation:{unlock() {}}}, window:{loadCardHelpers:async () => ({}), RTCPeerConnection:class {}},
     customElements:{define:(_, cls) => { Panel = cls; }, get:() => class {}},
     setTimeout:() => 1, clearTimeout() {}, setInterval:() => 2, clearInterval() {}
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,
-    "../custom_components/hikvision_next/frontend/panel.js"), "utf8"), context);
+    "../custom_components/hik_assistant/frontend/panel.js"), "utf8"), context);
   const panel = Object.create(Panel.prototype);
   const listeners = {};
   const player = {addEventListener:(name, fn) => { listeners[name] = fn; }, remove() {}};
@@ -24,6 +24,37 @@ function setup() {
     })}}});
   return {panel, player, listeners};
 }
+
+test("automatic immersive mode works without requesting native fullscreen", () => {
+  const {panel} = setup();
+  const classes = new Set();
+  const target = {hidden:false, classList:{
+    add: name => classes.add(name), remove: (...names) => names.forEach(name => classes.delete(name))
+  }, requestFullscreen: () => assert.fail("automatic orientation must not request native fullscreen")};
+  panel.shadowRoot = {};
+  panel.enterImmersive(target, false);
+  assert.equal(panel.immersiveTarget, target);
+  assert.equal(classes.has("immersive"), true);
+  panel.exitImmersive();
+  assert.equal(panel.immersiveTarget, null);
+  assert.equal(classes.has("immersive"), false);
+});
+
+test("live edge recovery skips only when the target is seekable", () => {
+  const {panel} = setup();
+  panel.token = "session";
+  panel.hls = {latency:60, targetLatency:4, liveSyncPosition:95};
+  panel.video = {currentTime:35, paused:false, seekable:{length:1, start:() => 0, end:() => 100}};
+  panel.checkLiveEdge("other");
+  assert.equal(panel.video.currentTime, 35);
+  panel.checkLiveEdge("session");
+  assert.equal(panel.video.currentTime, 95);
+  assert.match(panel.badge.textContent, /60s behind stream edge/);
+  panel.video.currentTime = 35;
+  panel.video.paused = true;
+  panel.checkLiveEdge("session");
+  assert.equal(panel.video.currentTime, 35);
+});
 
 test("panel starts and reports native WebRTC playback", async () => {
   const {panel, player, listeners} = setup();

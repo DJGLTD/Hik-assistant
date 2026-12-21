@@ -4,13 +4,13 @@ update_snapshot:
   target:
     entity:
       domain: image
-      integration: hikvision_next
+      integration: hik_assistant
   fields:
     filename:
       required: true
       name: Filename
       description: The filename of the snapshot to display.
-      example: "/media/hikvision_next/snapshots/2024-08/07/2024-08-07__11-54-19__camera01.jpg"
+      example: "/media/hik_assistant/snapshots/2024-08/07/2024-08-07__11-54-19__camera01.jpg"
       selector:
         text:
 
@@ -24,7 +24,7 @@ reboot:
       description: "Permission needed  - Remote: Shutdown/Reboot"
       selector:
         config_entry:
-          integration: hikvision_next
+          integration: hik_assistant
 
 isapi_request:
   name: ISAPI request
@@ -36,7 +36,7 @@ isapi_request:
       description: "The Hikvision device."
       selector:
         config_entry:
-          integration: hikvision_next
+          integration: hik_assistant
     method:
       required: true
       name: "HTTP method"
@@ -71,7 +71,7 @@ search_plates:
       required: true
       selector:
         config_entry:
-          integration: hikvision_next
+          integration: hik_assistant
     channel:
       required: true
       selector:
@@ -102,7 +102,7 @@ search_acuseek:
       required: true
       selector:
         config_entry:
-          integration: hikvision_next
+          integration: hik_assistant
     channels:
       required: true
       selector:
@@ -140,7 +140,7 @@ search_acusearch:
       required: true
       selector:
         config_entry:
-          integration: hikvision_next
+          integration: hik_assistant
     channels:
       required: true
       selector:
@@ -186,7 +186,7 @@ mark_plate:
       required: true
       selector:
         config_entry:
-          integration: hikvision_next
+          integration: hik_assistant
     channel:
       required: true
       selector:

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from custom_components.hikvision_next.transcode import TranscodeRelay, dashboard_stream, needs_h264
+from custom_components.hik_assistant.transcode import TranscodeRelay, dashboard_stream, needs_h264
 
 
 def test_dashboard_stream_prefers_enabled_h264_secondary():

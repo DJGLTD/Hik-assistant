@@ -3,7 +3,7 @@
 import respx
 import pytest
 from unittest.mock import patch
-from custom_components.hikvision_next.const import DOMAIN
+from custom_components.hik_assistant.const import DOMAIN
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, CONF_VERIFY_SSL
@@ -35,7 +35,7 @@ async def test_camera_verification_code_options(hass, init_integration):
 
 def test_channel_verification_code_fallback():
     """A clear override must suppress the recorder code."""
-    from custom_components.hikvision_next.hikvision_device import verification_code_for_channel
+    from custom_components.hik_assistant.hikvision_device import verification_code_for_channel
 
     options = {"verification_code": "recorder", "camera_verification_codes": {"1": "camera", "2": ""}}
     assert verification_code_for_channel(options, 1) == "camera"
@@ -51,7 +51,7 @@ def test_channel_verification_code_fallback():
     (None, None),
 ])
 def test_recording_channel(uri, channel):
-    from custom_components.hikvision_next.hikvision_device import recording_channel
+    from custom_components.hik_assistant.hikvision_device import recording_channel
 
     assert recording_channel(uri) == channel
 
@@ -120,7 +120,7 @@ async def test_insufficient_permission_config_flow(hass, mock_isapi):
     assert result.get("errors") == {"base": "insufficient_permission"}
 
 
-@patch("custom_components.hikvision_next.isapi.ISAPIClient.get_device_info")
+@patch("custom_components.hik_assistant.isapi.ISAPIClient.get_device_info")
 async def test_unexpeced_exception_config_flow(get_device_info_mock, hass, mock_isapi):
     """Test a config flow with unexpeced exception."""
 

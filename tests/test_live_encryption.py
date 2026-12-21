@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from custom_components.hikvision_next import live_relay as relay
+from custom_components.hik_assistant import live_relay as relay
 
 
 def packet(channel, extension=False):

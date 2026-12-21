@@ -5,12 +5,12 @@ from unittest.mock import AsyncMock
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 
-from custom_components.hikvision_next.const import DOMAIN
+from custom_components.hik_assistant.const import DOMAIN
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
 async def test_automation_search_and_mark(hass, init_integration, monkeypatch):
-    from custom_components.hikvision_next import explorer, presence
+    from custom_components.hik_assistant import explorer, presence
 
     monkeypatch.setattr(explorer, "recorder_plates", AsyncMock(return_value=(
         [{"licensePlate": "ABC123", "image": {"filePath": "/picture"}}],
@@ -45,7 +45,7 @@ async def test_automation_search_and_mark(hass, init_integration, monkeypatch):
 
 
 def test_search_window_requires_timezone_and_bounds():
-    from custom_components.hikvision_next.automation import search_window
+    from custom_components.hik_assistant.automation import search_window
 
     with pytest.raises(HomeAssistantError):
         search_window("2026-01-01T12:00:00", "2026-01-01T13:00:00Z", 7)

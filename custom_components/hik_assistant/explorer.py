@@ -848,14 +848,14 @@ class Explorer:
         return worker
 
     def stream_url(self, token):
-        return f"/api/hikvision_next/stream/{token}/master_playlist.m3u8"
+        return f"/api/hik_assistant/stream/{token}/master_playlist.m3u8"
 
 
 class ExplorerView(HomeAssistantView):
     """Authenticated panel API."""
 
-    url = "/api/hikvision_next/explorer"
-    name = "api:hikvision_next:explorer"
+    url = "/api/hik_assistant/explorer"
+    name = "api:hik_assistant:explorer"
     requires_auth = True
 
     def __init__(self, explorer):
@@ -1175,7 +1175,13 @@ class ExplorerView(HomeAssistantView):
             if action == "native_live":
                 registry = er.async_get(ex.hass)
                 entity_id = None
-                for stream in camera.streams:
+                streams = camera.streams
+                if body.get("quality") in ("auto", "sub") and streams:
+                    from .transcode import dashboard_stream
+                    preferred = dashboard_stream(streams)
+                    streams = ([preferred] if body.get("quality") == "sub" else
+                               [preferred, *(s for s in streams if s is not preferred)])
+                for stream in streams:
                     unique_id = slugify(f"{device.device_info.serial_no.lower()}_{stream.id}")
                     candidate = registry.async_get_entity_id("camera", DOMAIN, unique_id)
                     if candidate and ex.hass.states.get(candidate):
@@ -1386,8 +1392,8 @@ class ExplorerView(HomeAssistantView):
 class ExplorerPreviewView(HomeAssistantView):
     """Serve hourly camera tiles under the same live-view policy."""
 
-    url = "/api/hikvision_next/explorer/preview/{entry}/{channel}"
-    name = "api:hikvision_next:explorer:preview"
+    url = "/api/hik_assistant/explorer/preview/{entry}/{channel}"
+    name = "api:hik_assistant:explorer:preview"
     requires_auth = True
 
     def __init__(self, explorer):
@@ -1429,8 +1435,8 @@ class ExplorerPreviewView(HomeAssistantView):
 class ExplorerImageView(HomeAssistantView):
     """Serve only images referenced by an authorized search result."""
 
-    url = "/api/hikvision_next/explorer/image/{token}"
-    name = "api:hikvision_next:explorer:image"
+    url = "/api/hik_assistant/explorer/image/{token}"
+    name = "api:hik_assistant:explorer:image"
     requires_auth = True
 
     def __init__(self, explorer):
@@ -1478,8 +1484,8 @@ class ExplorerImageView(HomeAssistantView):
 class ExplorerSnapshotView(HomeAssistantView):
     """Serve retained event images under the explorer access policy."""
 
-    url = "/api/hikvision_next/explorer/snapshot/{token}"
-    name = "api:hikvision_next:explorer:snapshot"
+    url = "/api/hik_assistant/explorer/snapshot/{token}"
+    name = "api:hik_assistant:explorer:snapshot"
     requires_auth = True
 
     def __init__(self, explorer):
@@ -1518,7 +1524,7 @@ def native_playlist(text, token, sign):
 
     def signed(path):
         path = path.removeprefix("./")
-        return sign(f"/api/hikvision_next/stream/{token}/{path}")
+        return sign(f"/api/hik_assistant/stream/{token}/{path}")
 
     lines = []
     for line in text.splitlines():
@@ -1536,8 +1542,8 @@ def native_playlist(text, token, sign):
 class ExplorerStreamView(HomeAssistantView):
     """Serve HLS only to the authenticated user who opened the session."""
 
-    url = r"/api/hikvision_next/stream/{token}/{resource:.*}"
-    name = "api:hikvision_next:explorer:stream"
+    url = r"/api/hik_assistant/stream/{token}/{resource:.*}"
+    name = "api:hik_assistant:explorer:stream"
     requires_auth = True
 
     def __init__(self, explorer):

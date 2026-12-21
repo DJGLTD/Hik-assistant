@@ -1,5 +1,5 @@
 {
-  "domain": "hikvision_next",
+  "domain": "hik_assistant",
   "name": "Hik Assistant",
   "after_dependencies": [
     "ffmpeg",
@@ -19,7 +19,7 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/DJGLTD/Hik-assistant/issues",
   "requirements": [
-    "xmltodict>=1.0.4",
+    "xmltodict>=0.13.0",
     "requests-toolbelt==1.0.0",
     "httpx==0.28.1",
     "aiohikvision[isapi,crypto]==0.2.11",
@@ -27,5 +27,5 @@
     "xlwt==1.3.0",
     "xlutils==2.0.0"
   ],
-  "version": "1.5.2"
+  "version": "1.6.0"
 }

@@ -6,7 +6,7 @@ const path = require("node:path");
 
 function setup() {
   let Panel;
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../custom_components/hikvision_next/frontend/panel.js"), "utf8"), {
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../custom_components/hik_assistant/frontend/panel.js"), "utf8"), {
     HTMLElement:class {}, Date, Set, Map, Number, String,
     customElements:{define:(_, cls) => { Panel = cls; }}
   });

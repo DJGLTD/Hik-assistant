@@ -2,6 +2,7 @@
 
 from httpx import HTTPStatusError
 import voluptuous as vol
+from homeassistant.exceptions import HomeAssistantError
 
 from homeassistant.core import (
     HomeAssistant,
@@ -9,11 +10,18 @@ from homeassistant.core import (
     ServiceResponse,
     SupportsResponse,
 )
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.service import async_register_admin_service
 
 from .const import ACTION_ISAPI_REQUEST, ACTION_REBOOT, ATTR_CONFIG_ENTRY_ID, DOMAIN
 from .isapi import ISAPIForbiddenError, ISAPIUnauthorizedError
+
+
+def get_owned_device(hass, entry_id):
+    """Resolve only entries belonging to Hik Assistant."""
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if not entry or entry.domain != DOMAIN or not getattr(entry, "runtime_data", None):
+        raise HomeAssistantError("Hik Assistant recorder is unavailable.")
+    return entry.runtime_data
 
 ACTION_ISAPI_REQUEST_SCHEMA = vol.Schema(
     {
@@ -34,8 +42,7 @@ def setup_services(hass: HomeAssistant) -> None:
     async def handle_reboot(call: ServiceCall):
         """Handle the reboot action call."""
         entry_id = call.data.get(ATTR_CONFIG_ENTRY_ID)
-        entry = hass.config_entries.async_get_entry(entry_id)
-        device = entry.runtime_data
+        device = get_owned_device(hass, entry_id)
         try:
             await device.reboot()
         except (HTTPStatusError, ISAPIForbiddenError, ISAPIUnauthorizedError) as ex:
@@ -44,8 +51,7 @@ def setup_services(hass: HomeAssistant) -> None:
     async def handle_isapi_request(call: ServiceCall) -> ServiceResponse:
         """Handle the custom ISAPI request action call."""
         entry_id = call.data.get(ATTR_CONFIG_ENTRY_ID)
-        entry = hass.config_entries.async_get_entry(entry_id)
-        device = entry.runtime_data
+        device = get_owned_device(hass, entry_id)
         method = call.data.get("method", "POST")
         path = call.data["path"].strip("/")
         payload = call.data.get("payload")

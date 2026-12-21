@@ -4,12 +4,12 @@ import respx
 import pytest
 from http import HTTPStatus
 from homeassistant.core import HomeAssistant
-from custom_components.hikvision_next.isapi.const import EVENT_PIR
+from custom_components.hik_assistant.isapi.const import EVENT_PIR
 from homeassistant.components.switch import DOMAIN as SWITCH_DOMAIN
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 import homeassistant.helpers.entity_registry as er
-from custom_components.hikvision_next.hikvision_device import HikvisionDevice
-from custom_components.hikvision_next.notifications import EventNotificationsView
+from custom_components.hik_assistant.hikvision_device import HikvisionDevice
+from custom_components.hik_assistant.notifications import EventNotificationsView
 from tests.test_notifications import mock_event_notification
 from tests.conftest import TEST_HOST
 from homeassistant.const import (
@@ -27,8 +27,8 @@ async def test_pir_entities(
     """Test PIR entities creation """
 
     entities = [
-        "binary_sensor.ds_2cd2443g0_iw00000000aawre00000000_1_pir",
-        "switch.ds_2cd2443g0_iw00000000aawre00000000_1_pir"
+        "binary_sensor.hik_assistant_ds_2cd2443g0_iw00000000aawre00000000_1_pir",
+        "switch.hik_assistant_ds_2cd2443g0_iw00000000aawre00000000_1_pir"
     ]
 
     entity_registry = er.async_get(hass)
@@ -43,7 +43,7 @@ async def test_pir_alert(
 ) -> None:
     """Test incoming PIR alarm."""
 
-    entity_id = "binary_sensor.ds_2cd2443g0_iw00000000aawre00000000_1_pir"
+    entity_id = "binary_sensor.hik_assistant_ds_2cd2443g0_iw00000000aawre00000000_1_pir"
     assert (sensor := hass.states.get(entity_id))
     assert sensor.state == STATE_OFF
 
@@ -60,7 +60,7 @@ async def test_pir_alert(
 async def test_pir_switch(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
     """Test PIR switch."""
 
-    entity_id = "switch.ds_2cd2443g0_iw00000000aawre00000000_1_pir"
+    entity_id = "switch.hik_assistant_ds_2cd2443g0_iw00000000aawre00000000_1_pir"
     assert (switch := hass.states.get(entity_id))
     assert switch.state == STATE_ON
 

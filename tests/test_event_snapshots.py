@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from custom_components.hikvision_next import event_snapshots as snapshots
+from custom_components.hik_assistant import event_snapshots as snapshots
 
 
 class FakeStore:

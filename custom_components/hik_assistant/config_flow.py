@@ -1,4 +1,4 @@
-"""Config flow for hikvision_next integration."""
+"""Config flow for hik_assistant integration."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ class HikvisionConfigFlow(ConfigFlow, domain=DOMAIN):
                 vol.Optional(CONF_VERIFY_SSL, default=True): bool,
                 vol.Required(CONF_USERNAME): str,
                 vol.Required(CONF_PASSWORD): str,
-                vol.Required(CONF_SET_ALARM_SERVER, default=True): bool,
+                vol.Required(CONF_SET_ALARM_SERVER, default=False): bool,
                 vol.Required(CONF_ALARM_SERVER_HOST): str,
                 vol.Optional(RTSP_PORT_FORCED): vol.And(int, vol.Range(min=1)),
             }
