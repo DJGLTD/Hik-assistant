@@ -4,6 +4,43 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 
+test("unchanged event refreshes leave the history untouched", async () => {
+  const {panel} = setup();
+  panel.viewer = {hidden:false};
+  panel.viewerHistory = {entry:"nvr", channel:1, floor:0, rows:new Map(), events:new Map()};
+  const event = {time:"2026-01-01T12:00:00Z", type:"VMD", image:{previewToken:"old"}};
+  panel.viewerHistory.events.set(panel.viewerEventKey(event), event);
+  let renders = 0;
+  panel.renderHistory = () => renders++;
+  panel.api = async () => ({result:[{...event, image:{previewToken:"new"}}], accessSignature:"new"});
+  await panel.fetchViewerEvents("nvr", 1, true, new AbortController().signal);
+  assert.equal(renders, 0);
+  assert.equal(panel.accessSignature, "new");
+  panel.api = async () => ({result:[{...event, type:"peopleDetection"}]});
+  await panel.fetchViewerEvents("nvr", 1, true, new AbortController().signal);
+  assert.equal(renders, 1);
+});
+
+test("thumbnail requests are bounded and detached images are skipped", async () => {
+  const {panel} = setup();
+  panel.isConnected = true;
+  let active = 0, peak = 0;
+  const releases = [];
+  panel.fetchImage = async () => {
+    active++; peak = Math.max(peak, active);
+    await new Promise(resolve => releases.push(resolve));
+    active--;
+  };
+  const requests = Array.from({length:8}, () => panel.loadImage({isConnected:true}, "token"));
+  requests.push(panel.loadImage({isConnected:false}, "unused"));
+  assert.equal(peak, 4);
+  releases.splice(0).forEach(resolve => resolve());
+  await new Promise(resolve => setImmediate(resolve));
+  releases.splice(0).forEach(resolve => resolve());
+  await Promise.all(requests);
+  assert.equal(peak, 4);
+});
+
 test("quality controls reflect the selected stream and audio metadata", () => {
   const {panel} = setup();
   const labels = [];

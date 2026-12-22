@@ -76,6 +76,18 @@ def test_history_is_optional_and_filtered():
     assert len(history_events(hass, 1700000050, 1700000200)) == 1
 
 
+def test_linked_history_skips_unpaired_cameras_and_shares_snapshot(monkeypatch):
+    monkeypatch.setattr("custom_components.hik_assistant.access_events.Store", lambda *args: None)
+    frames = AccessFrames(SimpleNamespace(), None)
+    frames.history = Mock(return_value=[normalize_event(raw()), normalize_event(raw(_key="later", _t=1700000100))])
+    links = [{"device": "door", "entry": "nvr", "channel": 2}]
+    assert frames.linked_history(links, "nvr", 1) == []
+    frames.history.assert_not_called()
+    assert len(frames.linked_history(links, "nvr", 2, 1700000050, 1700000200)) == 1
+    assert len(frames.linked_history(links, "nvr", 2)) == 2
+    frames.history.assert_called_once()
+
+
 def test_links_require_matching_device_camera_category_and_type():
     events = [normalize_event(raw())]
     link = {"device": "door", "entry": "nvr", "channel": 2, "category": "access", "type": "Card"}

@@ -1735,16 +1735,27 @@ class HikAssistantPanel extends HTMLElement {
     }
     const history = this.viewerHistory;
     if (history.entry !== entry || history.channel !== channel) return;
+    let changed = !history.rows;
     // Keep previously loaded pages when refreshing the newest page.
-    for (const [key, event] of history.events) if (Date.parse(event.time) < history.floor) history.events.delete(key);
+    for (const [key, event] of history.events) {
+      if (Date.parse(event.time) < history.floor) { history.events.delete(key); changed = true; }
+    }
     for (const event of data.result || []) {
       const key = this.viewerEventKey(event);
+      const previous = history.events.get(key);
+      if (!previous || this.viewerEventShape(previous) !== this.viewerEventShape(event)) changed = true;
       history.events.set(key, event);
       // Refresh expiring tokens for thumbnails that have not entered view yet.
       const image = history.rows?.get(key)?.row.querySelector("img[data-token]");
       if (image && event.image?.previewToken) image.dataset.token = event.image.previewToken;
     }
-    this.renderHistory(history, data.accessSignature);
+    this.accessSignature = data.accessSignature;
+    // Polls normally return the same events. Avoid sorting the entire retained
+    // history, rebuilding observers and touching the DOM in that case.
+    if (changed) this.renderHistory(history, data.accessSignature);
+  }
+  viewerEventShape(event) {
+    return JSON.stringify([event.time, event.type, event.deviceName, !!event.image?.previewToken]);
   }
   viewerEventKey(event) {
     return event.accessEventId || JSON.stringify([event.time, event.type, event.source || ""]);
@@ -1791,7 +1802,7 @@ class HikAssistantPanel extends HTMLElement {
     let cursor = this.eventList.firstElementChild;
     for (const event of events) {
       const key = this.viewerEventKey(event);
-      const shape = JSON.stringify([event.time, event.type, event.deviceName, !!event.image?.previewToken]);
+      const shape = this.viewerEventShape(event);
       let item = history.rows.get(key);
       if (item && item.shape !== shape) {
         const img = item.row.querySelector("img");
@@ -2768,12 +2779,36 @@ class HikAssistantPanel extends HTMLElement {
       while (current() && next < jobs.length) await jobs[next++]();
     }));
   }
-  async loadImage(img, token, kind = "image") {
+  loadImage(img, token, kind = "image") {
+    // Intersection callbacks can arrive in large batches when scrolling.
+    // Limit concurrent thumbnail requests so media and controls stay responsive.
+    if (img.hikImageRequest) return img.hikImageRequest;
+    this.imageQueue ||= [];
+    img.hikImageRequest = new Promise(resolve => {
+      this.imageQueue.push({img, token, kind, resolve});
+      this.drainImageQueue();
+    });
+    return img.hikImageRequest;
+  }
+  drainImageQueue() {
+    while ((this.imageActive || 0) < 4 && this.imageQueue?.length) {
+      const {img, token, kind, resolve} = this.imageQueue.shift();
+      if (!this.isConnected || !img.isConnected) { resolve(); continue; }
+      this.imageActive = (this.imageActive || 0) + 1;
+      this.fetchImage(img, token, kind).finally(() => {
+        this.imageActive--; resolve(); this.drainImageQueue();
+      });
+    }
+  }
+  async fetchImage(img, token, kind) {
     try {
       const response = await this._hass.fetchWithAuth("/api/hik_assistant/explorer/" + kind + "/" + token);
       if (!response.ok) { img.remove(); return; }
-      const url = URL.createObjectURL(await response.blob());
+      const blob = await response.blob();
+      if (!img.isConnected) return;
+      const url = URL.createObjectURL(blob);
       img.onload = () => URL.revokeObjectURL(url);
+      img.onerror = () => URL.revokeObjectURL(url);
       img.src = url;
     } catch (_) {}
   }
@@ -2834,10 +2869,16 @@ class HikAssistantPanel extends HTMLElement {
     if (!forceHls && (customElements.get("hik-assistant-realtime") || window.loadCardHelpers) &&
         this._hass?.connection && window.RTCPeerConnection) {
       try {
-        await this.ensureNativePlayer();
-        if (attempt !== this.liveAttempt) return;
-        const session = await this.api("native_live", selection);
+        // Initialize the frontend player while the recorder opens the session.
+        // Collect both outcomes so a failed player cannot leak a session.
+        const [playerReady, opened] = await Promise.allSettled([
+          this.ensureNativePlayer(), this.api("native_live", selection)
+        ]);
+        if (opened.status === "rejected") throw opened.reason;
+        const session = opened.value;
         token = session.token;
+        if (playerReady.status === "rejected") throw playerReady.reason;
+        if (attempt !== this.liveAttempt) throw new Error("Camera selection changed");
         const caps = await this.cameraCapabilities(session.entity_id);
         if (attempt !== this.liveAttempt || !this._hass.states[session.entity_id]
             || !caps.frontend_stream_types?.includes("web_rtc")) throw new Error("WebRTC unavailable");
@@ -3493,6 +3534,8 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    for (const item of this.imageQueue || []) item.resolve();
+    this.imageQueue = [];
     this.cancelViewerHistoryRequest();
     this.plateSearchController?.abort();
     this.cancelTileLoads();

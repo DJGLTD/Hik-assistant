@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import hashlib
 import logging
 import math
+from time import monotonic
 
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
@@ -104,6 +105,8 @@ class AccessFrames:
         self.pending = {}
         self.notification_seen = {}
         self.notification_links = set()
+        self._history_cache = None
+        self._history_cached_at = 0
 
     async def setup(self):
         self.frames = await self.store.async_load() or {}
@@ -117,6 +120,20 @@ class AccessFrames:
                   and (end is None or event["stamp"] <= end)}
         events.update({event["id"]: event for event in history_events(self.hass, start, end)})
         return list(events.values())
+
+    def linked_history(self, links, entry, channel, start=None, end=None):
+        """Share a short-lived history snapshot across dashboard viewers."""
+        links = [link for link in links if link.get("entry") == entry and link.get("channel") == channel]
+        if not links:
+            return []
+        now = monotonic()
+        if self._history_cache is None or now - self._history_cached_at >= 2:
+            self._history_cache = self.history()
+            self._history_cached_at = now
+        events = (event for event in self._history_cache
+                  if (start is None or event["stamp"] >= start)
+                  and (end is None or event["stamp"] <= end))
+        return linked_events(events, links, entry, channel)
 
     def _archive(self, events, links, timestamp):
         """Retain only explicitly paired events within the retention window."""
@@ -135,6 +152,7 @@ class AccessFrames:
                                    reverse=True)[:MAX_EVENTS])
         if retained != self.events:
             self.events = retained
+            self._history_cache = None
             self.event_store.async_delay_save(lambda: self.events, 5)
 
     @staticmethod

@@ -95,6 +95,12 @@ The fixture exercises the frontend with synthetic streams and responses. Real NV
 
 The existing backend and API contracts remain unchanged. This branch can be reverted independently of the production installation.
 
+### Dashboard responsiveness
+
+Unchanged event refreshes preserve the rendered history without sorting or rebuilding its observers. Visible thumbnail downloads run with up to four concurrent requests. Native player initialization overlaps recorder session creation. Linked access history shares a two-second snapshot across viewers and skips history scanning for unpaired cameras. Permissions are still checked for each request.
+
+These changes reduce dashboard work and request contention. Stream startup still depends on recorder negotiation and network conditions. The isolated browser tests use synthetic footage and do not establish physical recorder latency.
+
 ## Changed areas
 
 - `frontend/panel.js` provides the responsive workspace, controls and timeline interactions.

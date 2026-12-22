@@ -1650,14 +1650,13 @@ class ExplorerView(HomeAssistantView):
                         or session["channel"] != channel):
                     raise web.HTTPForbidden()
                 if action == "access_revision":
-                    from .access_events import access_signature, linked_events
+                    from .access_events import access_signature
                     now = datetime.now(UTC).timestamp()
-                    matches = linked_events(ex.access_frames.history(now - 172800, now),
-                                            ex.data["access_links"], entry.entry_id, channel)
+                    matches = ex.access_frames.linked_history(ex.data["access_links"], entry.entry_id, channel,
+                                                              now - 172800, now)
                     return web.json_response({"signature": access_signature(matches)})
             if action == "access_frame":
-                from .access_events import linked_events
-                matches = linked_events(ex.access_frames.history(), ex.data["access_links"], entry.entry_id, channel)
+                matches = ex.access_frames.linked_history(ex.data["access_links"], entry.entry_id, channel)
                 event = next((e for e in matches if e["id"] == body.get("eventId")), None)
                 if not event:
                     raise web.HTTPNotFound()
@@ -1879,9 +1878,9 @@ class ExplorerView(HomeAssistantView):
                     "started_at": datetime.now(UTC).isoformat(), "search": search_record,
                 }
             if action in ("events", "viewer_events", "access_events"):
-                from .access_events import access_signature, linked_events
-                linked = linked_events(ex.access_frames.history(start.timestamp(), end.timestamp()),
-                                       ex.data["access_links"], entry.entry_id, channel)
+                from .access_events import access_signature
+                linked = ex.access_frames.linked_history(ex.data["access_links"], entry.entry_id, channel,
+                                                        start.timestamp(), end.timestamp())
                 result = []
                 next_page = None
                 if action in ("events", "viewer_events"):
