@@ -2,6 +2,31 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("activity history shows search terms and viewing session identifiers", async ({page}, info) => {
+  await configureFixture(page);
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action !== "audit_page") return route.continue();
+    return route.fulfill({json:{total:2, records:[
+      {time:"2026-12-21T12:00:00Z", name:"Alex", entry:"rec", channel:1, action:"seek",
+       search:{type:"seek", text:"red delivery van", start:"2026-12-21T10:00:00Z",
+         end:"2026-12-21T11:00:00Z", purpose:"Gate review"}},
+      {time:"2026-12-21T12:01:00Z", name:"Alex", entry:"rec", channel:1, action:"watch_end",
+       detail:"live · Monitoring · 10s viewed", session:{id:"12345678-aaaa", reason:"heartbeat_timeout"}}
+    ]}});
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Settings", exact:true}).click();
+  await page.getByRole("button", {name:"Load settings and activity"}).click();
+  await expect(page.getByText(/red delivery van.*Gate review/)).toBeVisible();
+  await expect(page.getByText(/Session 12345678.*Ended: heartbeat timeout/)).toBeVisible();
+  if (process.env.CAPTURE_UI === "1" && info.project.name !== "tablet") {
+    await page.locator(".table-wrap").screenshot({
+      path:path.join("docs/ui/screenshots", `ha-activity-history-${info.project.name}.png`)
+    });
+  }
+});
+
 test("AcuSeek loads recorder examples automatically and retries failures", async ({page}) => {
   await configureFixture(page);
   let attempts = 0;

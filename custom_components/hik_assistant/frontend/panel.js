@@ -349,6 +349,14 @@ class HikAssistantPanel extends HTMLElement {
       .search-modes button[aria-pressed=true] { background:var(--hik-soft) }
       .tool-container > section,.tool-container > div > section { margin-top:0 }
       @media(max-width:700px) {
+        .activity-table thead { display:none }
+        .activity-table,.activity-table tbody { display:block }
+        .activity-table tr { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+          gap:5px 12px; padding:12px 0; border-bottom:1px solid var(--hik-line) }
+        .activity-table td { display:block; padding:0; border:0; overflow-wrap:anywhere; font-size:13px }
+        .activity-table td::before { content:attr(data-label); display:block; color:var(--hik-muted);
+          font-size:11px; font-weight:600; margin-bottom:2px }
+        .activity-table td:last-child { grid-column:1 / -1 }
         main { padding:16px 12px max(24px,env(safe-area-inset-bottom)) }
         .workspace-header { margin-bottom:16px; align-items:flex-start }
         .workspace-mark { width:40px; height:40px; border-radius:11px }
@@ -2735,7 +2743,7 @@ class HikAssistantPanel extends HTMLElement {
     });
     this.auditSummary = this.el("p", "", section);
     const wrap = this.el("div", undefined, section); wrap.className = "table-wrap";
-    this.auditTable = this.el("table", undefined, wrap);
+    this.auditTable = this.el("table", undefined, wrap); this.auditTable.className = "activity-table";
   }
   cameraName(entry, channel) {
     return this.activityCameras?.find(c => c.key === `${entry}:${channel}`)?.name || `${entry} / ${channel}`;
@@ -2769,13 +2777,21 @@ class HikAssistantPanel extends HTMLElement {
     if (!active.length) this.el("p", "No active viewing sessions.", this.activeViewers);
     for (const s of active) this.el("p", [s.user, s.camera_name || this.cameraName(s.entry, s.channel),
       s.playing ? "Playing" : "Paused or loading", s.started, s.viewing,
+      s.session_id ? `Session ${s.session_id.slice(0, 8)}` : "",
       s.position ? `Last position ${new Date(s.position).toLocaleString()}` : ""].filter(Boolean).join(" · "), this.activeViewers);
   }
   renderActiveSearches(searches) {
     this.activeSearches.replaceChildren();
     if (!searches.length) this.el("p", "No active background searches.", this.activeSearches);
     for (const s of searches) this.el("p", [s.user, s.permission, (s.camera_names || []).join(", "),
-      s.started, s.detail].filter(Boolean).join(" · "), this.activeSearches);
+      s.started, this.searchAuditSummary(s.search) || s.detail].filter(Boolean).join(" · "), this.activeSearches);
+  }
+  searchAuditSummary(search) {
+    if (!search) return "";
+    return [search.type, search.text, search.plate ? `Plate ${search.plate}` : "",
+      search.target_type ? `${search.target_type} ${search.target_id || ""}` : "",
+      `${new Date(search.start).toLocaleString()} – ${new Date(search.end).toLocaleString()}`,
+      search.purpose].filter(Boolean).join(" · ");
   }
   async loadActivity() {
     const data = await this.api("audit_page", {offset:this.auditOffset, limit:100, query:this.auditQuery.value});
@@ -2787,8 +2803,14 @@ class HikAssistantPanel extends HTMLElement {
     const body = this.el("tbody", undefined, this.auditTable);
     for (const r of data.records) {
       const row = this.el("tr", undefined, body);
-      for (const value of [r.time, r.name || r.user, this.cameraName(r.entry, r.channel), r.action, r.detail])
-        this.el("td", value || "", row);
+      const details = [this.searchAuditSummary(r.search) || r.detail, r.session?.id ? `Session ${r.session.id.slice(0, 8)}` : "",
+        r.session?.reason ? `Ended: ${r.session.reason.replaceAll("_", " ")}` : ""].filter(Boolean).join(" · ");
+      const time = new Date(r.time);
+      const action = String(r.action || "").replaceAll("_", " ").replace(/^./, c => c.toUpperCase());
+      const values = [Number.isFinite(time.getTime()) ? time.toLocaleString() : r.time,
+        r.name || r.user, this.cameraName(r.entry, r.channel), action, details];
+      for (const [i, value] of values.entries())
+        this.el("td", value || "", row).dataset.label = ["Time", "User", "Camera", "Action", "Details"][i];
     }
   }
   disconnectedCallback() {

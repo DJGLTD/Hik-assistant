@@ -46,6 +46,17 @@ PREVIEW_INTERVAL = 3600
 SEARCH_RESULT_LIMIT = 5000
 
 
+def search_audit(action, body, start, end, channels, image_ref=None):
+    """Keep searchable request fields independent of the short display summary."""
+    target = (image_ref or {}).get("target") or {}
+    return {"id": str(uuid4()), "type": action, "start": start.isoformat(), "end": end.isoformat(),
+            "channels": list(channels), "text": str(body.get("text") or "")[:512] if action == "seek" else "",
+            "plate": str(body.get("plate") or "")[:32] if action == "plates" else "",
+            "target_type": str(target.get("type") or "")[:64],
+            "target_id": str(target.get("imageUUID") or "")[:100],
+            "purpose": str(body.get("purpose") or "")[:128]}
+
+
 def ptz_payload(pan=0, tilt=0, zoom=0):
     """Build an ISAPI continuous movement command."""
     root = ET.Element("PTZData", version="2.0", xmlns=NAMESPACE)
@@ -924,7 +935,7 @@ class Explorer:
         self.store.async_delay_save(lambda: self.data, 1)
 
     def start_search(self, user, factory, entry, channel, channels, permission, target=None, source=None,
-                     address=None, detail=""):
+                     address=None, detail="", audit_search=None):
         """Start a search with the permission scopes needed to retrieve it."""
         scopes = [(entry, c, permission) for c in channels]
         if source:
@@ -934,7 +945,7 @@ class Explorer:
         return self.search_jobs.start(user.id, factory, {
             "entry": entry, "channel": channel, "channels": channels,
             "permission": permission, "target": target, "scopes": scopes, "user": user, "address": address,
-            "detail": str(detail)[:512], "started_at": datetime.now(UTC).isoformat(),
+            "detail": str(detail)[:512], "search": audit_search, "started_at": datetime.now(UTC).isoformat(),
         })
 
     def recheck_sessions(self):
@@ -951,15 +962,19 @@ class Explorer:
                              session.get("address"), session["entry"]):
                 del self.active[token]
                 self.close_stream(session["worker"])
-                self.audit(session["user"], "watch_revoked", session["entry"], session["channel"],
-                           self.watch_detail(session))
+                self.audit_watch(session, "watch_revoked", reason="permission_changed")
 
-    def audit(self, user, action, entry, channel, detail=""):
-        self.data["audit"].append({
+    def audit(self, user, action, entry, channel, detail="", *, session=None, search=None):
+        record = {
             "time": datetime.now(UTC).isoformat(), "user": user.id,
             "name": user.name, "action": action, "entry": entry,
             "channel": channel, "detail": str(detail)[:256],
-        })
+        }
+        if session is not None:
+            record["session"] = session
+        if search is not None:
+            record["search"] = search
+        self.data["audit"].append(record)
         limit = self.data.get("policy", {}).get("audit_limit", DEFAULT_AUDIT_LIMIT)
         self.data["audit"] = self.data["audit"][-limit:]
         self.save()
@@ -979,15 +994,35 @@ class Explorer:
             if monotonic() - session["seen"] > 30:
                 del self.active[token]
                 self.close_stream(session["worker"])
-                self.audit(session["user"], "watch_end", session["entry"], session["channel"],
-                           self.watch_detail(session))
+                self.audit_watch(session, "watch_end", reason="heartbeat_timeout", at=session["seen"])
 
     @staticmethod
-    def watch_detail(session):
+    def session_audit(session, *, at=None, reason=None):
+        """Describe a viewing session without exposing its access token."""
+        at = monotonic() if at is None else at
+        seconds = session.get("played_seconds", 0)
+        if session.get("playing_since") is not None:
+            seconds += max(0, at - session["playing_since"])
+        started = session.get("started_at")
+        until = None
+        if started and "started" in session:
+            until = (datetime.fromisoformat(started) +
+                     timedelta(seconds=max(0, at - session["started"]))).isoformat()
+        return {"id": session.get("audit_id"), "kind": session["kind"],
+                "purpose": session.get("purpose"), "media": session.get("media"),
+                "position": session.get("position"), "started": started,
+                "observed_until": until, "viewed_seconds": int(seconds), "reason": reason}
+
+    def audit_watch(self, session, action, *, reason=None, at=None):
+        self.audit(session["user"], action, session["entry"], session["channel"],
+                   self.watch_detail(session, at=at), session=self.session_audit(session, at=at, reason=reason))
+
+    @staticmethod
+    def watch_detail(session, *, at=None):
         """Describe a viewing session in the activity history."""
         seconds = session.get("played_seconds", 0)
         if session.get("playing_since") is not None:
-            seconds += monotonic() - session["playing_since"]
+            seconds += max(0, (monotonic() if at is None else at) - session["playing_since"])
         media = f' · {session["media"]}' if session.get("media") else ""
         position = f' · Position {session["position"]}' if session.get("position") else ""
         return f'{session["kind"]} · {session["purpose"]}{media}{position} · {int(seconds)}s viewed'
@@ -997,11 +1032,11 @@ class Explorer:
         since = session.get("playing_since")
         if playing and since is None:
             session["playing_since"] = monotonic()
-            self.audit(session["user"], "watch_resume", session["entry"], session["channel"], self.watch_detail(session))
+            self.audit_watch(session, "watch_resume")
         elif not playing and since is not None:
             session["played_seconds"] += monotonic() - since
             session["playing_since"] = None
-            self.audit(session["user"], "watch_pause", session["entry"], session["channel"], self.watch_detail(session))
+            self.audit_watch(session, "watch_pause")
 
     def active_viewers(self):
         """Return the current authenticated panel sessions for the administrator monitor."""
@@ -1014,6 +1049,7 @@ class Explorer:
             viewers.append({"user": session["user"].name, "entry": session["entry"],
                             "channel": session["channel"], "camera_name": camera.name if camera else None,
                             "kind": session["kind"], "purpose": session["purpose"],
+                            "session_id": session.get("audit_id"),
                             "started": session["started_at"], "position": session.get("position"),
                             "playing": session.get("playing_since") is not None,
                             "viewing": self.watch_detail(session)})
@@ -1031,7 +1067,7 @@ class Explorer:
             searches.append({"user": job["user"].name, "entry": job["entry"], "channels": job["channels"],
                              "camera_names": [c.name if c else str(n) for c, n in zip(cameras, job["channels"])],
                              "permission": job["permission"], "detail": job.get("detail", ""),
-                             "started": job.get("started_at")})
+                             "started": job.get("started_at"), "search": job.get("search")})
         return searches
 
     def close_stream(self, worker):
@@ -1056,12 +1092,12 @@ class Explorer:
             if session["entry"] == entry:
                 del self.active[token]
                 self.close_stream(session["worker"])
-                self.audit(session["user"], "watch_end", entry, session["channel"], self.watch_detail(session))
+                self.audit_watch(session, "watch_end", reason="recorder_unloaded")
 
     def watch(self, user, entry, channel, kind, worker, purpose="", media="", playback_range=None, position=None, address=None):
         token = str(uuid4())
         purpose = str(purpose or "").strip()[:128] or ("Live monitoring" if kind == "live" else "Recording review")
-        self.active[token] = {"user": user, "entry": entry, "channel": channel,
+        self.active[token] = {"user": user, "entry": entry, "channel": channel, "audit_id": str(uuid4()),
                               "kind": kind, "seen": monotonic(), "started": monotonic(),
                               "playing_since": None, "played_seconds": 0,
                               "started_at": datetime.now(UTC).isoformat(), "purpose": purpose,
@@ -1069,7 +1105,8 @@ class Explorer:
                               "playback_range": playback_range, "position": position.isoformat() if position else None,
                               "address": address}
         self.audit(user, "watch_start", entry, channel, f"{kind} · {purpose}" + (f" · {media}" if media else "")
-                   + (f" · Position {position.isoformat()}" if position else ""))
+                   + (f" · Position {position.isoformat()}" if position else ""),
+                   session=self.session_audit(self.active[token]))
         from homeassistant.helpers.event import async_call_later
 
         @callback
@@ -1183,7 +1220,7 @@ class Explorer:
             raise ValueError("Playback position is outside the session")
         session["position"] = moment.isoformat()
         self.audit(user, "watch_seek", session["entry"], session["channel"],
-                   f"{moment.isoformat()} · {session['purpose']}")
+                   f"{moment.isoformat()} · {session['purpose']}", session=Explorer.session_audit(session))
 
     @staticmethod
     def report_position(session, timestamp):
@@ -1355,7 +1392,7 @@ class ExplorerView(HomeAssistantView):
                 if action == "watch_end":
                     del ex.active[token]
                     ex.close_stream(session["worker"])
-                    ex.audit(user, "watch_end", session["entry"], session["channel"], ex.watch_detail(session))
+                    ex.audit_watch(session, "watch_end", reason="closed")
                 else:
                     permission = "live" if session["kind"] == "live" else "playback"
                     if not permitted(ex.data["policy"], user, session["channel"], permission,
@@ -1687,15 +1724,19 @@ class ExplorerView(HomeAssistantView):
             if purpose := str(body.get("purpose") or "").strip()[:128]:
                 detail = f"{detail} · {purpose}"
             search_detail = detail
+            search_record = None
+            if action in ("seek", "search", "plates"):
+                image_ref = ex.images.get(body.get("imageToken")) if action == "search" else None
+                search_record = search_audit(action, body, start, end, channels, image_ref)
             if action != "viewer_events":
                 for selected in channels:
-                    ex.audit(user, action, entry.entry_id, selected, detail)
+                    ex.audit(user, action, entry.entry_id, selected, detail, search=search_record)
             if action in ("plates", "seek", "search"):
                 monitor_token = str(uuid4())
                 ex.foreground_searches[monitor_token] = {
                     "user": user, "entry": entry.entry_id, "channels": channels,
                     "permission": permission, "detail": search_detail[:512],
-                    "started_at": datetime.now(UTC).isoformat(),
+                    "started_at": datetime.now(UTC).isoformat(), "search": search_record,
                 }
             if action in ("events", "viewer_events", "access_events"):
                 from .access_events import access_signature, linked_events
@@ -1829,7 +1870,7 @@ class ExplorerView(HomeAssistantView):
                 if body.get("background") is True:
                     token = ex.start_search(user, lambda: text_search(device, payload, similarity),
                                             entry.entry_id, channel, channels, permission,
-                                            address=policy_address(request), detail=search_detail)
+                                            address=policy_address(request), detail=search_detail, audit_search=search_record)
                     return web.json_response({"status": "running", "token": token})
                 result = await text_search(device, payload, similarity)
             elif action == "search":
@@ -1851,7 +1892,7 @@ class ExplorerView(HomeAssistantView):
                 if body.get("background") is True:
                     token = ex.start_search(user, lambda: picture_search(device, ref, channels, start, end, similarity),
                                             entry.entry_id, channel, channels, permission, ref.get("target"), ref,
-                                            address=policy_address(request), detail=search_detail)
+                                            address=policy_address(request), detail=search_detail, audit_search=search_record)
                     return web.json_response({"status": "running", "token": token})
                 result = await picture_search(device, ref, channels, start, end, similarity)
             else:

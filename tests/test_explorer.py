@@ -158,7 +158,8 @@ def test_buffered_seek_audit_checks_owner_permission_and_range():
     explorer.Explorer.record_seek(ex, user, "token", "192.168.1.5", "2026-01-01T12:03:00Z")
     assert session["position"] == "2026-01-01T12:03:00+00:00"
     ex.audit.assert_called_once_with(user, "watch_seek", "rec", 1,
-                                     "2026-01-01T12:03:00+00:00 · Incident review")
+                                     "2026-01-01T12:03:00+00:00 · Incident review",
+                                     session=explorer.Explorer.session_audit(session))
     with pytest.raises(explorer.web.HTTPForbidden):
         explorer.Explorer.record_seek(ex, SimpleNamespace(id="bob", is_admin=True), "token",
                                       "192.168.1.5", start.isoformat())
@@ -1016,6 +1017,33 @@ def test_watch_activity_excludes_paused_time(monkeypatch):
         "watch_start", "watch_resume", "watch_pause", "watch_resume", "watch_pause"]
 
 
+def test_viewing_audit_correlates_sessions_and_caps_timeout_at_last_observation(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(explorer, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(explorer, "Store", Mock())
+    monkeypatch.setattr("homeassistant.helpers.event.async_call_later", Mock())
+    ex = explorer.Explorer(None)
+    ex.audit = Mock()
+    ex.close_stream = Mock()
+    user = SimpleNamespace(id="alice", name="Alice")
+    token = ex.watch(user, "rec", 1, "live", object(), "Monitoring")
+    session = ex.active[token]
+    ex.watch_activity(session, True)
+    clock[0] = 110
+    session["seen"] = clock[0]
+    clock[0] = 145
+    ex.prune()
+    records = [call.kwargs["session"] for call in ex.audit.call_args_list]
+    assert len({r["id"] for r in records}) == 1
+    assert records[0]["id"] != token
+    assert records[-1]["reason"] == "heartbeat_timeout"
+    assert records[-1]["viewed_seconds"] == 10
+    assert (parse_time(records[-1]["observed_until"]) -
+            parse_time(records[-1]["started"])).total_seconds() == 10
+    assert not ex.active
+    ex.close_stream.assert_called_once()
+
+
 def test_recording_activity_identifies_media_range(monkeypatch):
     monkeypatch.setattr(explorer, "Store", Mock())
     monkeypatch.setattr("homeassistant.helpers.event.async_call_later", Mock())
@@ -1041,6 +1069,29 @@ def test_activity_history_search_pagination_and_retention(monkeypatch):
     assert len(page["records"]) == 100
     assert all(r["name"] == "Alice" for r in page["records"])
     assert ex.audit_page("gate", 0, 10)["total"] == 1
+
+
+def test_search_audit_preserves_query_and_range_beyond_display_summary(monkeypatch):
+    monkeypatch.setattr(explorer, "Store", Mock())
+    ex = explorer.Explorer(None)
+    ex.save = Mock()
+    ex.data = {"policy": {}, "audit": []}
+    start = parse_time("2026-01-01T12:00:00Z")
+    end = parse_time("2026-01-01T13:00:00Z")
+    search = explorer.search_audit("seek", {"text": "red delivery van", "purpose": "Gate review"},
+                                   start, end, [1, 2])
+    user = SimpleNamespace(id="alice", name="Alice")
+    for channel in (1, 2):
+        ex.audit(user, "seek", "rec", channel, "x" * 300, search=search)
+    assert ex.audit_page("red delivery van", 0, 10)["total"] == 2
+    assert ex.data["audit"][0]["search"]["id"] == ex.data["audit"][1]["search"]["id"]
+    assert ex.data["audit"][0]["search"]["start"] == start.isoformat()
+    assert ex.data["audit"][0]["search"]["purpose"] == "Gate review"
+    plate = explorer.search_audit("plates", {"plate": "AB12 CDE"}, start, end, [1])
+    assert plate["plate"] == "AB12 CDE"
+    target = explorer.search_audit("search", {}, start, end, [1], {"target": {
+        "type": "human", "imageUUID": "image-id"}})
+    assert target["target_id"] == "image-id"
 
 
 async def test_picture_search_reports_device_error_and_cleans_up():
