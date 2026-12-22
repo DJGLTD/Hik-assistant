@@ -77,3 +77,12 @@ readback still require an explicitly chosen plate and group. The integration
 checks the entire returned list after an import and does not retry uncertain writes.
 Hikvision documents the recorder-wide GET and PUT workflow in its
 [ANPR integration guide](https://www.hikvisioneurope.com/eu/portal/portal/Technology%20Partner%20Program/02-Solutioins%20of%20Hikvision%20product%20integration/ANPR%20Camera%20Integration%20Solution%20for%207%20series.pdf).
+
+# Incoming event timestamps
+
+Alerts with an explicit UTC offset retain their device time. Offset-free timestamps
+are interpreted in the Home Assistant timezone. Configure the recorder and Home
+Assistant to the same timezone when the recorder omits its offset. Ambiguous or
+nonexistent daylight-saving times cannot be matched safely to a recording.
+Invalid or missing times do not trigger recorded-frame or clip extraction. ANPR
+history retains the receipt time with `time_source: received` in this case.

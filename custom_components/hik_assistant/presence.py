@@ -185,16 +185,18 @@ def setup_presence(hass, entry, device):
         live_path = "/hik-assistant?" + urlencode({"entry": entry.entry_id, "channel": channel or 0, "view": "live"})
         playback_path = path + "&view=playback"
         def alert_actions(event_path):
-            return [{"action": "URI", "title": "Play event", "uri": event_path},
-                    {"action": "URI", "title": "Live view", "uri": live_path}]
+            return ([{"action": "URI", "title": "Play event", "uri": event_path}]
+                    if event.data.get("time") else []) + [
+                        {"action": "URI", "title": "Live view", "uri": live_path}]
         try:
             event_time = dt_util.as_local(datetime.fromisoformat(stamp.replace("Z", "+00:00"))).strftime("%Y-%m-%d %H:%M:%S")
         except (TypeError, ValueError, AttributeError):
             event_time = ""
         group, tag = notification_identity(entry.entry_id, channel, event.data, stamp)
+        destination = playback_path if event.data.get("time") else live_path
         data = {"group": group, "tag": tag,
                 **({"subtitle": event_time} if event_time else {}),
-                "url": playback_path, "clickAction": playback_path,
+                "url": destination, "clickAction": destination,
                 "actions": alert_actions(playback_path)}
         explorer = hass.data.get(f"{entry.domain}_explorer") if camera and camera.streams else None
         needs_frame = False

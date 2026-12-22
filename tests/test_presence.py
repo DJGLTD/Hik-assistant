@@ -148,6 +148,24 @@ async def test_notification_targets_only_configured_service(presence, service, e
         hass.services.async_call.assert_not_awaited()
 
 
+async def test_notification_without_event_time_only_offers_live_view():
+    hass = SimpleNamespace(
+        states=SimpleNamespace(get=lambda _: SimpleNamespace(state="not_home")),
+        bus=SimpleNamespace(async_listen=Mock(return_value=lambda: None)),
+        services=SimpleNamespace(async_call=AsyncMock()), data={},
+    )
+    entry = SimpleNamespace(entry_id="entry", options={
+        "presence_entities": ["person.a"], "notify_service": "notify.mobile_app_test",
+    }, async_on_unload=Mock())
+    setup_presence(hass, entry, SimpleNamespace(get_camera_by_id=lambda _: None))
+    await hass.bus.async_listen.call_args.args[1](SimpleNamespace(data={
+        "entry_id": "entry", "channel_id": 1, "event_id": "motion",
+    }))
+    data = hass.services.async_call.await_args.args[2]["data"]
+    assert "view=live" in data["url"]
+    assert [action["title"] for action in data["actions"]] == ["Live view"]
+
+
 async def test_notification_frame_uses_matching_recording_channel(monkeypatch):
     """Extract the event frame using only the requested channel."""
     raw = """<root><searchMatchItem><startTime>2026-01-01T11:00:00Z</startTime>
