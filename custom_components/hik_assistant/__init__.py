@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from datetime import timedelta
 import logging
 import traceback
 from homeassistant.util import slugify
@@ -93,8 +92,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) ->
 
     from .explorer import setup_explorer
     await setup_explorer(hass)
-    from .explorer import PREVIEW_INTERVAL
-    from homeassistant.helpers.event import async_track_time_interval
     explorer = hass.data[f"{DOMAIN}_explorer"]
     # Native HA camera entities are outside the panel's per-user policy and audit.
     # Offer an explicit migration for existing installations without breaking cards silently.
@@ -119,23 +116,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) ->
                 registry.async_update_entity(entity.entity_id, hidden_by=None)
         visible_entries.append(entry.entry_id)
         explorer.save()
-    preview_task = None
-
-    async def refresh_previews(_now=None):
-        nonlocal preview_task
-        if preview_task and not preview_task.done():
-            return
-        preview_task = hass.async_create_background_task(
-            explorer.refresh_previews(entry), f"{DOMAIN} camera previews {entry.entry_id}")
-
     def stop_previews():
-        if preview_task:
-            preview_task.cancel()
         explorer.clear_previews(entry.entry_id)
 
-    entry.async_on_unload(async_track_time_interval(hass, refresh_previews, timedelta(seconds=PREVIEW_INTERVAL)))
     entry.async_on_unload(stop_previews)
-    await refresh_previews()
     from .presence import setup_presence
     from .event_capture import setup_event_capture
     setup_event_capture(hass, entry, device, explorer)

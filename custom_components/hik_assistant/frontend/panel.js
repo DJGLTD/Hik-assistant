@@ -999,7 +999,7 @@ class HikAssistantPanel extends HTMLElement {
   tileRefreshDue(tile) {
     const now = Date.now();
     return !tile.denied && (!tile.retryAt || now >= tile.retryAt) &&
-      (!tile.loadedAt || now - tile.loadedAt >= 3600000);
+      (!tile.loadedAt || now - tile.loadedAt >= 60000);
   }
   queueTile(tile) {
     if (!tile || tile.pending || !this.isConnected || this.grid.hidden) return;
@@ -1038,9 +1038,11 @@ class HikAssistantPanel extends HTMLElement {
       if (!tile.tile.isConnected || controller.signal.aborted) return;
       const url = URL.createObjectURL(blob);
       if (tile.url) URL.revokeObjectURL(tile.url);
-      tile.url = url; tile.loadedAt = Date.now(); tile.img.src = url;
+      tile.url = url; tile.img.src = url;
       tile.failures = 0; tile.retryAt = 0;
       const stamp = new Date(response.headers.get("X-Preview-Time"));
+      tile.loadedAt = isNaN(stamp) ? Date.now() : Math.min(Date.now(), stamp.getTime());
+      if (Date.now() - tile.loadedAt >= 60000) tile.retryAt = Date.now() + 15000;
       tile.time.textContent = isNaN(stamp) ? "Preview" : stamp.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
     } catch (_) {
       if (!controller.signal.aborted) {

@@ -1444,7 +1444,7 @@ async def test_picture_search_reports_device_error_and_cleans_up():
     assert calls == ["POST", "POST", "GET", "DELETE"]
 
 
-async def test_camera_preview_is_shared_and_refreshed_hourly(monkeypatch):
+async def test_camera_preview_is_shared_and_refreshed_in_background(monkeypatch):
     from types import SimpleNamespace
     clock = [100.0]
     monkeypatch.setattr(explorer, "monotonic", lambda: clock[0])
@@ -1454,14 +1454,19 @@ async def test_camera_preview_is_shared_and_refreshed_hourly(monkeypatch):
     entry = SimpleNamespace(entry_id="rec", runtime_data=device)
     ex = explorer.Explorer.__new__(explorer.Explorer)
     ex.preview_cache, ex.preview_locks, ex.ptz_locks = {}, {}, {}
+    ex.preview_tasks, ex.preview_retry = {}, {}
+    ex.preview_limit = asyncio.Semaphore(2)
     ex.live_previews, ex.live_preview_locks = {}, {}
     first, second = await asyncio.gather(ex.preview(entry, 1), ex.preview(entry, 1))
     assert first == second and fetch.await_count == 1
-    clock[0] += 3600
+    clock[0] += explorer.PREVIEW_INTERVAL
+    fetch.return_value = b"\xff\xd8new image"
     assert await ex.preview(entry, 1) == first
-    assert fetch.await_count == 1
-    await ex.preview(entry, 1, force=True)
+    task = ex.preview_tasks[("rec", 1)]
+    assert await ex.preview(entry, 1) == first
+    await task
     assert fetch.await_count == 2
+    assert (await ex.preview(entry, 1))[0] == b"\xff\xd8new image"
     ex.clear_previews("rec")
     assert not ex.preview_cache and not ex.preview_locks
 

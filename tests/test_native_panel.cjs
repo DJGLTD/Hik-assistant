@@ -11,6 +11,7 @@ test("preview retries respect backoff and denied access", () => {
   assert.equal(panel.tileRefreshDue({retryAt:Date.now() - 1}), true);
   assert.equal(panel.tileRefreshDue({denied:true}), false);
   assert.equal(panel.tileRefreshDue({loadedAt:Date.now()}), false);
+  assert.equal(panel.tileRefreshDue({loadedAt:Date.now() - 60001}), true);
 });
 
 test("activity requests discard superseded results", async () => {

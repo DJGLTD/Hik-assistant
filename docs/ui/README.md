@@ -34,7 +34,7 @@ AcuSeek status shows the requesting user's latest search outcome per camera. The
 
 In a local desktop Chromium fixture with 10,000 synthetic events, 30 synchronous cached updates took about 0.3 ms versus 35.7 ms with forced layer rebuilds. This excludes browser painting, network and recorder latency.
 
-Camera previews load near the viewport with up to four concurrent browser requests. The recorder refreshes cached previews in the background with two concurrent captures. Existing previews remain available during refresh and retain their capture timestamps. Timeline recordings appear as soon as the recording search returns, with event layers loaded independently. A time index limits marker rendering to the visible range and cached formatters reduce work during scrubbing.
+Camera previews load near the viewport with up to four concurrent browser requests. Requested previews refresh after 60 seconds, with two concurrent recorder captures shared across viewers. Existing previews remain available during refresh and retain their capture timestamps. Cameras outside the viewport do not generate periodic captures. A cold preview waits for the recorder. Timeline recordings appear as soon as the recording search returns, with event layers loaded independently. A time index limits marker rendering to the visible range and cached formatters reduce work during scrubbing.
 
 Dashboard camera cards coalesce simultaneous device discovery requests for the same Home Assistant connection and user. Discovery results are not retained after the request completes. Card initialization is scheduled once per microtask and offscreen cards defer work until visible. Changing the live grid layout retains overlapping players so their streams do not reconnect.
 

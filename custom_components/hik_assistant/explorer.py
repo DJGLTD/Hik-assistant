@@ -43,7 +43,7 @@ ACTION_PERMISSIONS = {
     "nvr_plate_list": "plate_list",
     "ptz": "ptz", "ptz_status": "ptz", "ptz_preset": "ptz",
 }
-PREVIEW_INTERVAL = 3600
+PREVIEW_INTERVAL = 60
 SEARCH_RESULT_LIMIT = 5000
 
 
@@ -961,6 +961,9 @@ class Explorer:
         self.plate_pages = {}
         self.preview_cache = {}
         self.preview_locks = {}
+        self.preview_tasks = {}
+        self.preview_retry = {}
+        self.preview_limit = asyncio.Semaphore(2)
         self.ptz_locks = {}
         self.event_cache = {}
 
@@ -1018,28 +1021,46 @@ class Explorer:
             raise
 
     async def preview(self, entry, channel, force=False):
-        """Cache camera stills for an hour, sharing concurrent requests."""
+        """Serve cached stills immediately and refresh stale requested tiles in the background."""
         key = (entry.entry_id, channel)
         cached = self.preview_cache.get(key)
-        if cached and not force:
+        if cached and monotonic() - cached[0] < PREVIEW_INTERVAL:
             return cached[1], cached[2]
+        if not force:
+            task = self.preview_tasks.get(key)
+            if task is None and monotonic() >= self.preview_retry.get(key, 0):
+                task = asyncio.create_task(self.preview(entry, channel, force=True))
+                self.preview_tasks[key] = task
+
+                def finished(done):
+                    if self.preview_tasks.get(key) is done:
+                        self.preview_tasks.pop(key, None)
+                    if not done.cancelled() and done.exception() is not None:
+                        self.preview_retry[key] = monotonic() + 30
+
+                task.add_done_callback(finished)
+            if cached:
+                return cached[1], cached[2]
+            if task:
+                return await asyncio.shield(task)
+            raise ValueError("Camera preview temporarily unavailable")
         lock = self.preview_locks.setdefault(key, asyncio.Lock())
         async with lock:
             cached = self.preview_cache.get(key)
-            # Serve the last authorized preview immediately while the background
-            # refresh updates it. A forced refresh still skips fresh images.
-            if cached and (not force or monotonic() - cached[0] < PREVIEW_INTERVAL):
+            if cached and monotonic() - cached[0] < PREVIEW_INTERVAL:
                 return cached[1], cached[2]
             device = entry.runtime_data
             camera = device.get_camera_by_id(channel)
             if not camera or not camera.streams:
                 raise ValueError("Camera snapshot unavailable")
             stream = camera.streams[-1]
-            image = await asyncio.wait_for(device.get_camera_image(stream, 640, 360), 30)
+            async with self.preview_limit:
+                image = await asyncio.wait_for(device.get_camera_image(stream, 640, 360), 30)
             if not image or not image.startswith(b"\xff\xd8") or len(image) > 8 * 1024 * 1024:
                 raise ValueError("Camera did not return a JPEG snapshot")
             stamp = datetime.now(UTC).isoformat()
             self.preview_cache[key] = (monotonic(), image, stamp)
+            self.preview_retry.pop(key, None)
             return image, stamp
 
     async def live_snapshot(self, entry, channel):
@@ -1060,27 +1081,13 @@ class Explorer:
             self.live_previews[key] = (monotonic(), image)
             return image
 
-    async def refresh_previews(self, entry):
-        """Refresh previews with bounded concurrency to protect the recorder."""
-        limit = asyncio.Semaphore(2)
-
-        async def refresh(camera):
-            async with limit:
-                await refresh_camera(camera)
-
-        async def refresh_camera(camera):
-            try:
-                await self.preview(entry, camera.id, force=True)
-            except (ValueError, TimeoutError, httpx.HTTPError):
-                _LOGGER.debug("Camera preview unavailable for channel %s", camera.id)
-            except Exception as err:
-                _LOGGER.debug("Camera preview failed for channel %s (%s)", camera.id, type(err).__name__)
-
-        await asyncio.gather(*(refresh(camera) for camera in entry.runtime_data.cameras))
-
     def clear_previews(self, entry_id):
         """Release cached images when a recorder is unloaded."""
-        for mapping in (self.preview_cache, self.preview_locks, self.ptz_locks,
+        for key, task in list(self.preview_tasks.items()):
+            if key[0] == entry_id:
+                task.cancel()
+                self.preview_tasks.pop(key, None)
+        for mapping in (self.preview_cache, self.preview_locks, self.preview_retry, self.ptz_locks,
                         self.live_previews, self.live_preview_locks):
             for key in list(mapping):
                 if key[0] == entry_id:
@@ -2201,7 +2208,7 @@ class ExplorerView(HomeAssistantView):
 
 
 class ExplorerPreviewView(HomeAssistantView):
-    """Serve hourly camera tiles under the same live-view policy."""
+    """Serve cached camera tiles under the same live-view policy."""
 
     url = "/api/hik_assistant/explorer/preview/{entry}/{channel}"
     name = "api:hik_assistant:explorer:preview"
