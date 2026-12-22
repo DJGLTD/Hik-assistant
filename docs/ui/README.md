@@ -20,6 +20,10 @@ Timeline event pages load progressively while the timeline remains open. The rec
 
 The camera event list retains existing rows and thumbnails when new events arrive. Unchanged refreshes skip DOM updates. Camera capability requests are shared for the same Home Assistant connection and entity state for up to one minute, reducing repeat requests when switching cameras. Access checks still run when opening each stream.
 
+Recent events are inserted at the top without sorting or reconciling the retained history when their timestamps permit it. Event polling pauses while the page is hidden and refreshes on return. Multi-camera state updates are coalesced per animation frame. Native live sessions and player loading start in parallel, with capability checks running as soon as the session opens.
+
+In one isolated desktop Chromium run with 1,000 synthetic history rows, inserting one new event took 0.2 ms of synchronous work. A subsequent full history reconciliation took 0.8 ms. These figures exclude painting, network and recorder time and are not device latency measurements.
+
 AcuSeek status shows the requesting user's latest search outcome per camera. The outcome is kept in memory until the integration restarts or the bounded cache evicts it. Search descriptions are excluded from this status cache. An engine reporting that it is analyzing does not establish that its search model is available.
 
 In a local desktop Chromium fixture with 10,000 synthetic events, 30 synchronous cached updates took about 0.3 ms versus 35.7 ms with forced layer rebuilds. This excludes browser painting, network and recorder latency.

@@ -163,6 +163,44 @@ test("event refresh preserves existing rows while inserting new events", async (
   expect(result).toEqual({preserved:true, count:2, stable:true, newest:true});
 });
 
+test("multi-camera state updates coalesce and user changes propagate immediately", async ({page}) => {
+  await openPanel(page);
+  const result = await page.locator("hik-assistant-panel").evaluate(async panel => {
+    const original = panel._hass, cards = panel.multiCards;
+    const updates = [];
+    panel.multiCards = [{set hass(value) { updates.push(value); }}];
+    const values = Array.from({length:20}, () => ({...original}));
+    for (const value of values) panel.hass = value;
+    await new Promise(requestAnimationFrame);
+    const coalesced = updates.length === 1 && updates[0] === values[19];
+    panel.hass = {...original, user:{...original.user, id:"another-user"}};
+    const immediate = updates.length === 2 && updates[1].user.id === "another-user";
+    panel.multiCards = cards;
+    panel.hass = original;
+    return {coalesced, immediate};
+  });
+  expect(result).toEqual({coalesced:true, immediate:true});
+});
+
+test("new history events prepend without rebuilding the retained rows", async ({page}) => {
+  await openPanel(page);
+  const result = await page.locator("hik-assistant-panel").evaluate(async panel => {
+    const entry = panel.entry.value, channel = Number(panel.channel.value);
+    panel.showViewer();
+    const old = {time:"2026-12-21T12:00:00Z", type:"VMD"};
+    const latest = {time:"2026-12-21T12:01:00Z", type:"peopleDetection"};
+    let events = [old];
+    panel.api = async () => ({result:events, accessSignature:""});
+    await panel.fetchViewerEvents(entry, channel, false, new AbortController().signal);
+    const row = panel.eventList.querySelector(".viewer-event");
+    events = [latest, old];
+    await panel.fetchViewerEvents(entry, channel, true, new AbortController().signal);
+    const rows = [...panel.eventList.querySelectorAll(".viewer-event")];
+    return {count:rows.length, retained:rows[1] === row, newest:rows[0].textContent.includes("Person detection")};
+  });
+  expect(result).toEqual({count:2, retained:true, newest:true});
+});
+
 test("camera capability requests share work and invalidate on state changes", async ({page}) => {
   await openPanel(page);
   const result = await page.locator("hik-assistant-panel").evaluate(async panel => {

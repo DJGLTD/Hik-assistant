@@ -6,10 +6,23 @@ class HikAssistantPanel extends HTMLElement {
     this.initialized = false;
   }
   set hass(value) {
+    const previousUser = this._hass?.user?.id;
     this._hass = value;
     const state = value?.states[this.nativeEntity];
     if (this.nativePlayer && this.nativePlayer.stateObj !== state) this.nativePlayer.stateObj = state;
-    for (const card of this.multiCards || []) card.hass = value;
+    if (this.multiCards?.length) {
+      if (previousUser !== value?.user?.id) {
+        cancelAnimationFrame(this.cardUpdateFrame);
+        this.cardUpdateFrame = 0;
+        for (const card of this.multiCards) card.hass = value;
+      } else if (!this.cardUpdateFrame) {
+        // Home Assistant can deliver several state changes in one frame.
+        this.cardUpdateFrame = requestAnimationFrame(() => {
+          this.cardUpdateFrame = 0;
+          for (const card of this.multiCards || []) card.hass = this._hass;
+        });
+      }
+    }
     if (!this.initialized && value) {
       this.initialized = true;
       this.init();
@@ -1196,6 +1209,7 @@ class HikAssistantPanel extends HTMLElement {
   async openCamera(entry, channel) {
     this.cancelViewerHistoryRequest();
     clearInterval(this.accessEventTimer);
+    if (this.onViewerVisibility) document.removeEventListener("visibilitychange", this.onViewerVisibility);
     this.historyObserver?.disconnect();
     this.viewerHistory = null;
     this.selectCamera(entry, channel);
@@ -1225,9 +1239,9 @@ class HikAssistantPanel extends HTMLElement {
     else this.el("p", "Event history requires playback access.", this.eventList);
     if (camera.permissions.includes("playback")) {
       let ticks = 0, refreshing = false;
-      this.accessEventTimer = setInterval(async () => {
+      const refresh = async () => {
         if (!this.isConnected || this.viewer.hidden) return clearInterval(this.accessEventTimer);
-        if (!this.token || refreshing) return;
+        if (document.hidden || !this.token || refreshing) return;
         refreshing = true;
         try {
           const data = await this.api("access_revision", {entry, channel, token:this.token});
@@ -1240,11 +1254,16 @@ class HikAssistantPanel extends HTMLElement {
         } catch (_) {
           // The session or permissions may have changed while the viewer was open.
         } finally { refreshing = false; }
-      }, 10000);
+      };
+      this.accessEventTimer = setInterval(refresh, 10000);
+      this.onViewerVisibility = () => { if (!document.hidden) refresh(); };
+      document.addEventListener("visibilitychange", this.onViewerVisibility);
     }
   }
   async closeViewer() {
     this.cancelViewerHistoryRequest();
+    if (this.onViewerVisibility) document.removeEventListener("visibilitychange", this.onViewerVisibility);
+    this.onViewerVisibility = null;
     this.timelineGeneration = (this.timelineGeneration || 0) + 1;
     if (this.immersiveTarget === this.viewer) this.exitImmersive();
     this.cancelTimelineSeek();
@@ -1736,14 +1755,31 @@ class HikAssistantPanel extends HTMLElement {
     const history = this.viewerHistory;
     if (history.entry !== entry || history.channel !== channel) return;
     let changed = !history.rows;
+    let prependOnly = automatic && !!history.rows;
+    const additions = [];
     // Keep previously loaded pages when refreshing the newest page.
-    for (const [key, event] of history.events) {
-      if (Date.parse(event.time) < history.floor) { history.events.delete(key); changed = true; }
+    if ((history.oldestTime ?? -Infinity) < history.floor) {
+      let oldest = Infinity;
+      for (const [key, event] of history.events) {
+        const time = Date.parse(event.time);
+        if (time < history.floor) {
+          history.events.delete(key); changed = true; prependOnly = false;
+        } else if (Number.isFinite(time)) oldest = Math.min(oldest, time);
+      }
+      history.oldestTime = oldest;
     }
     for (const event of data.result || []) {
       const key = this.viewerEventKey(event);
       const previous = history.events.get(key);
-      if (!previous || this.viewerEventShape(previous) !== this.viewerEventShape(event)) changed = true;
+      if (!previous) {
+        changed = true;
+        const time = Date.parse(event.time);
+        if (Number.isFinite(time)) history.oldestTime = Math.min(history.oldestTime ?? Infinity, time);
+        if (!Number.isFinite(time) || time < (history.newestTime ?? -Infinity)) prependOnly = false;
+        additions.push({key, event, time});
+      } else if (this.viewerEventShape(previous) !== this.viewerEventShape(event)) {
+        changed = true; prependOnly = false;
+      }
       history.events.set(key, event);
       // Refresh expiring tokens for thumbnails that have not entered view yet.
       const image = history.rows?.get(key)?.row.querySelector("img[data-token]");
@@ -1752,7 +1788,21 @@ class HikAssistantPanel extends HTMLElement {
     this.accessSignature = data.accessSignature;
     // Polls normally return the same events. Avoid sorting the entire retained
     // history, rebuilding observers and touching the DOM in that case.
-    if (changed) this.renderHistory(history, data.accessSignature);
+    if (changed && prependOnly && additions.length) {
+      // New events normally arrive at the top. Keep the existing rows and their
+      // decoded thumbnails untouched even when a long history is loaded.
+      additions.sort((a, b) => b.time - a.time);
+      this.eventList.querySelector?.(".history-empty")?.remove();
+      const fragment = document.createDocumentFragment();
+      for (const {key, event} of additions) {
+        const row = this.renderViewerEvents({result:[event]}, entry, channel, true);
+        history.rows.set(key, {row, shape:this.viewerEventShape(event)});
+        fragment.append(row);
+      }
+      this.eventList.insertBefore(fragment, this.eventList.firstChild);
+      history.newestTime = Math.max(history.newestTime ?? -Infinity, additions[0].time);
+      history.renderSignature = null;
+    } else if (changed) this.renderHistory(history, data.accessSignature);
   }
   viewerEventShape(event) {
     return JSON.stringify([event.time, event.type, event.deviceName, !!event.image?.previewToken]);
@@ -1763,6 +1813,8 @@ class HikAssistantPanel extends HTMLElement {
   renderHistory(history, accessSignature) {
     this.historyObserver?.disconnect();
     const events = [...history.events.values()].sort((a,b) => Date.parse(b.time)-Date.parse(a.time));
+    history.newestTime = events.length ? Date.parse(events[0].time) : -Infinity;
+    history.oldestTime = events.length ? Date.parse(events[events.length - 1].time) : Infinity;
     this.reconcileViewerHistory(history, events);
     this.accessSignature = accessSignature;
     this.eventList.querySelector?.(".history-more")?.remove();
@@ -2871,15 +2923,18 @@ class HikAssistantPanel extends HTMLElement {
       try {
         // Initialize the frontend player while the recorder opens the session.
         // Collect both outcomes so a failed player cannot leak a session.
-        const [playerReady, opened] = await Promise.allSettled([
-          this.ensureNativePlayer(), this.api("native_live", selection)
+        const opening = this.api("native_live", selection);
+        const capabilities = opening.then(session => this.cameraCapabilities(session.entity_id));
+        const [playerReady, opened, capabilityResult] = await Promise.allSettled([
+          this.ensureNativePlayer(), opening, capabilities
         ]);
         if (opened.status === "rejected") throw opened.reason;
         const session = opened.value;
         token = session.token;
         if (playerReady.status === "rejected") throw playerReady.reason;
         if (attempt !== this.liveAttempt) throw new Error("Camera selection changed");
-        const caps = await this.cameraCapabilities(session.entity_id);
+        if (capabilityResult.status === "rejected") throw capabilityResult.reason;
+        const caps = capabilityResult.value;
         if (attempt !== this.liveAttempt || !this._hass.states[session.entity_id]
             || !caps.frontend_stream_types?.includes("web_rtc")) throw new Error("WebRTC unavailable");
         this.showViewer("live");
@@ -3084,7 +3139,7 @@ class HikAssistantPanel extends HTMLElement {
     this.video.onpause = () => this.reportPlayback(token, false);
     this.video.ontimeupdate = kind === "playback" && playbackStart ? () => {
       if (this.timelineDragging || this.timelineSeeking) return;
-      const moment = Date.parse(playbackStart) + this.video.currentTime * 1000;
+      const moment = this.playbackOrigin + this.video.currentTime * 1000;
       const seconds = (moment - this.timelineStart) / 1000;
       if (!Number.isFinite(seconds) || seconds < 0 || seconds >= 86400) return;
       this.timelineSlider.value = Math.floor(seconds);
@@ -3534,6 +3589,9 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    if (this.onViewerVisibility) document.removeEventListener("visibilitychange", this.onViewerVisibility);
+    cancelAnimationFrame(this.cardUpdateFrame);
+    this.cardUpdateFrame = 0;
     for (const item of this.imageQueue || []) item.resolve();
     this.imageQueue = [];
     this.cancelViewerHistoryRequest();

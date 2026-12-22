@@ -259,18 +259,32 @@ class HikAssistantCameraCard extends HTMLElement {
         !this._hass?.connection || !window.RTCPeerConnection) return false;
     let token;
     try {
-      if (!customElements.get("hik-assistant-realtime") && !customElements.get("ha-camera-stream")) {
+      const preparePlayer = async () => {
+        if (customElements.get("hik-assistant-realtime") || customElements.get("ha-camera-stream")) return;
         const helpers = await window.loadCardHelpers();
         helpers.createCardElement({type:"picture-entity", entity:"camera.placeholder", camera_view:"live"});
-        await Promise.race([customElements.whenDefined("ha-camera-stream"),
-          new Promise((_, reject) => setTimeout(() => reject(new Error("Player unavailable")), 5000))]);
-      }
-      if (this.liveRequest !== request || !this.visible) return false;
-      const session = await this.request("native_live", {entry:camera.entry, channel:camera.channel,
+        let timer;
+        try {
+          await Promise.race([customElements.whenDefined("ha-camera-stream"),
+            new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Player unavailable")), 5000); })]);
+        } finally { clearTimeout(timer); }
+      };
+      // Start the authenticated session while Home Assistant loads its player.
+      const opening = this.request("native_live", {entry:camera.entry, channel:camera.channel,
         quality:this.config?.quality || "auto", purpose:"Dashboard live view"});
+      const capabilities = opening.then(session => this._hass.connection.sendMessagePromise({
+        type:"camera/capabilities", entity_id:session.entity_id}));
+      const [playerReady, opened, capabilityResult] = await Promise.allSettled([preparePlayer(), opening, capabilities]);
+      if (opened.status === "rejected") throw opened.reason;
+      const session = opened.value;
       token = session.token;
-      const caps = await this._hass.connection.sendMessagePromise({
-        type:"camera/capabilities", entity_id:session.entity_id});
+      if (playerReady.status === "rejected") throw playerReady.reason;
+      if (this.liveRequest !== request || !this.visible) {
+        await this.request("watch_end", {token}).catch(() => {});
+        return false;
+      }
+      if (capabilityResult.status === "rejected") throw capabilityResult.reason;
+      const caps = capabilityResult.value;
       if (this.liveRequest !== request || !this.visible || !this._hass.states[session.entity_id]
           || !caps.frontend_stream_types?.includes("web_rtc")) {
         await this.request("watch_end", {token}).catch(() => {});
