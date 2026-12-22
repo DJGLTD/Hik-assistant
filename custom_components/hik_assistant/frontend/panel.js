@@ -335,6 +335,7 @@ class HikAssistantPanel extends HTMLElement {
       .seek-attributes details { margin:10px 0; border:1px solid var(--hik-line); border-radius:10px; padding:10px }
       .seek-attributes summary { cursor:pointer; color:var(--hik-accent); font-weight:600 }
       .seek-attributes small { display:block; color:var(--hik-muted); margin:5px 0 }
+      .seek-options > small:not(:empty) { display:block; color:var(--hik-muted); margin:4px 0 10px }
       .seek-attributes select[multiple] { min-height:84px }
       .timeline-panel > p { text-align:center; font-weight:650; font-variant-numeric:tabular-nums; margin:12px 0 4px }
       .plate-list { margin:0 }
@@ -653,6 +654,7 @@ class HikAssistantPanel extends HTMLElement {
     }
     this.el("p", "Intelligent, event and ANPR searches support up to 7 days. Recording playback searches support 24 hours.", this.searchArea);
     this.seekOptions = this.el("div", undefined, this.searchArea);
+    this.seekOptions.className = "seek-options";
     this.text = this.field(this.seekOptions, "AcuSeek description");
     const languageLabel = this.el("label", "AcuSeek language", this.seekOptions);
     this.seekLanguage = this.el("select", undefined, languageLabel);
@@ -2066,6 +2068,11 @@ class HikAssistantPanel extends HTMLElement {
           engines.length ? engines.map(e => (e.mode || "Unknown mode") + " (" + (e.state || "unknown") + ")").join(", ") :
           "No NVR engine reported; camera-side AI may still be enabled";
         lines.push(camera.name + ": " + detail);
+        if (status.lastSearch) {
+          const last = status.lastSearch;
+          const when = new Date(last.time).toLocaleString();
+          lines.push("  Your last search: " + last.status + " · " + when + (last.message ? " · " + last.message : ""));
+        }
       }
     }
     if (action === "seek_status" && first) {

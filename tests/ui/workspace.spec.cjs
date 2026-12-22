@@ -2,6 +2,21 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("AcuSeek status shows the caller's last recorder failure", async ({page}) => {
+  await configureFixture(page);
+  await page.route("**/api/hik_assistant/explorer", route => {
+    if (route.request().postDataJSON()?.action !== "seek_status") return route.continue();
+    return route.fulfill({json:{version:"V10.20.10", consent:"authorized", maxChannels:32, maxText:256,
+      languages:["English"], engines:[{mode:"openSearch", state:"analyzing"}],
+      lastSearch:{time:"2026-12-21T12:00:00Z", status:"failed", message:"Recorder model unavailable."}}});
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
+  await page.getByRole("button", {name:"AcuSeek status"}).click();
+  await expect(page.getByRole("status").filter({hasText:"Your last search: failed"})).toContainText("Recorder model unavailable.");
+});
+
 test("event refresh preserves existing rows while inserting new events", async ({page}) => {
   await openPanel(page);
   const result = await page.locator("hik-assistant-panel").evaluate(panel => {
@@ -70,6 +85,12 @@ test("hidden grids cancel previews and release their request slots", async ({pag
   await expect(page.getByRole("button", {name:"View North entrance live"})).toBeVisible();
   const result = await page.locator("hik-assistant-panel").evaluate(async panel => {
     const original = panel._hass;
+    // Drain real preview requests before measuring the synthetic queue.
+    panel.setGridVisible(false);
+    for (let i = 0; panel.tileActive && i < 500; i++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    if (panel.tileActive) throw new Error("Existing preview requests did not stop.");
+    panel.grid.hidden = false;
     let started = 0, aborted = 0;
     panel._hass = Object.create(original);
     panel._hass.fetchWithAuth = (_, {signal}) => new Promise((resolve, reject) => {

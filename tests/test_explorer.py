@@ -16,6 +16,49 @@ from custom_components.hik_assistant.presence import all_away
 
 
 @pytest.mark.asyncio
+async def test_seek_outcomes_are_scoped_to_requesting_user_and_omit_query(monkeypatch):
+    service = explorer.Explorer.__new__(explorer.Explorer)
+    service.seek_outcomes = {}
+    user = SimpleNamespace(id="one")
+    other = SimpleNamespace(id="two")
+    monkeypatch.setattr(explorer, "text_search", AsyncMock(
+        side_effect=explorer.AcuSeekModelError("Recorder model unavailable.")))
+    with pytest.raises(explorer.AcuSeekModelError):
+        await service.tracked_text_search(user, "entry", [1, 2], object(), {"text": "private"}, 60)
+    outcome = service.seek_outcome(user, "entry", 1)
+    assert outcome["status"] == "failed"
+    assert outcome["message"] == "Recorder model unavailable."
+    assert "private" not in str(outcome)
+    assert service.seek_outcome(user, "entry", 2) == outcome
+    assert service.seek_outcome(other, "entry", 1) is None
+    assert service.seek_outcome(user, "other", 1) is None
+
+
+@pytest.mark.asyncio
+async def test_seek_outcome_preserves_newer_search(monkeypatch):
+    service = explorer.Explorer.__new__(explorer.Explorer)
+    service.seek_outcomes = {}
+    user = SimpleNamespace(id="one")
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def search(device, payload, similarity):
+        if payload["slow"]:
+            started.set()
+            await finish.wait()
+            raise explorer.DeviceSearchError("Older search failed.")
+        return {"matchResults": []}
+
+    monkeypatch.setattr(explorer, "text_search", search)
+    older = asyncio.create_task(service.tracked_text_search(user, "entry", [1], object(), {"slow": True}, 60))
+    await started.wait()
+    await service.tracked_text_search(user, "entry", [1], object(), {"slow": False}, 60)
+    finish.set()
+    with pytest.raises(explorer.DeviceSearchError):
+        await older
+    assert service.seek_outcome(user, "entry", 1)["status"] == "completed"
+
+
+@pytest.mark.asyncio
 async def test_seek_attributes_and_description_use_recorder_options(monkeypatch):
     request = AsyncMock(side_effect=[
         {"termList": [{"type": "human", "terms": [

@@ -846,6 +846,7 @@ class Explorer:
         self.live_preview_locks = {}
         self.plate_locks = {}
         self.seek_limit_cache = {}
+        self.seek_outcomes = {}
         self.search_jobs = SearchJobs()
         self.foreground_searches = {}
         self.plate_pages = {}
@@ -853,6 +854,39 @@ class Explorer:
         self.preview_locks = {}
         self.ptz_locks = {}
         self.event_cache = {}
+
+    async def tracked_text_search(self, user, entry, channels, device, payload, similarity):
+        """Remember the caller's latest device outcome without storing search text."""
+        started = monotonic()
+        outcome = {"time": datetime.now(UTC).isoformat(), "status": "completed"}
+        try:
+            return await text_search(device, payload, similarity)
+        except DeviceSearchError as err:
+            outcome.update(status="failed", message=str(err)[:300])
+            raise
+        except httpx.HTTPError:
+            outcome.update(status="failed", message="The recorder request failed.")
+            raise
+        except asyncio.CancelledError:
+            outcome.update(status="cancelled")
+            raise
+        except Exception:
+            outcome.update(status="failed", message="The recorder search failed.")
+            raise
+        finally:
+            for channel in channels:
+                key = (user.id, entry, channel)
+                previous = self.seek_outcomes.get(key)
+                if previous and previous[0] > started:
+                    continue
+                if len(self.seek_outcomes) >= 1024 and key not in self.seek_outcomes:
+                    self.seek_outcomes.pop(next(iter(self.seek_outcomes)))
+                self.seek_outcomes[key] = (started, outcome)
+
+    def seek_outcome(self, user, entry, channel):
+        """Return only the requesting user's most recent search outcome."""
+        value = self.seek_outcomes.get((user.id, entry, channel))
+        return value[1] if value else None
 
     async def cached_events(self, entry, device, channel, start, end, quick=False):
         """Share short-lived recorder searches across viewers without sharing user tokens."""
@@ -1546,7 +1580,9 @@ class ExplorerView(HomeAssistantView):
                     raise web.HTTPForbidden()
                 return web.json_response(await stream_diagnostics(device, entry, camera))
             if action == "seek_status":
-                return web.json_response(await seek_capabilities(device, channel))
+                status = await seek_capabilities(device, channel)
+                status["lastSearch"] = ex.seek_outcome(user, entry.entry_id, channel)
+                return web.json_response(status)
             if action == "seek_limits":
                 return web.json_response(await cached_seek_limits(ex, entry.entry_id, device))
             if action == "search_status":
@@ -1960,11 +1996,12 @@ class ExplorerView(HomeAssistantView):
                 if body.get("type") in ("human", "vehicle", "nonmotorVehicle", "item", "animal"):
                     payload["type"] = [body["type"]]
                 if body.get("background") is True:
-                    token = ex.start_search(user, lambda: text_search(device, payload, similarity),
+                    token = ex.start_search(user, lambda: ex.tracked_text_search(
+                        user, entry.entry_id, channels, device, payload, similarity),
                                             entry.entry_id, channel, channels, permission,
                                             address=policy_address(request), detail=search_detail, audit_search=search_record)
                     return web.json_response({"status": "running", "token": token})
-                result = await text_search(device, payload, similarity)
+                result = await ex.tracked_text_search(user, entry.entry_id, channels, device, payload, similarity)
             elif action == "search":
                 ref = ex.images.get(body.get("imageToken"))
                 if (not ref or ref["user"] != user.id or ref["entry"] != entry.entry_id
