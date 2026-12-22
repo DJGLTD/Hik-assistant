@@ -3,6 +3,7 @@
 import pytest
 import respx
 import httpx
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from homeassistant.components.http.const import KEY_HASS_USER
@@ -152,8 +153,8 @@ async def test_native_h264_camera_converts_optional_audio(hass, init_integration
     monkeypatch.setattr(entity, "stream_info", SimpleNamespace(codec="H.264", audio=audio))
     monkeypatch.setattr(entity.device, "async_stream_source", AsyncMock(return_value="rtsp://127.0.0.1/test"))
     monkeypatch.setattr("homeassistant.setup.async_setup_component", AsyncMock(return_value=True))
-    monkeypatch.setattr("homeassistant.components.ffmpeg.get_ffmpeg_manager",
-                        MagicMock(return_value=SimpleNamespace(binary="ffmpeg")))
+    monkeypatch.setitem(sys.modules, "homeassistant.components.ffmpeg", SimpleNamespace(
+        get_ffmpeg_manager=MagicMock(return_value=SimpleNamespace(binary="ffmpeg"))))
     converter = SimpleNamespace(start=AsyncMock(return_value="http://127.0.0.1/converted"), close=AsyncMock())
     factory = MagicMock(return_value=converter)
     monkeypatch.setattr("custom_components.hik_assistant.transcode.TranscodeRelay", factory)
