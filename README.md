@@ -124,6 +124,8 @@ Automations without a user context are logged as Home Assistant automation activ
 
 In ANPR review, administrators can select **Save mark and update NVR** to save a review label after the recorder verifies the selected allowlist or blocklist update. The confirmation identifies the plate and list. Other open review screens refresh their labels when a mark changes. If verification fails, check the recorder list before retrying.
 
+Under **Smart Search → Recorder plate list**, administrators can review the recorder's current allowlist and blocklist. Enter a plate number to filter the review, or leave it empty to browse. Selecting a result fills the edit fields without updating the recorder.
+
 The recorded-image search was also tested against the supplied recorder using an indexed target. It returned a permission error for the configured account. Check the recorder account's intelligent search and channel permissions before retrying. The pairing preview retrieved a recorded image for a real retained AK event during testing. The device-to-camera mapping remains yours to select and save.
 
 Administrators receive full access automatically. Other users see no cameras until an administrator opens **Search, ANPR and settings → Access and activity**, loads settings, selects a Home Assistant user and camera, and grants individual onsite or remote permissions. Save the policy after making changes. Unlisted cameras remain unavailable. The JSON editor also accepts the config entry ID and channel number together as the key.

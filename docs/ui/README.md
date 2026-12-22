@@ -34,6 +34,7 @@ All footage below is synthetic and the Home Assistant instance is an isolated te
 | Smart Search | [Desktop](screenshots/ha-search-desktop.png) | [Mobile](screenshots/ha-search-mobile.png) |
 | Settings | [Desktop](screenshots/ha-settings-desktop.png) | [Mobile](screenshots/ha-settings-mobile.png) |
 | Search result limit notice | [Desktop](screenshots/ha-search-limit-desktop.png) | [Mobile](screenshots/ha-search-limit-mobile.png) |
+| Recorder plate list review | [Desktop](screenshots/ha-plate-list-desktop.png) | [Mobile](screenshots/ha-plate-list-mobile.png) |
 
 The baseline serves the original panel from `origin/main` inside the same fixture. Set `HIK_UI_BASELINE_REF` to another Git ref when needed.
 
@@ -72,7 +73,7 @@ The existing backend and API contracts remain unchanged. This branch can be reve
 - `frontend/camera-card.js` corrects the HLS latency configuration used by the card.
 - `tests/ui/`, `playwright.config.cjs` and npm files provide the isolated browser fixture and test suite.
 - `tests/test_camera_card.cjs` checks the corrected HLS settings.
-- The manifest version is 1.9.8. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
+- The manifest version is 1.9.9. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
 
 Access settings expose restricted camera mode per recorder. New installations use restricted mode by default. Existing installations retain their current setting until an administrator confirms a change. The change reloads the integration and can affect standard camera cards.
 

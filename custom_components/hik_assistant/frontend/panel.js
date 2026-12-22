@@ -325,6 +325,12 @@ class HikAssistantPanel extends HTMLElement {
       .timeline-actions .hik-icon { width:19px; height:19px }
       .timeline-actions .timeline-play span { display:none }
       .timeline-panel > p { text-align:center; font-weight:650; font-variant-numeric:tabular-nums; margin:12px 0 4px }
+      .plate-list { margin:14px 0 }
+      .plate-list label { display:flex; flex-direction:column; gap:5px; margin:8px 0; max-width:360px }
+      .plate-list > select { display:block; margin:8px 0; width:min(100%,360px) }
+      .plate-list-results { display:grid; gap:5px; margin-top:12px; max-width:540px }
+      .plate-list-results p { margin:4px 0; color:var(--hik-muted); font-size:14px }
+      .plate-list-results button { margin:0; text-align:left; overflow-wrap:anywhere }
       .timeline-hint { display:block; font-size:12px; color:var(--hik-muted); text-align:center; margin:6px 0 }
       .camera-access-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px;
         padding:10px 0; border-bottom:1px solid var(--hik-line) }
@@ -673,12 +679,47 @@ class HikAssistantPanel extends HTMLElement {
     this.button(actions, "Live view", async () => this.liveView());
     if (this._hass.user?.is_admin) {
       const list = this.el("details", undefined, this.searchArea);
+      list.className = "plate-list";
       this.el("summary", "Recorder plate list", list);
       const plate = this.field(list, "Plate number");
       const group = this.el("select", undefined, list);
+      group.setAttribute("aria-label", "Recorder plate group");
       this.el("option", "NVR allowlist", group).value = "1";
       this.el("option", "NVR blocklist", group).value = "0";
       this.button(list, "Update NVR list", () => this.updateNvrList(plate.value, Number(group.value)));
+      const results = this.el("div", undefined, list);
+      results.className = "plate-list-results";
+      results.setAttribute("aria-live", "polite");
+      let generation = 0;
+      const load = async (scope, offset, current) => {
+        if (!offset) results.textContent = "Loading recorder plate list…";
+        try {
+          const data = await this.api("nvr_plate_list", {...scope, offset});
+          if (current !== generation || scope.entry !== this.entry.value || scope.channel !== Number(this.channel.value)) return;
+          if (!offset) {
+            results.replaceChildren();
+            this.el("p", `${data.total} matching recorder plates`, results);
+          }
+          for (const row of data.rows) {
+            this.button(results, `${row.plate} · ${row.group === 1 ? "Allowlist" : "Blocklist"}`, () => {
+              plate.value = row.plate;
+              group.value = String(row.group);
+            });
+          }
+          if (data.nextOffset != null) {
+            const more = this.button(results, "Load more plates", async () => {
+              more.remove();
+              await load(scope, data.nextOffset, current);
+            });
+          }
+        } catch (error) {
+          if (current === generation) this.el("p", `Plate list unavailable: ${error.message}`, results);
+          throw error;
+        }
+      };
+      const review = this.button(list, "Review recorder list", () => load({entry:this.entry.value,
+        channel:Number(this.channel.value), query:plate.value}, 0, ++generation));
+      list.insertBefore(review, results);
     }
     this.searchArea = searchArea;
     this.setSearchMode("ANPR");

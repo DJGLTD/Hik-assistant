@@ -351,6 +351,36 @@ test("intelligent search explains truncated results", async ({page}, info) => {
   await expect(page.locator(".cards article")).toHaveCount(65);
 });
 
+test("recorder plate list can be reviewed without writing", async ({page}, info) => {
+  await configureFixture(page);
+  const requests = [];
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action === "nvr_plate_list") {
+      requests.push(body);
+      return route.fulfill({json:body.offset ? {rows:[{plate:"TEST2",group:0}],total:101,nextOffset:null} :
+        {rows:[{plate:"TEST1",group:1}],total:101,nextOffset:100}});
+    }
+    if (body?.action === "nvr_mark") throw new Error("Unexpected recorder write");
+    return route.continue();
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByText("Recorder plate list", {exact:true}).click();
+  await page.getByRole("button", {name:"Review recorder list"}).click();
+  await expect(page.getByRole("button", {name:"TEST1 · Allowlist"})).toBeVisible();
+  if (process.env.CAPTURE_UI === "1" && info.project.name !== "tablet") {
+    await page.getByText("Recorder plate list", {exact:true}).locator("..").screenshot({
+      path:path.join("docs/ui/screenshots", `ha-plate-list-${info.project.name}.png`)
+    });
+  }
+  await page.getByRole("button", {name:"Load more plates"}).click();
+  await page.getByRole("button", {name:"TEST2 · Blocklist"}).click();
+  await expect(page.getByLabel("Plate number")).toHaveValue("TEST2");
+  await expect(page.getByLabel("Recorder plate group")).toHaveValue("0");
+  expect(requests.map(r => r.offset)).toEqual([0,100]);
+});
+
 test("dark theme and immersive controls", async ({page}, info) => {
   await page.emulateMedia({colorScheme:"dark"});
   await openPanel(page);

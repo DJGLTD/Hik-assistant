@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from io import BytesIO
 import asyncio
+import json
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -931,6 +932,40 @@ def test_plate_list_preserves_other_entries():
     updated, _ = update_plate_list(original, "TEST1", 1)
     updated, _ = update_plate_list(updated, "TEST3", 0)
     assert plate_entries(updated) == {"test1": 1, "test2": 1, "test3": 0}
+
+
+@pytest.mark.parametrize("admin", [True, False])
+async def test_review_recorder_plate_list_is_read_only_and_paginated(monkeypatch, admin):
+    from aiohttp import web
+
+    user = SimpleNamespace(id="admin", is_admin=admin)
+    device = SimpleNamespace(get_camera_by_id=lambda _: True)
+    config = SimpleNamespace(entry_id="nvr", domain="hik_assistant", runtime_data=device)
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda _: config),
+        async_add_executor_job=lambda fn, *args: asyncio.to_thread(fn, *args))
+    ex = SimpleNamespace(hass=hass, data={"policy": {"users": {"admin": {"nvr:2": {"remote": ["mark"]}}}}}, audit=Mock())
+    export = AsyncMock(return_value=plate_workbook([(f"TEST{i:03}", i % 2) for i in range(240)]))
+    monkeypatch.setattr(explorer, "export_recorder_plates", export)
+    monkeypatch.setattr(explorer, "permitted", lambda *args: True)
+
+    class Request(dict):
+        remote = "127.0.0.1"
+
+        async def json(self):
+            return {"action": "nvr_plate_list", "entry": "nvr", "channel": 2, "offset": 100, "group": 1}
+
+    view = explorer.ExplorerView(ex)
+    request = Request({explorer.KEY_HASS_USER: user})
+    if not admin:
+        with pytest.raises(web.HTTPForbidden):
+            await view.post(request)
+        export.assert_not_awaited()
+        return
+    response = await view.post(request)
+    assert response.status == 200
+    data = json.loads(response.body)
+    assert data["total"] == 120 and len(data["rows"]) == 20 and data["nextOffset"] is None
+    export.assert_awaited_once_with(device)
 
 
 async def test_recorder_plate_update_verifies_import():

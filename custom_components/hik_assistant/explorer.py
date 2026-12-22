@@ -37,6 +37,7 @@ ACTION_PERMISSIONS = {
     "access_events": "playback", "access_frame": "playback", "recordings": "playback", "play": "playback",
     "stream_status": "live", "live": "live", "native_live": "live",
     "plates": "anpr", "marks": "anpr", "mark": "mark", "nvr_mark": "mark", "mark_and_nvr": "mark",
+    "nvr_plate_list": "mark",
     "ptz": "ptz", "ptz_status": "ptz", "ptz_preset": "ptz",
 }
 PREVIEW_INTERVAL = 3600
@@ -1315,6 +1316,23 @@ class ExplorerView(HomeAssistantView):
                     raise ValueError("Plate required")
                 save_plate_mark(ex, user, entry.entry_id, channel, plate, label)
                 return web.json_response({"ok": True})
+            if action == "nvr_plate_list":
+                if not user.is_admin:
+                    raise web.HTTPForbidden()
+                offset = body.get("offset", 0)
+                group = body.get("group")
+                query = str(body.get("query") or "").strip().casefold()[:32]
+                if (type(offset) is not int or not 0 <= offset <= 30000
+                        or (group is not None and (type(group) is not int or group not in (0, 1)))):
+                    raise ValueError("Invalid plate list filter")
+                from .plate_list import plate_entries
+                data = await export_recorder_plates(device)
+                entries = await ex.hass.async_add_executor_job(plate_entries, data)
+                rows = [{"plate": p.upper(), "group": g} for p, g in sorted(entries.items())
+                        if query in p and (group is None or g == group)]
+                ex.audit(user, action, entry.entry_id, channel, f"List review · {query}")
+                return web.json_response({"rows": rows[offset:offset + 100], "total": len(rows),
+                                          "nextOffset": offset + 100 if offset + 100 < len(rows) else None})
             if action in ("nvr_mark", "mark_and_nvr"):
                 if not user.is_admin:
                     raise web.HTTPForbidden()
@@ -1834,28 +1852,29 @@ def save_plate_mark(explorer, user, entry, channel, plate, label):
     explorer.hass.bus.async_fire(f"{DOMAIN}_plate_mark", {"entry_id": entry, "channel": channel})
 
 
+async def export_recorder_plates(device):
+    """Download the recorder-wide XLS plate list without changing it."""
+    if not device._auth_method:
+        await device._detect_auth_method()
+    url = device.get_isapi_url("Traffic/plateList")
+    response = await device._session.get(url, auth=device._auth_method, timeout=30, follow_redirects=False)
+    response.raise_for_status()
+    if len(response.content) > 32 * 1024 * 1024:
+        raise ValueError("Plate list too large")
+    return response.content
+
 async def update_recorder_plate(hass, device, plate, group):
     """Import a single explicit change after checking the exported list again."""
     from .plate_list import plate_entries, read_plate_list, update_plate_list
 
-    if not device._auth_method:
-        await device._detect_auth_method()
+    original = await export_recorder_plates(device)
     url = device.get_isapi_url("Traffic/plateList")
-
-    async def export():
-        response = await device._session.get(url, auth=device._auth_method, timeout=30, follow_redirects=False)
-        response.raise_for_status()
-        if len(response.content) > 32 * 1024 * 1024:
-            raise ValueError("Plate list too large")
-        return response.content
-
-    original = await export()
     existing = await hass.async_add_executor_job(plate_entries, original)
     if existing.get(plate.strip().casefold()) == group:
         return
     updated, rows = await hass.async_add_executor_job(update_plate_list, original, plate, group)
     expected = await hass.async_add_executor_job(plate_entries, updated)
-    latest = await export()
+    latest = await export_recorder_plates(device)
     latest_rows = (await hass.async_add_executor_job(read_plate_list, latest))[3]
     if latest_rows != rows:
         raise web.HTTPConflict(reason="Recorder plate list changed. Refresh and try again.")
@@ -1868,7 +1887,7 @@ async def update_recorder_plate(hass, device, plate, group):
             status = next((n.text for n in root.iter() if n.tag.rsplit("}", 1)[-1] == "statusCode"), None)
             if status != "1":
                 raise ValueError("Recorder rejected the plate list")
-        verified = await export()
+        verified = await export_recorder_plates(device)
         entries = await hass.async_add_executor_job(plate_entries, verified)
         if any(entries.get(p) != g for p, g in expected.items()):
             raise ValueError("Recorder update could not be verified")
