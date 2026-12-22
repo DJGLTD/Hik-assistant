@@ -2,3 +2,5 @@
 .camera-tile img, .stage img, .stage video { visibility: hidden !important; }
 .stage .badge, .timeline > *, .timeline-panel > p,
 .timeline-panel input[type="date"], .viewer-events { visibility: hidden !important; }
+/* Event history loads asynchronously and may contain any number of rows. */
+.viewer-events { height: 48px !important; overflow: hidden !important; }
