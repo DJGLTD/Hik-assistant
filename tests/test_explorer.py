@@ -54,6 +54,29 @@ def test_unknown_user_defaults_to_admin_only():
     assert permitted({}, SimpleNamespace(id="a", is_admin=True), 1, "live", "127.0.0.1")
 
 
+@pytest.mark.parametrize("header", ["Forwarded", "X-Forwarded-For", "x-real-ip", "X-Forwarded-Proto"])
+def test_forwarded_requests_never_receive_direct_network_permissions(header):
+    policy = {"local_networks": ["192.168.1.0/24"], "users": {
+        "alice": {"rec:1": {"local": ["playback"], "remote": ["live"]}}
+    }}
+    user = SimpleNamespace(id="alice", is_admin=False)
+    direct = SimpleNamespace(remote="192.168.1.5", headers={})
+    forwarded = SimpleNamespace(remote="192.168.1.5", headers={header: "203.0.113.1"})
+    assert permitted(policy, user, 1, "playback", explorer.policy_address(direct), "rec")
+    assert not permitted(policy, user, 1, "playback", explorer.policy_address(forwarded), "rec")
+    assert permitted(policy, user, 1, "live", explorer.policy_address(forwarded), "rec")
+
+
+def test_cloud_requests_never_receive_direct_network_permissions():
+    request = SimpleNamespace(remote="192.168.1.5", headers={})
+    token = explorer.cloud_remote.is_cloud_request.set(True)
+    try:
+        assert explorer.policy_address(request) is None
+    finally:
+        explorer.cloud_remote.is_cloud_request.reset(token)
+    assert explorer.policy_address(request) == "192.168.1.5"
+
+
 def test_event_history_uses_playback_permission_independently_of_intelligent_search():
     user = SimpleNamespace(id="alice", is_admin=False)
     policy = {"users": {"alice": {"rec:1": {"remote": ["playback"]}}}}

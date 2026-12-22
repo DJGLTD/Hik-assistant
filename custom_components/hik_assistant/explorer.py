@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 from xml.etree import ElementTree as ET
 
 from aiohttp import web
+from hass_nabucasa import remote as cloud_remote
 from homeassistant.components import panel_custom
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 from homeassistant.components.http.const import KEY_HASS_REFRESH_TOKEN_ID, KEY_HASS_USER
@@ -97,6 +98,17 @@ def search_error_hint(code):
         "lowPrivilege": "The configured recorder account lacks permission for this search. Check its search and channel permissions on the recorder.",
         "analysisEnginesAbnormaError": "The recorder reported an abnormal analysis engine. Check its AI engine status on the recorder.",
     }.get(code)
+
+
+def policy_address(request):
+    """Treat forwarded requests as remote for direct-connection permissions."""
+    if cloud_remote.is_cloud_request.get():
+        return None
+    headers = getattr(request, "headers", {})
+    if any(name.lower() in ("forwarded", "x-forwarded-for", "x-forwarded-host",
+                            "x-forwarded-proto", "x-real-ip") for name in headers):
+        return None
+    return request.remote
 
 
 def permitted(policy, user, channel, permission, address, entry=""):
@@ -1001,7 +1013,7 @@ class ExplorerView(HomeAssistantView):
                     ex.search_jobs.remove(token)
                     ex.audit(user, "search_cancel", job["entry"], job["channel"])
                     return web.json_response({"ok": True})
-                if any(not permitted(ex.data["policy"], user, c, p, request.remote, e)
+                if any(not permitted(ex.data["policy"], user, c, p, policy_address(request), e)
                        for e, c, p in job["scopes"]):
                     ex.search_jobs.remove(token)
                     raise web.HTTPForbidden()
@@ -1119,7 +1131,7 @@ class ExplorerView(HomeAssistantView):
                 return web.json_response(ex.audit_page(body.get("query", ""), offset, limit))
             if action == "watch_seek":
                 ex.prune()
-                ex.record_seek(user, body["token"], request.remote, body["time"])
+                ex.record_seek(user, body["token"], policy_address(request), body["time"])
                 return web.json_response({"ok": True})
             if action in ("heartbeat", "watch_end"):
                 ex.prune()
@@ -1134,7 +1146,7 @@ class ExplorerView(HomeAssistantView):
                 else:
                     permission = "live" if session["kind"] == "live" else "playback"
                     if not permitted(ex.data["policy"], user, session["channel"], permission,
-                                     request.remote, session["entry"]):
+                                     policy_address(request), session["entry"]):
                         raise web.HTTPForbidden()
                     session["seen"] = monotonic()
                     ex.report_position(session, body.get("position"))
@@ -1172,9 +1184,9 @@ class ExplorerView(HomeAssistantView):
                         continue
                     cameras = [{"id": c.id, "name": c.name,
                                 "permissions": sorted(p for p in PERMISSIONS if
-                                    permitted(ex.data["policy"], user, c.id, p, request.remote, entry.entry_id))}
+                                    permitted(ex.data["policy"], user, c.id, p, policy_address(request), entry.entry_id))}
                                for c in device.cameras
-                               if any(permitted(ex.data["policy"], user, c.id, p, request.remote, entry.entry_id)
+                               if any(permitted(ex.data["policy"], user, c.id, p, policy_address(request), entry.entry_id)
                                       for p in PERMISSIONS)]
                     if cameras:
                         devices.append({"id": entry.entry_id, "name": entry.title, "cameras": cameras})
@@ -1193,7 +1205,7 @@ class ExplorerView(HomeAssistantView):
                         unique_id = slugify(f"{device.device_info.serial_no.lower()}_{stream.id}")
                         if unique_id != entity.unique_id:
                             continue
-                        if not permitted(ex.data["policy"], user, camera.id, "live", request.remote, config.entry_id):
+                        if not permitted(ex.data["policy"], user, camera.id, "live", policy_address(request), config.entry_id):
                             raise web.HTTPForbidden()
                         return web.json_response({"entry": config.entry_id, "channel": camera.id, "name": camera.name})
                 raise web.HTTPNotFound()
@@ -1206,7 +1218,7 @@ class ExplorerView(HomeAssistantView):
             if not camera:
                 raise ValueError("Unknown channel")
             permission = ACTION_PERMISSIONS.get(action)
-            if not permitted(ex.data["policy"], user, channel, permission, request.remote, entry.entry_id):
+            if not permitted(ex.data["policy"], user, channel, permission, policy_address(request), entry.entry_id):
                 raise web.HTTPForbidden()
             if action == "stream_status":
                 if not user.is_admin:
@@ -1219,7 +1231,7 @@ class ExplorerView(HomeAssistantView):
             if action == "seek_examples":
                 return web.json_response({"examples": await seek_examples(device, body.get("language", "English"))})
             if action in ("ptz", "ptz_status", "ptz_preset"):
-                if not permitted(ex.data["policy"], user, channel, "live", request.remote, entry.entry_id):
+                if not permitted(ex.data["policy"], user, channel, "live", policy_address(request), entry.entry_id):
                     raise web.HTTPForbidden()
                 if action == "ptz_status":
                     try:
@@ -1247,7 +1259,7 @@ class ExplorerView(HomeAssistantView):
                 ex.audit(user, action, entry.entry_id, channel, str(body.get("direction") or body.get("preset") or ""))
                 return web.json_response({"ok": True})
             if action in ("events", "viewer_events", "access_revision", "access_events", "capture", "access_frame") and not permitted(
-                    ex.data["policy"], user, channel, "playback", request.remote, entry.entry_id):
+                    ex.data["policy"], user, channel, "playback", policy_address(request), entry.entry_id):
                 raise web.HTTPForbidden()
             if action in ("viewer_events", "access_revision"):
                 session = ex.active.get(body.get("token"))
@@ -1304,7 +1316,7 @@ class ExplorerView(HomeAssistantView):
                 if channel not in channels:
                     channels.insert(0, channel)
                 if any(not device.get_camera_by_id(c) or not permitted(
-                        ex.data["policy"], user, c, permission, request.remote, entry.entry_id) for c in channels):
+                        ex.data["policy"], user, c, permission, policy_address(request), entry.entry_id) for c in channels):
                     raise web.HTTPForbidden()
             key = f"{entry.entry_id}:{channel}"
             if action == "marks":
@@ -1569,11 +1581,11 @@ class ExplorerView(HomeAssistantView):
                         or ref["expires"] < monotonic() or not ref.get("target")):
                     raise ValueError("Select a recent search result")
                 if not permitted(ex.data["policy"], user, ref["channel"], ref["permission"],
-                                 request.remote, ref["entry"]):
+                                 policy_address(request), ref["entry"]):
                     raise web.HTTPForbidden()
                 if "image" in ref or ref.get("requires_playback"):
                     if not permitted(ex.data["policy"], user, ref["channel"], "playback",
-                                     request.remote, ref["entry"]):
+                                     policy_address(request), ref["entry"]):
                         raise web.HTTPForbidden()
                 if "image" in ref:
                     from .event_frames import normalized_rect
@@ -1625,7 +1637,7 @@ class ExplorerPreviewView(HomeAssistantView):
         if not channel.isdigit():
             raise web.HTTPNotFound()
         channel = int(channel)
-        if not permitted(ex.data["policy"], user, channel, "live", request.remote, entry):
+        if not permitted(ex.data["policy"], user, channel, "live", policy_address(request), entry):
             raise web.HTTPForbidden()
         config = ex.hass.config_entries.async_get_entry(entry)
         if not config or config.domain != DOMAIN or not getattr(config, "runtime_data", None):
@@ -1668,13 +1680,13 @@ class ExplorerImageView(HomeAssistantView):
         ref = ex.images.get(token)
         if not ref or ref["expires"] < monotonic() or ref["user"] != user.id:
             raise web.HTTPNotFound()
-        if not permitted(ex.data["policy"], user, ref["channel"], ref["permission"], request.remote, ref["entry"]):
+        if not permitted(ex.data["policy"], user, ref["channel"], ref["permission"], policy_address(request), ref["entry"]):
             raise web.HTTPForbidden()
         if ref.get("requires_playback") and not permitted(
-                ex.data["policy"], user, ref["channel"], "playback", request.remote, ref["entry"]):
+                ex.data["policy"], user, ref["channel"], "playback", policy_address(request), ref["entry"]):
             raise web.HTTPForbidden()
         if "image" in ref:
-            if not permitted(ex.data["policy"], user, ref["channel"], "playback", request.remote, ref["entry"]):
+            if not permitted(ex.data["policy"], user, ref["channel"], "playback", policy_address(request), ref["entry"]):
                 raise web.HTTPForbidden()
             return web.Response(body=ref["image"], content_type="image/jpeg", headers={"Cache-Control": "no-store"})
         entry = ex.hass.config_entries.async_get_entry(ref["entry"])
@@ -1733,7 +1745,7 @@ class ExplorerSnapshotView(HomeAssistantView):
         if not ref:
             raise web.HTTPNotFound()
         user = request[KEY_HASS_USER]
-        if not any(permitted(ex.data["policy"], user, ref["channel"], p, request.remote, ref["entry"])
+        if not any(permitted(ex.data["policy"], user, ref["channel"], p, policy_address(request), ref["entry"])
                    for p in ("live", "playback", "anpr")):
             raise web.HTTPForbidden()
         ex.audit(user, "snapshot_view", ref["entry"], ref["channel"])
@@ -1795,7 +1807,7 @@ class ExplorerStreamView(HomeAssistantView):
         if not session or session["user"].id != user.id:
             raise web.HTTPNotFound()
         permission = "live" if session["kind"] == "live" else "playback"
-        if not permitted(ex.data["policy"], user, session["channel"], permission, request.remote, session["entry"]):
+        if not permitted(ex.data["policy"], user, session["channel"], permission, policy_address(request), session["entry"]):
             raise web.HTTPForbidden()
         if session.get("worker") is None:
             raise web.HTTPNotFound()

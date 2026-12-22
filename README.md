@@ -149,7 +149,7 @@ When standard entities are enabled, native cameras are available in the Home Ass
 
 New installations restrict camera access to Hik Assistant by default. For existing installations, open **Hik Assistant → Settings → Access and activity → Load settings and activity**, then select **Restrict to Hik Assistant** for each recorder. The integration reloads after confirmation and stops loading its native camera and image entities. Use the Hik Assistant sidebar or **Hik Assistant camera** custom card to view feeds. Existing standard camera cards may become unavailable. Restore standard entities from the same screen or the recorder's integration options if needed. This setting does not restrict direct recorder access or entities provided by other integrations.
 
-Local access in Hik Assistant uses the HTTP peer address as interpreted by Home Assistant. Configure trusted proxies correctly and avoid treating a proxy address as a local client. Direct NVR access remains outside this policy. Activity records panel sessions and searches. Protect the stored audit history, which includes search text and plate labels.
+Local access in Hik Assistant uses the HTTP peer address. Home Assistant Cloud requests and requests carrying forwarding headers are treated as remote even when the proxy is on the local network. Configure trusted proxies correctly and exclude proxy addresses from local networks, especially if a proxy strips forwarding headers. Direct NVR access remains outside this policy. Activity records panel sessions and searches. Protect the stored audit history, which includes search text and plate labels.
 
 ## Presence notifications
 
