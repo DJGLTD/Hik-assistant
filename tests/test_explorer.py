@@ -1361,13 +1361,54 @@ def test_watch_activity_records_purpose_and_start_time(monkeypatch):
     monkeypatch.setattr("homeassistant.helpers.event.async_call_later", Mock())
     ex = explorer.Explorer(None)
     ex.audit = Mock()
-    user = SimpleNamespace(id="alice", name="Alice")
+    user = SimpleNamespace(id="alice", name="Alice", is_admin=True)
     token = ex.watch(user, "rec", 1, "playback", object(), "Incident review")
     session = ex.active[token]
     assert session["purpose"] == "Incident review"
     assert parse_time(session["started_at"]).tzinfo is not None
     assert "Incident review" in explorer.Explorer.watch_detail(session)
     assert ex.audit.call_args.args[-1] == "playback · Incident review"
+
+
+def test_watch_rechecks_policy_after_recorder_startup(monkeypatch):
+    monkeypatch.setattr(explorer, "Store", Mock())
+    ex = explorer.Explorer(None)
+    user = SimpleNamespace(id="alice", is_admin=False)
+    ex.data = {"policy": {"users": {"alice": {"rec:1": {"remote": ["live"]}}}}}
+    ex.close_stream = Mock()
+    ex.audit = Mock()
+    worker = object()
+    ex.data["policy"]["users"]["alice"]["rec:1"]["remote"] = []
+    with pytest.raises(explorer.web.HTTPForbidden):
+        ex.watch(user, "rec", 1, "live", worker)
+    ex.close_stream.assert_called_once_with(worker)
+    ex.audit.assert_not_called()
+    assert not ex.active
+
+
+async def test_denied_heartbeat_immediately_closes_session(monkeypatch):
+    monkeypatch.setattr(explorer, "Store", Mock())
+    monkeypatch.setattr("homeassistant.helpers.event.async_call_later", Mock())
+    ex = explorer.Explorer(None)
+    user = SimpleNamespace(id="alice", name="Alice", is_admin=False)
+    ex.data = {"policy": {"users": {"alice": {"rec:1": {"remote": ["live"]}}}}}
+    ex.audit, ex.close_stream = Mock(), Mock()
+    worker = object()
+    token = ex.watch(user, "rec", 1, "live", worker)
+    ex.data["policy"]["users"]["alice"]["rec:1"]["remote"] = []
+
+    class Request(dict):
+        remote = "192.0.2.1"
+        headers = {}
+
+        async def json(self):
+            return {"action": "heartbeat", "token": token, "playing": True}
+
+    with pytest.raises(explorer.web.HTTPForbidden):
+        await explorer.ExplorerView(ex).post(Request({explorer.KEY_HASS_USER: user}))
+    assert token not in ex.active
+    ex.close_stream.assert_called_once_with(worker)
+    assert ex.audit.call_args.args[1] == "watch_revoked"
 
 
 def test_watch_activity_excludes_paused_time(monkeypatch):
@@ -1377,7 +1418,7 @@ def test_watch_activity_excludes_paused_time(monkeypatch):
     monkeypatch.setattr("homeassistant.helpers.event.async_call_later", Mock())
     ex = explorer.Explorer(None)
     ex.audit = Mock()
-    user = SimpleNamespace(id="alice", name="Alice")
+    user = SimpleNamespace(id="alice", name="Alice", is_admin=True)
     token = ex.watch(user, "rec", 1, "playback", object(), "Incident review")
     session = ex.active[token]
     ex.watch_activity(session, True)
@@ -1401,7 +1442,7 @@ def test_viewing_audit_correlates_sessions_and_caps_timeout_at_last_observation(
     ex = explorer.Explorer(None)
     ex.audit = Mock()
     ex.close_stream = Mock()
-    user = SimpleNamespace(id="alice", name="Alice")
+    user = SimpleNamespace(id="alice", name="Alice", is_admin=True)
     token = ex.watch(user, "rec", 1, "live", object(), "Monitoring")
     session = ex.active[token]
     ex.watch_activity(session, True)
@@ -1425,7 +1466,7 @@ def test_recording_activity_identifies_media_range(monkeypatch):
     monkeypatch.setattr("homeassistant.helpers.event.async_call_later", Mock())
     ex = explorer.Explorer(None)
     ex.audit = Mock()
-    token = ex.watch(SimpleNamespace(id="alice"), "rec", 1, "playback", object(),
+    token = ex.watch(SimpleNamespace(id="alice", is_admin=True), "rec", 1, "playback", object(),
                      "Incident review", "12:00–12:01")
     assert "12:00–12:01" in ex.audit.call_args.args[-1]
     assert "12:00–12:01" in ex.watch_detail(ex.active[token])

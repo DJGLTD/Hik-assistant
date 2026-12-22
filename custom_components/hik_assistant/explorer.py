@@ -1377,6 +1377,11 @@ class Explorer:
         await self.search_jobs.close_entry(entry)
 
     def watch(self, user, entry, channel, kind, worker, purpose="", media="", playback_range=None, position=None, address=None):
+        # Recorder startup can await network work while the policy changes.
+        permission = "live" if kind == "live" else "playback"
+        if not permitted(self.data.get("policy", {}), user, channel, permission, address, entry):
+            self.close_stream(worker)
+            raise web.HTTPForbidden()
         token = str(uuid4())
         purpose = str(purpose or "").strip()[:128] or ("Live monitoring" if kind == "live" else "Recording review")
         self.active[token] = {"user": user, "entry": entry, "channel": channel, "audit_id": str(uuid4()),
@@ -1711,6 +1716,9 @@ class ExplorerView(HomeAssistantView):
                     permission = "live" if session["kind"] == "live" else "playback"
                     if not permitted(ex.data["policy"], user, session["channel"], permission,
                                      policy_address(request), session["entry"]):
+                        del ex.active[token]
+                        ex.close_stream(session["worker"])
+                        ex.audit_watch(session, "watch_revoked", reason="permission_changed")
                         raise web.HTTPForbidden()
                     session["seen"] = monotonic()
                     ex.report_position(session, body.get("position"))
@@ -2044,9 +2052,9 @@ class ExplorerView(HomeAssistantView):
                 else:
                     convert = bool(compatibility)
                 worker = await ex.live_worker(entry, device, channel, stream, convert)
-                ex.audit(user, action, entry.entry_id, channel)
                 token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"),
                                  address=policy_address(request))
+                ex.audit(user, action, entry.entry_id, channel)
                 ex.active[token]["low_latency"] = body.get("lowLatency") is True
                 return web.json_response({"url": ex.stream_url(token), "token": token,
                                           "quality": stream_quality(stream), "audio": bool(getattr(stream, "audio", False)),
