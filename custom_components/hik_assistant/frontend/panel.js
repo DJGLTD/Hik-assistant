@@ -707,14 +707,18 @@ class HikAssistantPanel extends HTMLElement {
       const results = this.el("div", undefined, list);
       results.className = "plate-list-results";
       results.setAttribute("aria-live", "polite");
-      let generation = 0;
-      const load = async (scope, offset, current) => {
-        if (!offset) results.textContent = "Loading recorder plate list…";
+      let generation = 0, reviewed = null, revision = null, resolvedScope = null, loading = 0;
+      const load = async (scope, offset, current, quiet = false) => {
+        loading++;
+        if (!offset && !quiet) results.textContent = "Loading recorder plate list…";
         try {
-          const data = await this.api("nvr_plate_list", {...scope, offset});
+          const data = await this.api("nvr_plate_list", {...scope, offset,
+            ...(quiet && revision ? {sync:true, revision} : {})});
           if (current !== generation || scope.entry !== this.entry.value || scope.channel !== Number(this.channel.value)) return;
+          if (quiet && (data.unchanged || data.revision && data.revision === revision)) return;
           if (!offset) {
             results.replaceChildren();
+            reviewed = scope; revision = data.revision || null; resolvedScope = data.scope;
             this.el("p", `${data.total} matching ${data.scope === "channel" ? "camera" : "recorder-wide"} plates`, results);
           }
           for (const row of data.rows) {
@@ -730,10 +734,20 @@ class HikAssistantPanel extends HTMLElement {
             });
           }
         } catch (error) {
-          if (current === generation) this.el("p", `Plate list unavailable: ${error.message}`, results);
+          if (current === generation && !quiet) this.el("p", `Plate list unavailable: ${error.message}`, results);
           throw error;
-        }
+        } finally { loading--; }
       };
+      this.refreshRecorderPlateList = async (mark = null) => {
+        if (!this.isConnected || document.hidden || this.activeTool !== "Smart Search" || !list.open || !reviewed || loading ||
+            reviewed.entry !== this.entry.value || reviewed.channel !== Number(this.channel.value)) return;
+        if (mark && resolvedScope === "channel" && Number(mark.channel) !== reviewed.channel) return;
+        await load(reviewed, 0, ++generation, true);
+      };
+      list.addEventListener("toggle", () => {
+        if (list.open) this.refreshRecorderPlateList().catch(() => {});
+      });
+      this.plateListTimer = setInterval(() => this.refreshRecorderPlateList().catch(() => {}), 60000);
       const review = this.button(list, "Review recorder list", () => load({entry:this.entry.value,
         channel:Number(this.channel.value), query:plate.value, scope:writeScope.value}, 0, ++generation));
       list.insertBefore(review, results);
@@ -774,11 +788,11 @@ class HikAssistantPanel extends HTMLElement {
     this.openTool(null);
     this._hass.connection.subscribeEvents(event => {
       const mark = event.data;
+      if (mark.entry_id === this.entry.value) this.refreshRecorderPlateList?.(mark).catch(() => {});
       if (mark.entry_id === this.entry.value && Number(mark.channel) === Number(this.channel.value)) {
         this.status.textContent = "Review marks updated";
         if (this.showingMarks) this.search("marks").catch(() => {});
         if (this.showingPlates) this.refreshPlateLabels().catch(() => {});
-        else if (this.showingPlates) this.search("plates").catch(() => {});
       }
     }, "hik_assistant_plate_mark").then(unsubscribe => {
       if (this.isConnected) this.unsubscribe = unsubscribe; else unsubscribe();
@@ -1576,6 +1590,7 @@ class HikAssistantPanel extends HTMLElement {
     this.settingsArea.hidden = this.activeTool !== "Settings";
     this.playbackArea.hidden = this.activeTool !== "Playback";
     this.searchArea.hidden = this.activeTool !== "Smart Search";
+    if (this.activeTool === "Smart Search") this.refreshRecorderPlateList?.().catch(() => {});
     this.results.hidden = this.activeTool !== "Smart Search" && this.activeTool !== "Playback";
     if (navigate && this.grid) this.grid.hidden = !!this.activeTool;
     if (navigate && !title) {
@@ -2827,6 +2842,7 @@ class HikAssistantPanel extends HTMLElement {
     this.orientationMedia?.removeEventListener("change", this.onOrientationChange);
     this.closeMultiView();
     clearInterval(this.accessEventTimer);
+    clearInterval(this.plateListTimer);
     if (this.onLocationChanged) {
       window.removeEventListener("location-changed", this.onLocationChanged);
       window.removeEventListener("popstate", this.onLocationChanged);

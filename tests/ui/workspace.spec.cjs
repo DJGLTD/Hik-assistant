@@ -543,6 +543,35 @@ test("recorder plate list can be reviewed without writing", async ({page}, info)
   expect(requests.map(r => r.offset)).toEqual([0,100]);
 });
 
+test("recorder plate list refreshes changed revisions without discarding unchanged pages", async ({page}) => {
+  await configureFixture(page);
+  let revision = "first", requests = 0;
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action !== "nvr_plate_list") return route.continue();
+    requests++;
+    return route.fulfill({json:{scope:"recorder", revision, total:101,
+      rows:body.offset ? [{plate:"SECOND", group:0}] :
+        [{plate:revision === "first" ? "FIRST" : "UPDATED", group:1}],
+      nextOffset:body.offset ? null : 100}});
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByText("Recorder plate list", {exact:true}).click();
+  await page.getByRole("button", {name:"Review recorder list"}).click();
+  await expect(page.getByRole("button", {name:"FIRST · Allowlist"})).toBeVisible();
+  await page.getByRole("button", {name:"Load more plates"}).click();
+  await expect(page.getByRole("button", {name:"SECOND · Blocklist"})).toBeVisible();
+  const panel = page.locator("hik-assistant-panel");
+  await panel.evaluate(p => p.refreshRecorderPlateList());
+  await expect(page.getByRole("button", {name:"SECOND · Blocklist"})).toBeVisible();
+  revision = "second";
+  await panel.evaluate(p => p.refreshRecorderPlateList());
+  await expect(page.getByRole("button", {name:"UPDATED · Allowlist"})).toBeVisible();
+  await expect(page.getByRole("button", {name:"SECOND · Blocklist"})).toBeHidden();
+  expect(requests).toBe(4);
+});
+
 test("plate review and updates use the selected camera scope", async ({page}) => {
   await configureFixture(page);
   let update, review;

@@ -1336,6 +1336,16 @@ def test_plate_list_preserves_other_entries():
     assert plate_entries(updated) == {"test1": 1, "test2": 1, "test3": 0}
 
 
+def test_plate_list_revision_covers_later_pages():
+    from custom_components.hik_assistant.plate_list import plate_list_revision
+
+    rows = [{"plate": f"TEST{i:03}", "group": 0} for i in range(120)]
+    revision = plate_list_revision(rows)
+    assert plate_list_revision(rows) == revision
+    rows[-1]["group"] = 1
+    assert plate_list_revision(rows) != revision
+
+
 @pytest.mark.parametrize("admin", [True, False])
 async def test_review_recorder_plate_list_is_read_only_and_paginated(monkeypatch, admin):
     from aiohttp import web
@@ -1369,6 +1379,12 @@ async def test_review_recorder_plate_list_is_read_only_and_paginated(monkeypatch
     data = json.loads(response.body)
     assert data["total"] == 120 and len(data["rows"]) == 20 and data["nextOffset"] is None
     export.assert_awaited_once_with(device)
+    request.json = AsyncMock(return_value={"action": "nvr_plate_list", "entry": "nvr", "channel": 2,
+                                          "group": 1, "sync": True, "revision": data["revision"]})
+    ex.audit.reset_mock()
+    unchanged = await view.post(request)
+    assert json.loads(unchanged.body) == {"revision": data["revision"], "unchanged": True}
+    ex.audit.assert_not_called()
 
 
 @pytest.mark.parametrize("scope,channel_result,expected_status", [

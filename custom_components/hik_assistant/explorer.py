@@ -1599,7 +1599,7 @@ class ExplorerView(HomeAssistantView):
                 if (type(offset) is not int or not 0 <= offset <= 30000
                         or (group is not None and (type(group) is not int or group not in (0, 1)))):
                     raise ValueError("Invalid plate list filter")
-                from .plate_list import plate_entries
+                from .plate_list import plate_entries, plate_list_revision
                 requested_scope = body.get("scope", "auto")
                 if requested_scope not in ("auto", "channel", "recorder"):
                     raise ValueError("Invalid plate list scope")
@@ -1620,10 +1620,13 @@ class ExplorerView(HomeAssistantView):
                     channel_rows = [{"plate": p.upper(), "group": g} for p, g in entries.items()]
                 rows = sorted((r for r in channel_rows if query in r["plate"].casefold()
                                and (group is None or r["group"] == group)), key=lambda r: r["plate"])
+                revision = await ex.hass.async_add_executor_job(plate_list_revision, rows)
+                if body.get("sync") is True and body.get("revision") == revision:
+                    return web.json_response({"revision": revision, "unchanged": True})
                 ex.audit(user, action, entry.entry_id, channel, f"List review · {query}")
                 return web.json_response({"rows": rows[offset:offset + 100], "total": len(rows),
                                           "nextOffset": offset + 100 if offset + 100 < len(rows) else None,
-                                          "scope": scope})
+                                          "scope": scope, "revision": revision})
             if action in ("nvr_mark", "mark_and_nvr"):
                 if not user.is_admin:
                     raise web.HTTPForbidden()

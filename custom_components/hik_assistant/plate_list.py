@@ -1,11 +1,18 @@
 """Read and update the recorder's exported XLS plate list."""
 
 from io import BytesIO
+from hashlib import sha256
+import json
 import math
 from xml.etree import ElementTree as ET
 
 XLS_MAGIC = bytes.fromhex("d0cf11e0a1b11ae1")
 ISAPI_NAMESPACE = "http://www.isapi.org/ver20/XMLSchema"
+
+
+def plate_list_revision(rows):
+    """Identify changes anywhere in the reviewed list, including later pages."""
+    return sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def plate_search_request(search_id, offset, limit=100):
