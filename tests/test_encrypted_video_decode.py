@@ -59,10 +59,41 @@ def test_h264_wrapper_removal_preserves_short_final_fragment():
     assert plain[:1] + b"".join(payload[2:] for payload in payloads) == plain
 
 
+@pytest.mark.parametrize(("decoder_type", "header", "kind"), [
+    (H264Decryptor, b"\x7c", 5),
+    (H265Decryptor, b"\x62\x01", 19),
+])
+def test_clear_fragments_are_forwarded_without_waiting_for_the_nal_end(decoder_type, header, kind):
+    decoder = decoder_type("ABCDEF")
+    first = interleaved(header + bytes([kind | 128]) + b"first", 65535)
+    middle = interleaved(header + bytes([kind]) + b"middle", 0)
+    last = interleaved(header + bytes([kind | 64]) + b"last", 1)
+    assert decoder.feed(first) == [first]
+    assert decoder.feed(middle) == [middle]
+    assert decoder.feed(last) == [last]
+    assert decoder.feed(first) == [first]
+    assert decoder.feed(last) == []  # A missing packet invalidates this unit.
+    assert decoder.feed(middle) == []
+    assert decoder.feed(first) == [first]
+
+
+@pytest.mark.parametrize(("decoder_type", "header", "kind"), [
+    (H264Decryptor, b"\x7c", 5),
+    (H265Decryptor, b"\x62\x01", 19),
+])
+def test_clear_fragment_rejects_unexpected_encryption_marker(decoder_type, header, kind):
+    decoder = decoder_type("ABCDEF")
+    first = interleaved(header + bytes([kind | 128]) + b"first", 1)
+    marked = interleaved(header + bytes([kind | 64]) + b"last", 2, encrypted=True)
+    assert decoder.feed(first) == [first]
+    assert decoder.feed(marked) == []
+
+
 @pytest.mark.parametrize("codec,encoder,decryptor", [
     ("h264", "libx264", H264Decryptor), ("hevc", "libx265", H265Decryptor),
 ])
-def test_encrypted_fragmented_video_decodes(codec, encoder, decryptor):
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_fragmented_video_decodes(codec, encoder, decryptor, encrypted):
     ffmpeg = ffmpeg_binary()
     encoders = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, check=True)
     if encoder.encode() not in encoders.stdout:
@@ -83,11 +114,14 @@ def test_encrypted_fragmented_video_decodes(codec, encoder, decryptor):
         if len(nal) < header_size + 16:
             output += b"\x00\x00\x00\x01" + nal
             continue
-        plain = nal if codec == "h264" else nal[2:]
-        count = min(4096, len(plain) // 16 * 16)
-        cipher = Cipher(algorithms.AES(cipher_key("ABCDEF")), modes.ECB()).encryptor()  # noqa: S305
-        wrapped = (nal[:header_size] + cipher.update(plain[:count]) + cipher.finalize() + plain[count:])
-        encrypted_count += 1
+        if encrypted:
+            plain = nal if codec == "h264" else nal[2:]
+            count = min(4096, len(plain) // 16 * 16)
+            cipher = Cipher(algorithms.AES(cipher_key("ABCDEF")), modes.ECB()).encryptor()  # noqa: S305
+            wrapped = (nal[:header_size] + cipher.update(plain[:count]) + cipher.finalize() + plain[count:])
+            encrypted_count += 1
+        else:
+            wrapped = nal
         if codec == "h264":
             fu_header = bytes([(nal[0] & 0xe0) | 28])
             kind = nal[0] & 31
@@ -101,11 +135,11 @@ def test_encrypted_fragmented_video_decodes(codec, encoder, decryptor):
             sequence = (sequence + 1) % 65536
             flags = kind | (128 if index == 0 else 0) | (64 if index == len(pieces) - 1 else 0)
             frames.extend(decoder.feed(interleaved(fu_header + bytes([flags]) + piece,
-                                                   sequence, encrypted=index == 0)))
+                                                   sequence, encrypted=encrypted and index == 0)))
         restored = nal[:header_size] + b"".join(rtp_payload(frame)[header_size + 1:] for frame in frames)
         assert restored == nal
         output += b"\x00\x00\x00\x01" + restored
-    assert encrypted_count > 0
+    assert not encrypted or encrypted_count > 0
     def decode(data):
         return subprocess.run([ffmpeg, "-v", "error", "-f", codec, "-i", "pipe:0",
                                "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"],

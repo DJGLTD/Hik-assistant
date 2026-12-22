@@ -168,6 +168,26 @@ class H264Decryptor:
         self.sequence = 0
         self.header = 0
         self.encrypted = False
+        self.clear_fragment = False
+
+    def forward_clear_fragment(self, frame, *, start, finish, flagged, sequence, identity):
+        """Forward clear FU packets immediately, dropping incomplete units after loss."""
+        if start:
+            self.parts.clear()
+            self.clear_fragment = False
+            if flagged:
+                return None  # The encrypted unit needs reassembly.
+            self.identity, self.sequence = identity, sequence
+            self.clear_fragment = not finish
+            return [frame]
+        if self.clear_fragment:
+            if flagged or identity != self.identity or sequence != (self.sequence + 1) % 65536:
+                self.clear_fragment = False
+                return []
+            self.sequence = sequence
+            self.clear_fragment = not finish
+            return [frame]
+        return None
 
     def nal(self, data: bytes) -> bytes:
         # H.264 encrypted wrapper: copied header + AES(original NAL) + clear tail.
@@ -208,6 +228,7 @@ class H264Decryptor:
         kind = packet[offset] & 31
         if kind != 28:
             self.parts.clear()
+            self.clear_fragment = False
             if not flagged:
                 return [frame]
             payload = packet[offset:end]
@@ -235,6 +256,11 @@ class H264Decryptor:
         start, finish = packet[offset + 1] & 128, packet[offset + 1] & 64
         sequence = int.from_bytes(packet[2:4], "big")
         identity = packet[4:12]  # timestamp + SSRC
+        forwarded = self.forward_clear_fragment(
+            frame, start=start, finish=finish, flagged=flagged, sequence=sequence, identity=identity
+        )
+        if forwarded is not None:
+            return forwarded
         if start:
             self.parts.clear()
             self.size = 1
@@ -316,6 +342,7 @@ class H265Decryptor(H264Decryptor):
         kind = (payload[0] >> 1) & 63
         if kind != 49:
             self.parts.clear()
+            self.clear_fragment = False
             if not flagged:
                 return [frame]
             if kind < 48:
@@ -341,6 +368,11 @@ class H265Decryptor(H264Decryptor):
         start, finish = payload[2] & 128, payload[2] & 64
         sequence = int.from_bytes(packet[2:4], "big")
         identity = packet[4:12]
+        forwarded = self.forward_clear_fragment(
+            frame, start=start, finish=finish, flagged=flagged, sequence=sequence, identity=identity
+        )
+        if forwarded is not None:
+            return forwarded
         if start:
             self.parts.clear()
             self.header = bytes([(payload[0] & 0x81) | ((payload[2] & 63) << 1), payload[1]])
