@@ -324,6 +324,9 @@ class HikAssistantPanel extends HTMLElement {
         min-height:44px; min-width:0; margin:0; padding:5px 3px; white-space:nowrap }
       .timeline-actions .hik-icon { width:19px; height:19px }
       .timeline-actions .timeline-play span { display:none }
+      .timeline-actions .timeline-play { background:var(--hik-accent); color:var(--text-primary-color,#fff); border-color:transparent }
+      .timeline-actions .timeline-play .hik-icon { width:22px; height:22px }
+      .timeline-actions .timeline-speed { font-weight:650; font-variant-numeric:tabular-nums }
       .timeline-panel > p { text-align:center; font-weight:650; font-variant-numeric:tabular-nums; margin:12px 0 4px }
       .plate-list { margin:0 }
       .plate-list label { display:flex; flex-direction:column; gap:5px; margin:8px 0; max-width:360px }
@@ -533,8 +536,10 @@ class HikAssistantPanel extends HTMLElement {
       if (this.viewerKind === "playback") {
         this.video.defaultPlaybackRate = this.video.playbackRate = rates[this.speedIndex];
       }
-      this.speedButton.textContent = rates[this.speedIndex] + "×";
+      this.updatePlaybackSpeedButton(rates[this.speedIndex]);
     });
+    this.speedButton.className = "timeline-speed";
+    this.updatePlaybackSpeedButton(1);
     this.el("small", "Drag to seek · Pinch to zoom", this.timelinePanel).className = "timeline-hint";
     this.timelineAccess = this.el("div", undefined, this.timelinePanel);
     this.timelineAccess.className = "viewer-events";
@@ -1216,6 +1221,13 @@ class HikAssistantPanel extends HTMLElement {
     if (!this.timelinePlayButton) return;
     const playing = this.viewerKind === "playback" && !!this.token && !this.video.paused;
     this.setButtonIcon(this.timelinePlayButton, playing ? "Pause" : "Play");
+  }
+  updatePlaybackSpeedButton(rate) {
+    if (!this.speedButton) return;
+    const label = `${rate}×`;
+    this.speedButton.textContent = label;
+    this.speedButton.setAttribute("aria-label", label);
+    this.speedButton.title = `Playback speed ${label}`;
   }
   async toggleTimelinePlayback() {
     if (this.viewerKind !== "playback" || !this.token) {
@@ -2102,7 +2114,7 @@ class HikAssistantPanel extends HTMLElement {
     if (this.timelinePanel) this.timelinePanel.hidden = true;
     if (this.video) this.video.defaultPlaybackRate = this.video.playbackRate = 1;
     this.speedIndex = 0;
-    if (this.speedButton) this.speedButton.textContent = "1×";
+    this.updatePlaybackSpeedButton(1);
     await this.endWatch();
     let attempt = this.liveAttempt;
     const selection = {entry:this.entry.value, channel:Number(this.channel.value), quality:this.liveQuality || "sub", ...extra};
