@@ -209,3 +209,5 @@ The recorder search status displays engine states and linked channel counts.
 Synthetic status renders are available for [desktop](screenshots/acuseek-engine-status-desktop.png) and [mobile](screenshots/acuseek-engine-status-mobile.png).
 
 Plate-review updates are grouped by camera for 500 ms to reduce repeated requests during bursts. Pending label reads are serialized per camera. Synthetic stream diagnostic renders are available for [desktop](screenshots/stream-test-desktop.png) and [mobile](screenshots/stream-test-mobile.png).
+
+When a background event screenshot becomes available, the camera viewer refreshes its history. A retained image revision replaces a previously failed thumbnail row without rebuilding unchanged rows.

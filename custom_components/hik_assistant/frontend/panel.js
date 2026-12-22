@@ -756,6 +756,10 @@ class HikAssistantPanel extends HTMLElement {
       "hik_assistant_event").then(unsubscribe => {
       if (this.isConnected) this.unsubscribeCameraEvents = unsubscribe; else unsubscribe();
     }).catch(() => {});
+    this._hass.connection.subscribeEvents(event => this.queueViewerEventRefresh(event.data),
+      "hik_assistant_event_image_ready").then(unsubscribe => {
+      if (this.isConnected) this.unsubscribeImageReady = unsubscribe; else unsubscribe();
+    }).catch(() => {});
     await this.run(async () => {
       const {data:info, error} = await devicesRequest;
       if (error) throw error;
@@ -1957,7 +1961,8 @@ class HikAssistantPanel extends HTMLElement {
     } else if (changed) this.renderHistory(history, data.accessSignature);
   }
   viewerEventShape(event) {
-    return JSON.stringify([event.time, event.type, event.deviceName, !!event.image?.previewToken]);
+    return JSON.stringify([event.time, event.type, event.deviceName, !!event.image?.previewToken,
+      event.image?.revision || ""]);
   }
   viewerEventKey(event) {
     return event.accessEventId || JSON.stringify([event.time, event.type, event.source || ""]);
@@ -1990,8 +1995,7 @@ class HikAssistantPanel extends HTMLElement {
       history.rows = new Map();
       this.eventList.replaceChildren();
     }
-    const signature = JSON.stringify(events.map(event => [this.viewerEventKey(event), event.time,
-      event.type, event.deviceName, !!event.image?.previewToken]));
+    const signature = JSON.stringify(events.map(event => [this.viewerEventKey(event), this.viewerEventShape(event)]));
     if (history.renderSignature === signature) return;
     history.renderSignature = signature;
     this.eventList.querySelector?.(".history-empty")?.remove();
@@ -4143,6 +4147,7 @@ class HikAssistantPanel extends HTMLElement {
     if (this.unsubscribe) this.unsubscribe();
     if (this.unsubscribePlates) this.unsubscribePlates();
     if (this.unsubscribeCameraEvents) this.unsubscribeCameraEvents();
+    if (this.unsubscribeImageReady) this.unsubscribeImageReady();
     this.setViewerMonitor(false);
     clearTimeout(this.previewTimer);
     if (this.onFullscreenChange) document.removeEventListener("fullscreenchange", this.onFullscreenChange);

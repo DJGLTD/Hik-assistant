@@ -1560,7 +1560,7 @@ class Explorer:
                 self.images[token] = {"user": user.id, "entry": entry, "channel": channel,
                     "permission": permission, "snapshot": snapshot, "requires_playback": True,
                     "expires": monotonic() + 300}
-                event["image"] = {"previewToken": token}
+                event["image"] = {"previewToken": token, "revision": snapshot}
                 continue
             existing = event.get("image", {}).get("previewToken")
             if existing:

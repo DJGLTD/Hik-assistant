@@ -2,6 +2,32 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("newly retained event images replace failed thumbnail rows", async ({page}) => {
+  await configureFixture(page);
+  await page.goto("/hik-assistant");
+  await expect(page.getByRole("button", {name:"View North entrance live"})).toBeVisible();
+  const result = await page.locator("hik-assistant-panel").evaluate(panel => {
+    const container = document.createElement("div");
+    panel.eventList = container;
+    let renders = 0;
+    panel.renderViewerEvents = () => {
+      const row = document.createElement("div");
+      row.textContent = String(++renders);
+      container.append(row);
+      return row;
+    };
+    const history = {entry:"rec", channel:1};
+    const event = {time:"2026-01-01T12:00:00Z", type:"motion", image:{previewToken:"first"}};
+    panel.reconcileViewerHistory(history, [event]);
+    const first = container.firstChild;
+    panel.reconcileViewerHistory(history, [{...event, image:{previewToken:"second", revision:"retained"}}]);
+    const replaced = first !== container.firstChild;
+    panel.reconcileViewerHistory(history, [{...event, image:{previewToken:"third", revision:"retained"}}]);
+    return {replaced, renders};
+  });
+  expect(result).toEqual({replaced:true, renders:2});
+});
+
 test("plate review bursts share one refresh per camera", async ({page}) => {
   await configureFixture(page);
   await page.goto("/hik-assistant");

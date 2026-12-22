@@ -34,7 +34,7 @@ async def test_capture_deduplicates_and_unsubscribes_on_unload():
         recorded_previews=SimpleNamespace(frame=capture),
         snapshot=lambda image, entry, channel, stamp: snapshots.put(image, entry, channel, stamp))
     unsubscribe = Mock()
-    hass = SimpleNamespace(bus=SimpleNamespace(async_listen=Mock(return_value=unsubscribe)),
+    hass = SimpleNamespace(bus=SimpleNamespace(async_listen=Mock(return_value=unsubscribe), async_fire=Mock()),
                            async_create_background_task=lambda coro, name: asyncio.create_task(coro))
     entry = SimpleNamespace(entry_id="rec", async_on_unload=Mock())
     device = SimpleNamespace(get_camera_by_id=lambda channel: object() if channel == 1 else None)
@@ -48,6 +48,7 @@ async def test_capture_deduplicates_and_unsubscribes_on_unload():
     await asyncio.sleep(0)
     capture.assert_awaited_once_with(entry, 1, snapshot_stamp(stamp), retry=False)
     assert snapshot_stamp(stamp) in snapshots.event_index("rec", 1)
+    hass.bus.async_fire.assert_called_once_with("hik_assistant_event_image_ready", {"entry_id": "rec", "channel_id": 1})
     receive(event)
     stop = entry.async_on_unload.call_args.args[0]
     stop()
@@ -113,6 +114,7 @@ async def test_retained_event_preview_enforces_playback_and_camera_scope(monkeyp
     events = [{"time": stamp, "type": "motion"}]
     ex.attach_recorded_previews(events, user, "rec", 1, "playback")
     token = events[0]["image"]["previewToken"]
+    assert events[0]["image"]["revision"] == ex.snapshots.event_index("rec", 1)[snapshot_stamp(stamp)]
     view = explorer_module.ExplorerImageView(ex)
     class Request(dict):
         headers = {}

@@ -6,7 +6,7 @@ import logging
 
 from homeassistant.core import callback
 
-from .const import HIKVISION_EVENT
+from .const import DOMAIN, HIKVISION_EVENT
 from .event_snapshots import snapshot_stamp
 
 _LOGGER = logging.getLogger(__name__)
@@ -25,7 +25,13 @@ def setup_event_capture(hass, entry, device, explorer):
             try:
                 image = await explorer.recorded_previews.frame(entry, channel, stamp, retry=bool(delay))
                 if not closed:
-                    explorer.snapshot(image, entry.entry_id, channel, stamp)
+                    token = explorer.snapshot(image, entry.entry_id, channel, stamp)
+                    if token:
+                        # Open viewers can replace a failed thumbnail as soon as
+                        # the recorder's indexed frame becomes available.
+                        hass.bus.async_fire(f"{DOMAIN}_event_image_ready", {
+                            "entry_id": entry.entry_id, "channel_id": channel,
+                        })
                 return
             except Exception as err:
                 _LOGGER.debug("Event screenshot not ready for channel %s (%s)", channel, type(err).__name__)
