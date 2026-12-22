@@ -2898,15 +2898,20 @@ async def text_search(device, payload, similarity=60):
         channels = payload.get("channelList") or []
         if channels:
             try:
-                status = await seek_capabilities(device, channels[0])
+                status = await seek_capabilities(device, channels[0], overview=True)
             except (httpx.HTTPError, ValueError, AttributeError):
                 raise err from None
             engines = status.get("engines")
             modes = ", ".join(f"{e.get('mode') or 'unknown'} ({e.get('state') or 'unknown'})"
                               for e in engines) if engines else "unavailable"
+            overview = status.get("engineOverview") or []
+            assignment_hint = (" The recorder reports no channels linked to its open-search engine. "
+                               "Check Event Center → Engine Settings → AcuSeek."
+                               if any(e.get("mode") == "openSearch" and e.get("linkedChannels") == 0
+                                      for e in overview) else "")
             raise AcuSeekModelError(
                 f"{err} Recorder consent: {status.get('consent', 'unknown')}. "
-                f"First selected camera engines: {modes}."
+                f"First selected camera engines: {modes}.{assignment_hint}"
             ) from None
         raise
     task_id = task.get("taskID")

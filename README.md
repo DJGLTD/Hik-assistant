@@ -210,6 +210,10 @@ In the integration’s Configure dialog, enter the recorder verification code as
 
 The loopback RTSP relay handles recorder authentication for live and recorded streams. In Configure, enter the NVR's stream verification code to decrypt H.264 or H.265 video. The code is stored in the Home Assistant config entry. Encrypted audio is unsupported. The relay is based on the Apache-2.0 licensed implementation in [Hikvision Bridge](https://github.com/yannik2480/hikvision_bridge), with its license included in `LICENSE-relay.txt`. HEVC protocol findings come from [Sentinel Eye](https://github.com/dsameendra/sentinel-eye), whose MIT license is in `LICENSE-hevc-reference.txt`. The bundled HLS player license is in `frontend/hls.js.LICENSE.txt`.
 
+### Recorder search diagnostics
+
+When AcuSeek reports a model-data error, the panel also checks the recorder-wide engine assignments. If the open-search engine reports zero linked channels, the error points to the recorder's engine settings. An analyzing state alone does not establish that a search model is available. The integration leaves recorder engine assignments and consent unchanged.
+
 ## Activity records
 
 Viewing records share a non-secret session ID across starts, pauses, seeks and ends. End records include the reason and observed viewing duration. A missing heartbeat ends the session at the last observation, which can include authenticated stream requests. Duration reflects reported playback and cannot prove that a person watched the screen.

@@ -212,6 +212,8 @@ Plate-review updates are grouped by camera for 500 ms to reduce repeated request
 
 When a background event screenshot becomes available, the camera viewer refreshes its history. A retained image revision replaces a previously failed thumbnail row without rebuilding unchanged rows.
 
+When the recorder cannot load its AcuSeek model, the search result area offers indexed event browsing for the first selected camera if playback is permitted. Synthetic failure-state renders are available for [desktop](screenshots/acuseek-failure-desktop.png) and [mobile](screenshots/acuseek-failure-mobile.png).
+
 Camera viewers without linked access-control events skip the ten-second access revision check. They refresh recorder history once per minute and still respond to incoming event alerts and returning to the app. Linked cameras retain the ten-second check. This reduces routine viewer requests from six revision checks and one history refresh per minute to one history refresh per minute on unlinked cameras, excluding incoming alerts.
 
 Stream settings can also test audio by decoding up to three seconds through the private relay. The result reports average and peak levels without retaining audio or exposing decoder logs. Near-silent audio and unsupported encrypted audio are identified separately. Browser audio output and physical recorder behavior still require hardware validation.

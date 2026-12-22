@@ -689,6 +689,16 @@ async def test_seek_model_error_includes_reported_engine_state(monkeypatch):
         await explorer.text_search(object(), {"channelList": [1], "text": "person"})
 
 
+async def test_seek_model_error_reports_unassigned_open_search(monkeypatch):
+    monkeypatch.setattr(explorer, "json_request", AsyncMock(side_effect=explorer.AcuSeekModelError("Model unavailable.")))
+    monkeypatch.setattr(explorer, "seek_capabilities", AsyncMock(return_value={
+        "consent": "authorized", "engines": [],
+        "engineOverview": [{"mode": "openSearch", "state": "analyzing", "linkedChannels": 0}],
+    }))
+    with pytest.raises(explorer.AcuSeekModelError, match="no channels linked to its open-search engine"):
+        await explorer.text_search(object(), {"channelList": [1], "text": "person"})
+
+
 async def test_seek_model_error_survives_unavailable_diagnostics(monkeypatch):
     monkeypatch.setattr(explorer, "json_request", AsyncMock(side_effect=explorer.AcuSeekModelError("Model data unavailable.")))
     monkeypatch.setattr(explorer, "seek_capabilities", AsyncMock(side_effect=ValueError()))

@@ -2719,11 +2719,28 @@ class HikAssistantPanel extends HTMLElement {
       extra.channel = channels[0];
       extra.channels = channels;
     }
-    const data = action === "seek" || action === "search"
+    let data;
+    try {
+      data = action === "seek" || action === "search"
       ? await this.backgroundSearch(action, extra, generation) : await this.api(action, extra).catch(error => {
         if (this.plateLive?.generation === generation) this.stopPlateLive();
         throw error;
       });
+    } catch (error) {
+      if (action !== "seek" || generation !== this.searchGeneration || !/AcuSeek model data/i.test(error.message)) throw error;
+      this.results.replaceChildren();
+      this.el("h2", "AcuSeek unavailable", this.results);
+      this.el("p", error.message, this.results);
+      const camera = this.devices?.find(d => d.id === selectedEntry)?.cameras.find(c => Number(c.id) === selectedChannel);
+      if (camera?.permissions.includes("playback")) {
+        this.el("p", "Browse recorded event types for the first selected camera while checking the recorder's search settings.", this.results);
+        this.button(this.results, "Browse indexed events", async () => {
+          this.selectCamera(selectedEntry, selectedChannel);
+          await this.search("events");
+        });
+      }
+      return;
+    }
     if (generation !== this.searchGeneration) return;
     if (action === "plates" && this.plateLive?.generation === generation) this.plateLive.ready = true;
     this.platePageLoaded = Boolean(continuation);

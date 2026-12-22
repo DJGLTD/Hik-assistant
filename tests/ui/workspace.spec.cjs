@@ -2,6 +2,30 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("AcuSeek model failure offers recorded event browsing", async ({page}, info) => {
+  await configureFixture(page);
+  let browsed;
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const body = route.request().postDataJSON();
+    if (body.action === "seek") return route.fulfill({json:{token:"synthetic-search"}});
+    if (body.action === "search_poll") return route.fulfill({status:502, json:{error:"Recorder could not load AcuSeek model data."}});
+    if (body.action === "events") browsed = body;
+    return route.continue();
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
+  await page.getByRole("button", {name:"Search by description"}).click();
+  await expect(page.getByText("AcuSeek unavailable", {exact:true})).toBeVisible();
+  if (process.env.CAPTURE_UI === "1" && info.project.name !== "tablet") {
+    await page.getByRole("heading", {name:"AcuSeek unavailable"}).evaluate(el => el.scrollIntoView({block:"center"}));
+    await page.screenshot({path:path.join("docs/ui/screenshots", `acuseek-failure-${info.project.name}.png`)});
+  }
+  await page.getByRole("button", {name:"Browse indexed events", exact:true}).last().click();
+  await expect.poll(() => !!browsed).toBe(true);
+  expect(browsed.channel).toBeGreaterThan(0);
+});
+
 test("unlinked camera history avoids frequent revision requests", async ({page}) => {
   await configureFixture(page);
   await page.addInitScript(() => {
