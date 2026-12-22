@@ -16,6 +16,8 @@ Synthetic camera overview renders are available for [desktop](screenshots/ha-pre
 
 ANPR searches ending near the present receive new detections above the existing results. Updates preserve loaded pages and unsaved review labels. The panel retries briefly when recorder indexing lags and stops pending requests when leaving the search. Historical searches remain fixed to their selected range.
 
+Live updates first request retained incoming alerts without waiting for the recorder index. Indexed results can add a missing preview to the existing card. Synthetic live alert renders are available for [desktop](screenshots/ha-live-anpr-desktop.png) and [mobile](screenshots/ha-live-anpr-mobile.png). Actual alert delivery depends on recorder notification settings.
+
 Startup screenshots use synthetic footage [on desktop](screenshots/ha-startup-desktop.png) and [on mobile](screenshots/ha-startup-mobile.png). Real recorder startup latency depends on the camera, network and stream configuration.
 
 The workspace uses a quiet surface hierarchy and keeps camera footage prominent. The panel defines `--hik-bg`, `--hik-surface`, `--hik-raised`, `--hik-text`, `--hik-muted`, `--hik-line`, `--hik-accent` and `--hik-soft` from Home Assistant theme colors. The teal brand mark and selected controls provide a consistent visual anchor.

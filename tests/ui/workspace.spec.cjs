@@ -178,6 +178,41 @@ test("new ANPR detections preserve review drafts and loaded results", async ({pa
   await expect(page.locator("article").filter({hasText:"OLD123"})).toHaveCount(1);
 });
 
+test("live ANPR displays retained alerts before the recorder index responds", async ({page}, info) => {
+  await openPanel(page);
+  const now = Date.now();
+  let hold = false, release, indexedStarted = false;
+  const indexed = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action !== "plates") return route.continue();
+    if (!hold) return route.fulfill({json:{result:[]}});
+    if (body.retainedOnly) return route.fulfill({json:{result:[
+      {licensePlate:"ALERT123", picTime:new Date(now - 1000).toISOString()}]}});
+    indexedStarted = true;
+    await indexed;
+    return route.fulfill({json:{result:[{licensePlate:"ALERT123", picTime:new Date(now - 1000).toISOString()}]}});
+  });
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByRole("button", {name:"ANPR", exact:true}).click();
+  await page.getByRole("button", {name:"Search plates", exact:true}).click();
+  await expect.poll(() => page.locator("hik-assistant-panel").evaluate(panel => !!panel.plateLive?.ready)).toBe(true);
+  hold = true;
+  await page.locator("hik-assistant-panel").evaluate(panel => {
+    const live = panel.plateLive;
+    panel.schedulePlateRefresh(live.entry, [...live.channels.values()][0].channel);
+  });
+  try {
+    await expect(page.locator("article").filter({hasText:"ALERT123"})).toBeVisible();
+    await expect.poll(() => indexedStarted).toBe(true);
+    if (process.env.CAPTURE_UI === "1" && info.project.name !== "tablet")
+      await page.locator("article").filter({hasText:"ALERT123"}).screenshot({
+        path:path.join("docs/ui/screenshots", `ha-live-anpr-${info.project.name}.png`)
+      });
+  } finally { release(); }
+  await expect(page.locator("article").filter({hasText:"ALERT123"})).toHaveCount(1);
+});
+
 test("single ANPR camera search uses the selected camera", async ({page}) => {
   await openPanel(page);
   const searches = [];

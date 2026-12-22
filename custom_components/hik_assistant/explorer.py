@@ -2225,20 +2225,24 @@ class ExplorerView(HomeAssistantView):
                           if p.get("entry_id") == entry.entry_id and p.get("channel_id") == channel
                           and start <= parse_time(p["time"]) <= end
                           and plate_filter in p["plate"].casefold()]
-                try:
-                    found, next_page, plate_warning = await plate_history(device, channel, start, end, page)
-                    result.extend(found)
-                    if next_page:
-                        if len(ex.plate_pages) >= 1024:
-                            ex.plate_pages.pop(next(iter(ex.plate_pages)))
-                        previous = ex.plate_pages.get(next_page["id"], (0, None, 0))[2]
-                        ex.plate_pages[next_page["id"]] = (monotonic() + 300, scope, max(previous, next_page["offset"]))
-                except DeviceSearchError:
-                    if page:
-                        raise
-                    if not result:
-                        raise
-                    plate_warning = "Recorder history unavailable. Showing retained alerts only."
+                if body.get("retainedOnly") is True:
+                    if page is not None:
+                        raise ValueError("Retained alerts do not support recorder pagination")
+                else:
+                    try:
+                        found, next_page, plate_warning = await plate_history(device, channel, start, end, page)
+                        result.extend(found)
+                        if next_page:
+                            if len(ex.plate_pages) >= 1024:
+                                ex.plate_pages.pop(next(iter(ex.plate_pages)))
+                            previous = ex.plate_pages.get(next_page["id"], (0, None, 0))[2]
+                            ex.plate_pages[next_page["id"]] = (monotonic() + 300, scope, max(previous, next_page["offset"]))
+                    except DeviceSearchError:
+                        if page:
+                            raise
+                        if not result:
+                            raise
+                        plate_warning = "Recorder history unavailable. Showing retained alerts only."
                 if plate_filter:
                     result = [item for item in result if plate_filter in
                               str(item.get("licensePlate", item.get("plateNo", ""))).casefold()]

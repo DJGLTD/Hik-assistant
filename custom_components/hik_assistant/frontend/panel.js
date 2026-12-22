@@ -2881,11 +2881,32 @@ class HikAssistantPanel extends HTMLElement {
     const now = Date.now();
     const range = {...live.range, start:new Date(Math.max(Date.parse(live.range.start), now - 120000)).toISOString(),
       end:new Date(Math.max(Date.parse(live.range.end), now + 30000)).toISOString()};
-    const data = await this.api("plates", {...range, entry:live.entry, channel:state.channel}, live.controller.signal);
+    const query = {...range, entry:live.entry, channel:state.channel};
+    // Alerts are retained before the event is broadcast. Show them immediately
+    // while the recorder's searchable index catches up.
+    const retained = await this.api("plates", {...query, retainedOnly:true}, live.controller.signal)
+      .catch(() => ({result:[]}));
+    this.applyLivePlates(live, state, retained.result || []);
     if (this.plateLive !== live || live.generation !== this.searchGeneration) return;
-    const fresh = (data.result || []).filter(item => {
+    const data = await this.api("plates", query, live.controller.signal);
+    this.applyLivePlates(live, state, data.result || []);
+    // Recorder search indexing can lag behind the detection notification.
+    this.retryLivePlates(live, state);
+  }
+  applyLivePlates(live, state, items) {
+    if (this.plateLive !== live || live.generation !== this.searchGeneration) return;
+    const fresh = items.filter(item => {
       const key = this.plateKey(item);
-      if (state.seen.has(key)) return false;
+      if (state.seen.has(key)) {
+        const card = state.cardsByKey?.get(key);
+        const token = item.snapshotToken || item.previewToken;
+        if (card?.isConnected && token && !card.querySelector("img")) {
+          const img = this.el("img"); img.alt = "ANPR event";
+          card.insertBefore(img, card.querySelector(".plate-actions"));
+          this.observeEventImage(img, token, item.snapshotToken ? "snapshot" : "image");
+        }
+        return false;
+      }
       state.seen.add(key); return true;
     });
     if (fresh.length) {
@@ -2896,10 +2917,12 @@ class HikAssistantPanel extends HTMLElement {
         state.cards = this.el("div", undefined, state.section); state.cards.className = "cards";
         this.results.prepend(state.section);
       }
-      for (const item of fresh) this.renderLivePlate(item, state, live.entry);
+      for (const item of fresh) {
+        const card = this.renderLivePlate(item, state, live.entry);
+        (state.cardsByKey ||= new Map()).set(this.plateKey(item), card);
+      }
+      for (const [key, card] of state.cardsByKey) if (!card.isConnected) state.cardsByKey.delete(key);
     }
-    // Recorder search indexing can lag behind the detection notification.
-    this.retryLivePlates(live, state);
   }
   retryLivePlates(live, state) {
     const delays = [2500, 7000, 15000];
@@ -2968,6 +2991,7 @@ class HikAssistantPanel extends HTMLElement {
       const connected = fields.filter(field => field.isConnected);
       if (connected.length) state.labels.set(key, connected); else state.labels.delete(key);
     }
+    return card;
   }
   async searchMultiplePlates(entry, channels, range, generation) {
     if (channels.length > 32) throw new Error("Select up to 32 ANPR cameras.");

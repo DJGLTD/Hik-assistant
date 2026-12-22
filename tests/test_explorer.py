@@ -1288,6 +1288,36 @@ async def test_plate_history_reports_both_sources_unavailable(monkeypatch):
     assert device.request.await_count == 1
 
 
+async def test_retained_plate_alerts_are_scoped_and_do_not_wait_for_recorder(monkeypatch):
+    device = SimpleNamespace(get_camera_by_id=lambda channel: object())
+    config = SimpleNamespace(entry_id="rec", domain="hik_assistant", runtime_data=device)
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda entry: config))
+    ex = SimpleNamespace(hass=hass, data={"policy": {}, "marks": {"rec:2": {"abc": "Visitor"}}, "audit": [],
+        "plates": [{"entry_id": "rec", "channel_id": 2, "plate": "ABC", "time": "2026-01-01T12:00:00Z"},
+                   {"entry_id": "rec", "channel_id": 3, "plate": "OTHER", "time": "2026-01-01T12:00:00Z"}]},
+        plate_pages={}, foreground_searches={}, audit=Mock(), attach_images=Mock())
+    history = AsyncMock()
+    monkeypatch.setattr(explorer, "plate_history", history)
+    monkeypatch.setattr(explorer, "permitted", lambda *args: True)
+
+    class Request(dict):
+        remote = "127.0.0.1"
+
+        async def json(self):
+            return {"action": "plates", "entry": "rec", "channel": 2, "retainedOnly": True,
+                    "start": "2026-01-01T11:00:00Z", "end": "2026-01-01T13:00:00Z"}
+
+    user = SimpleNamespace(id="alice", name="Alice", is_admin=False)
+    response = await explorer.ExplorerView(ex).post(Request({explorer.KEY_HASS_USER: user}))
+    assert response.status == 200
+    assert json.loads(response.body)["result"] == [{"licensePlate": "ABC", "picTime": "2026-01-01T12:00:00Z",
+                                                  "label": "Visitor", "snapshotToken": None}]
+    history.assert_not_awaited()
+    monkeypatch.setattr(explorer, "permitted", lambda *args: False)
+    with pytest.raises(explorer.web.HTTPForbidden):
+        await explorer.ExplorerView(ex).post(Request({explorer.KEY_HASS_USER: user}))
+
+
 def test_plate_events_merge_alert_and_recorder_images():
     events = explorer.merge_plate_events([
         {"licensePlate": " Ab123 ", "picTime": "2026-01-01T12:00:00Z", "snapshotToken": "token"},
