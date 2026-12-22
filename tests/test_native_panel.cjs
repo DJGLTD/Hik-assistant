@@ -13,6 +13,30 @@ test("preview retries respect backoff and denied access", () => {
   assert.equal(panel.tileRefreshDue({loadedAt:Date.now()}), false);
 });
 
+test("activity requests discard superseded results", async () => {
+  const {panel} = setup();
+  let first, firstSignal;
+  Object.assign(panel, {
+    auditOffset:0, auditQuery:{value:"old"}, auditSummary:{}, auditTable:{replaceChildren() {}},
+    el:() => ({dataset:{}})
+  });
+  panel.api = async (_, params, signal) => {
+    if (params.query === "old") {
+      firstSignal = signal;
+      return new Promise(resolve => { first = resolve; });
+    }
+    return {total:0, records:[]};
+  };
+  const old = panel.loadActivity();
+  panel.auditQuery.value = "new";
+  await panel.loadActivity();
+  assert.equal(firstSignal.aborted, true);
+  first({total:99, records:[]});
+  await old;
+  assert.equal(panel.auditTotal, 0);
+  assert.equal(panel.auditSummary.textContent, "No matching activity.");
+});
+
 test("unchanged event refreshes leave the history untouched", async () => {
   const {panel} = setup();
   panel.viewer = {hidden:false};
@@ -90,7 +114,7 @@ test("older event pages retain their window until the recorder cursor is exhaust
 function setup() {
   let Panel;
   const context = {
-    HTMLElement:class {}, document:{hidden:false, addEventListener() {}, removeEventListener() {}}, screen:{orientation:{unlock() {}}}, window:{loadCardHelpers:async () => ({}), RTCPeerConnection:class {}},
+    HTMLElement:class {}, AbortController, document:{hidden:false, addEventListener() {}, removeEventListener() {}}, screen:{orientation:{unlock() {}}}, window:{loadCardHelpers:async () => ({}), RTCPeerConnection:class {}},
     customElements:{define:(_, cls) => { Panel = cls; }, get:name => name === "ha-camera-stream" ? class {} : undefined},
     setTimeout:() => 1, clearTimeout() {}, setInterval:() => 2, clearInterval() {}
   };

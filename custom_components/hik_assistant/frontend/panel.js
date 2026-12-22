@@ -3587,9 +3587,21 @@ class HikAssistantPanel extends HTMLElement {
       search.purpose].filter(Boolean).join(" · ");
   }
   async loadActivity() {
-    const data = await this.api("audit_page", {offset:this.auditOffset, limit:100, query:this.auditQuery.value});
+    this.auditController?.abort();
+    const controller = this.auditController = new AbortController();
+    const offset = this.auditOffset, query = this.auditQuery.value;
+    let data;
+    try {
+      data = await this.api("audit_page", {offset, limit:100, query}, controller.signal);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      throw error;
+    } finally {
+      if (this.auditController === controller) this.auditController = null;
+    }
+    if (controller.signal.aborted) return;
     this.auditTotal = data.total;
-    this.auditSummary.textContent = data.total ? `${this.auditOffset + 1}–${this.auditOffset + data.records.length} of ${data.total}` : "No matching activity.";
+    this.auditSummary.textContent = data.total ? `${offset + 1}–${offset + data.records.length} of ${data.total}` : "No matching activity.";
     this.auditTable.replaceChildren();
     const head = this.el("tr", undefined, this.el("thead", undefined, this.auditTable));
     for (const title of ["Time", "User", "Camera", "Action", "Details"]) this.el("th", title, head);
@@ -3607,6 +3619,7 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this.auditController?.abort();
     if (this.onPreviewVisibility) document.removeEventListener("visibilitychange", this.onPreviewVisibility);
     if (this.onViewerVisibility) document.removeEventListener("visibilitychange", this.onViewerVisibility);
     cancelAnimationFrame(this.cardUpdateFrame);

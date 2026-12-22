@@ -1302,6 +1302,18 @@ def test_activity_history_search_pagination_and_retention(monkeypatch):
     assert ex.audit_page("gate", 0, 10)["total"] == 1
 
 
+def test_activity_unfiltered_pages_only_slice_requested_records(monkeypatch):
+    class AuditRecords(list):
+        def __reversed__(self):
+            raise AssertionError("Unfiltered pages should not scan the history")
+
+    monkeypatch.setattr(explorer, "Store", Mock())
+    ex = explorer.Explorer(None)
+    ex.data = {"audit": AuditRecords(range(100000))}
+    assert ex.audit_page("", 100, 3) == {"records": [99899, 99898, 99897], "total": 100000}
+    assert ex.audit_page("", 100001, 3) == {"records": [], "total": 100000}
+
+
 def test_search_audit_preserves_query_and_range_beyond_display_summary(monkeypatch):
     monkeypatch.setattr(explorer, "Store", Mock())
     ex = explorer.Explorer(None)

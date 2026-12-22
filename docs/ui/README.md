@@ -24,6 +24,8 @@ Camera discovery starts while the panel is being constructed. The recorder API r
 
 A local synthetic benchmark of permission processing for 64 cameras and a non-admin user took approximately 4.0 ms per discovery pass before this change and 0.03 ms afterwards. This measures policy processing alone and excludes network and recorder time.
 
+Activity history reads only the requested slice when unfiltered. Filtered searches run outside the Home Assistant event loop and retain only the requested page in memory. Switching pages or filters cancels the previous browser request and prevents stale results from replacing the current page.
+
 Recent events are inserted at the top without sorting or reconciling the retained history when their timestamps permit it. Event polling pauses while the page is hidden and refreshes on return. Multi-camera state updates are coalesced per animation frame. Native live sessions and player loading start in parallel, with capability checks running as soon as the session opens.
 
 In one isolated desktop Chromium run with 1,000 synthetic history rows, inserting one new event took 0.2 ms of synchronous work. A subsequent full history reconciliation took 0.8 ms. These figures exclude painting, network and recorder time and are not device latency measurements.

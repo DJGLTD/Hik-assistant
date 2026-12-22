@@ -1138,11 +1138,18 @@ class Explorer:
     def audit_page(self, query, offset, limit):
         """Search the retained audit history, newest first."""
         query = str(query).strip().casefold()[:128]
-        records = reversed(self.data["audit"])
-        if query:
-            records = (r for r in records if query in " ".join(str(v) for v in r.values()).casefold())
-        records = list(records)
-        return {"records": records[offset:offset + limit], "total": len(records)}
+        records = self.data["audit"]
+        if not query:
+            end = max(0, len(records) - offset)
+            return {"records": records[max(0, end - limit):end][::-1], "total": len(records)}
+        page, total = [], 0
+        for record in reversed(records):
+            if query not in " ".join(str(v) for v in record.values()).casefold():
+                continue
+            if offset <= total < offset + limit:
+                page.append(record)
+            total += 1
+        return {"records": page, "total": total}
 
     def prune(self):
         """Expire activity when a browser stops reporting."""
@@ -1562,7 +1569,14 @@ class ExplorerView(HomeAssistantView):
                 offset, limit = int(body.get("offset", 0)), int(body.get("limit", 100))
                 if offset < 0 or not 1 <= limit <= 200:
                     raise ValueError("Invalid audit page")
-                return web.json_response(ex.audit_page(body.get("query", ""), offset, limit))
+                query = body.get("query", "")
+                if str(query).strip():
+                    # A large retained history can take time to filter. Keep the
+                    # Home Assistant event loop available to streams and alerts.
+                    page = await ex.hass.async_add_executor_job(ex.audit_page, query, offset, limit)
+                else:
+                    page = ex.audit_page(query, offset, limit)
+                return web.json_response(page)
             if action == "watch_seek":
                 ex.prune()
                 ex.record_seek(user, body["token"], policy_address(request), body["time"])
