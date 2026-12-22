@@ -210,8 +210,17 @@ def setup_presence(hass, entry, device):
             key = (*event_key, service)
             if not success and last_sent.get(key) == now:
                 last_sent.pop(key, None)
-        # Update the same notification when indexed footage becomes available.
-        if needs_frame and any(delivered):
+        # Serialize updates to the same tag while preparing image and video in parallel.
+        update_lock = asyncio.Lock()
+
+        async def publish_update(changes):
+            nonlocal data
+            async with update_lock:
+                data = {**data, **changes, "alert_once": True}
+                await asyncio.gather(*(deliver(service, data) for service, success
+                                       in zip(recipients, delivered) if success))
+
+        async def prepare_image():
             image = None
             try:
                 if event.data.get("time"):
@@ -229,31 +238,35 @@ def setup_presence(hass, entry, device):
                     token = explorer.snapshot(image, entry.entry_id, channel, None if current_snapshot else stamp)
                     if token:
                         url = "/api/hik_assistant/explorer/snapshot/" + token
-                        updated = {**data, "image": url, "alert_once": True,
-                                   "attachment": {"url": url, "content-type": "jpeg"}}
+                        changes = {"image": url}
+                        if not data.get("video"):
+                            changes["attachment"] = {"url": url, "content-type": "jpeg"}
                         if current_snapshot:
-                            updated["subtitle"] = (event_time + " · " if event_time else "") + "Current snapshot"
-                        await asyncio.gather(*(deliver(service, updated) for service, success
-                                               in zip(recipients, delivered) if success))
-                        data = updated
+                            changes["subtitle"] = (event_time + " · " if event_time else "") + "Current snapshot"
+                        await publish_update(changes)
             except Exception:
                 _LOGGER.debug("CCTV notification snapshot unavailable")
-        # Deliver the initial alert promptly. Replace only successful deliveries
-        # with a clip under the same tag once the recording is available.
-        if options.get("notification_video", False) and event.data.get("time") and any(delivered):
-            explorer = hass.data.get(f"{entry.domain}_explorer")
+
+        async def prepare_video():
+            explorer = getattr(hass, "data", {}).get(f"{entry.domain}_explorer")
             if explorer and channel:
                 try:
                     # Allow post-roll, recorder indexing and a real-time export to finish.
                     async with asyncio.timeout(65):
                         clip = await explorer.clips.capture(hass, device, channel, stamp)
-                    if clip and entry.options.get("notification_video", False):
+                    if clip and entry.options.get("notification_video", True):
                         token = explorer.clips.put(clip, entry.entry_id, channel, stamp)
                         video = "/api/hik_assistant/explorer/clip/" + token
-                        updated = {**data, "video": video, "alert_once": True,
-                                   "attachment": {"url": video, "content-type": "mpeg4"}}
-                        await asyncio.gather(*(deliver(service, updated) for service, success
-                                               in zip(recipients, delivered) if success))
+                        await publish_update({"video": video,
+                                              "attachment": {"url": video, "content-type": "mpeg4"}})
                 except Exception as err:
                     _LOGGER.debug("CCTV notification clip unavailable (%s)", type(err).__name__)
+
+        jobs = []
+        if needs_frame and any(delivered):
+            jobs.append(prepare_image())
+        if options.get("notification_video", True) and event.data.get("time") and any(delivered):
+            jobs.append(prepare_video())
+        if jobs:
+            await asyncio.gather(*jobs)
     entry.async_on_unload(hass.bus.async_listen(HIKVISION_EVENT, notify))

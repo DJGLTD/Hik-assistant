@@ -306,7 +306,8 @@ async def test_notification_filters_and_cooldown():
 
 
 @pytest.mark.parametrize("available", [True, False])
-async def test_optional_video_attachment(available):
+@pytest.mark.parametrize("enabled", [None, True, False])
+async def test_optional_video_attachment(available, enabled):
     """Use a recorded clip when available and retain the image fallback."""
     clips = SimpleNamespace(capture=AsyncMock(return_value=b"clip" if available else None),
                             put=Mock(return_value="clip-token"))
@@ -318,13 +319,17 @@ async def test_optional_video_attachment(available):
     )
     entry = SimpleNamespace(entry_id="entry", domain="hik_assistant", options={
         "presence_entities": ["person.a"], "notify_service": "notify.mobile_app_test",
-        "notification_video": True,
+        **({"notification_video": enabled} if enabled is not None else {}),
     }, async_on_unload=Mock())
     setup_presence(hass, entry, SimpleNamespace(get_camera_by_id=lambda _: None))
     await hass.bus.async_listen.call_args.args[1](SimpleNamespace(data={
         "entry_id": "entry", "channel_id": 1, "time": "2026-01-01T12:00:00Z",
     }))
     payload = hass.services.async_call.await_args.args[2]["data"]
+    if enabled is False:
+        clips.capture.assert_not_awaited()
+        assert "video" not in payload
+        return
     clips.capture.assert_awaited_once()
     if available:
         clips.put.assert_called_once_with(b"clip", "entry", 1, "2026-01-01T12:00:00Z")
@@ -364,3 +369,57 @@ async def test_video_update_rechecks_presence():
         "entry_id": "entry", "channel_id": 1, "time": "2026-01-01T12:00:00Z",
     }))
     hass.services.async_call.assert_awaited_once()
+
+
+@pytest.mark.parametrize("first", ["image", "video"])
+async def test_image_and_video_prepare_concurrently_and_merge(monkeypatch, first):
+    started = {name: asyncio.Event() for name in ("image", "video")}
+    finish = {name: asyncio.Event() for name in started}
+    published = {name: asyncio.Event() for name in started}
+
+    async def image(*args):
+        started["image"].set()
+        await finish["image"].wait()
+        return b"jpeg"
+
+    async def video(*args):
+        started["video"].set()
+        await finish["video"].wait()
+        return b"clip"
+
+    async def send(domain, service, payload, **kwargs):
+        data = payload["data"]
+        for name in published:
+            if name in data:
+                published[name].set()
+
+    monkeypatch.setattr("custom_components.hik_assistant.presence.notification_event_frame", image)
+    monkeypatch.setattr("custom_components.hik_assistant.presence.er.async_get",
+                        lambda _: SimpleNamespace(async_get_entity_id=lambda *args: None))
+    explorer = SimpleNamespace(snapshot=Mock(return_value="image-token"),
+                               clips=SimpleNamespace(capture=video, put=Mock(return_value="video-token")))
+    hass = SimpleNamespace(
+        states=SimpleNamespace(get=lambda _: SimpleNamespace(state="not_home")),
+        bus=SimpleNamespace(async_listen=Mock()), services=SimpleNamespace(async_call=AsyncMock(side_effect=send)),
+        data={"hik_assistant_explorer": explorer})
+    entry = SimpleNamespace(entry_id="entry", domain="hik_assistant", options={
+        "presence_entities": ["person.a"], "notify_service": "notify.mobile_app_test", "notification_video": True,
+    }, async_on_unload=Mock())
+    device = SimpleNamespace(device_info=SimpleNamespace(serial_no="test"),
+                             get_camera_by_id=lambda _: SimpleNamespace(streams=[SimpleNamespace(id=1)]))
+    setup_presence(hass, entry, device)
+    task = asyncio.create_task(hass.bus.async_listen.call_args.args[1](SimpleNamespace(data={
+        "entry_id": "entry", "channel_id": 1, "time": datetime.now(UTC).isoformat(),
+    })))
+    try:
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started.values())), 2)
+        finish[first].set()
+        await asyncio.wait_for(published[first].wait(), 2)
+    finally:
+        for event in finish.values():
+            event.set()
+        await task
+    final = hass.services.async_call.await_args.args[2]["data"]
+    assert final["image"].endswith("/image-token")
+    assert final["video"].endswith("/video-token")
+    assert final["attachment"]["content-type"] == "mpeg4"
