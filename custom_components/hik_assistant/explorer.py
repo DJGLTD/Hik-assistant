@@ -390,21 +390,22 @@ async def seek_capabilities(device, channel):
             auth=device._auth_method, timeout=15, follow_redirects=False)
         response.raise_for_status()
         return response.json()
-    cap = await get("ContentMgmt/AsynSearchByTextTask/capabilities")
+    cap, consent, info, engines = await asyncio.gather(
+        get("ContentMgmt/AsynSearchByTextTask/capabilities"),
+        get("System/InformedConsentMgr/AcuSeekAuthorizeParam"),
+        get("Intelligent/AcuSeek/AcuSeekInfo"),
+        analysis_engines(device, channel),
+        return_exceptions=True,
+    )
+    if isinstance(cap, BaseException):
+        raise cap
     limits = cap.get("AsynSearchByTextTaskCap", {})
-    try:
-        consent = await get("System/InformedConsentMgr/AcuSeekAuthorizeParam")
-        state = consent.get("authorizeState", "unknown")
-    except (httpx.HTTPError, ValueError):
-        state = "unavailable"
-    try:
-        info = await get("Intelligent/AcuSeek/AcuSeekInfo")
-        version = info.get("version")
-        if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", version):
-            version = None
-    except (httpx.HTTPError, ValueError, AttributeError):
+    state = consent.get("authorizeState", "unknown") if isinstance(consent, dict) else "unavailable"
+    version = info.get("version") if isinstance(info, dict) else None
+    if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", version):
         version = None
-    engines = await analysis_engines(device, channel)
+    if isinstance(engines, BaseException):
+        engines = None
     return {"consent": state, "version": version, "languages": limits.get("language", {}).get("@opt", []),
             "types": limits.get("type", {}).get("@opt", []),
             "maxChannels": limits.get("channelList", {}).get("@max", 32),

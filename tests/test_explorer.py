@@ -429,6 +429,35 @@ async def test_seek_capabilities_reads_consent_and_limits():
                       "engines": [{"mode": "openSearch", "state": "analyzing"}]}
 
 
+async def test_seek_capabilities_reads_independent_endpoints_concurrently():
+    import asyncio
+
+    started = set()
+    ready = asyncio.Event()
+
+    async def handler(request):
+        path = request.url.path
+        started.add(path)
+        if len(started) == 4:
+            ready.set()
+        await asyncio.wait_for(ready.wait(), 2)
+        if "capabilities" in path:
+            return httpx.Response(200, json={"AsynSearchByTextTaskCap": {}})
+        if "AuthorizeParam" in path:
+            return httpx.Response(403)
+        if "AcuSeekInfo" in path:
+            return httpx.Response(200, json={"version": "V1"})
+        return httpx.Response(200, content=b"<AnalysisEngineList/>")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        result = await explorer.seek_capabilities(device, 1)
+    assert len(started) == 4
+    assert result["consent"] == "unavailable"
+    assert result["version"] == "V1"
+
+
 async def test_seek_limits_are_bounded_and_cached_per_recorder(monkeypatch):
     async def handler(request):
         return httpx.Response(200, json={"AsynSearchByTextTaskCap": {
