@@ -3157,7 +3157,10 @@ class HikAssistantPanel extends HTMLElement {
         // Initialize the frontend player while the recorder opens the session.
         // Collect both outcomes so a failed player cannot leak a session.
         const opening = this.api("native_live", selection);
-        const capabilities = opening.then(session => this.cameraCapabilities(session.entity_id));
+        // The built-in player negotiates WebRTC directly and handles signalling
+        // failures itself. Only Home Assistant's generic player needs this check.
+        const capabilities = opening.then(session => customElements.get("hik-assistant-realtime")
+          ? {frontend_stream_types:["web_rtc"]} : this.cameraCapabilities(session.entity_id));
         const [playerReady, opened, capabilityResult] = await Promise.allSettled([
           this.ensureNativePlayer(), opening, capabilities
         ]);

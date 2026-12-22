@@ -272,8 +272,10 @@ class HikAssistantCameraCard extends HTMLElement {
       // Start the authenticated session while Home Assistant loads its player.
       const opening = this.request("native_live", {entry:camera.entry, channel:camera.channel,
         quality:this.config?.quality || "auto", purpose:"Dashboard live view"});
-      const capabilities = opening.then(session => this._hass.connection.sendMessagePromise({
-        type:"camera/capabilities", entity_id:session.entity_id}));
+      // The built-in player negotiates directly and recovers on signalling errors.
+      const capabilities = opening.then(session => customElements.get("hik-assistant-realtime")
+        ? {frontend_stream_types:["web_rtc"]} : this._hass.connection.sendMessagePromise({
+          type:"camera/capabilities", entity_id:session.entity_id}));
       const [playerReady, opened, capabilityResult] = await Promise.allSettled([preparePlayer(), opening, capabilities]);
       if (opened.status === "rejected") throw opened.reason;
       const session = opened.value;

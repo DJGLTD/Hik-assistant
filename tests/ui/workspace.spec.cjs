@@ -2,6 +2,28 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("built-in WebRTC starts without waiting for generic camera capabilities", async ({page}) => {
+  await configureFixture(page);
+  await page.goto("/hik-assistant");
+  await expect(page.getByRole("button", {name:"View North entrance live"})).toBeVisible();
+  const result = await page.locator("hik-assistant-panel").evaluate(async panel => {
+    await import("/hik-assistant-static/realtime.js");
+    const player = customElements.get("hik-assistant-realtime");
+    let started = false, checked = false;
+    player.prototype.start = () => { started = true; };
+    const tile = panel.tiles[0];
+    panel._hass = {...panel._hass, states:{...panel._hass.states, "camera.fixture":{state:"idle"}}};
+    panel.api = async action => action === "native_live"
+      ? {token:"test-session", entity_id:"camera.fixture"} : {};
+    panel.cameraCapabilities = () => { checked = true; return new Promise(() => {}); };
+    panel.selectCamera(tile.entry, tile.channel);
+    await panel.liveView();
+    await panel.endWatch();
+    return {started, checked};
+  });
+  expect(result).toEqual({started:true, checked:false});
+});
+
 test("stale camera previews recheck promptly after background refresh", async ({page}) => {
   await configureFixture(page);
   let requests = 0;

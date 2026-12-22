@@ -31,7 +31,8 @@ function loadCard(window = {}, overrides = {}) {
   const context = {
     HTMLElement: class {},
     window,
-    customElements: {get: name => classes[name] || (name === "ha-camera-stream" && overrides.nativeStream ? class {} : undefined),
+    customElements: {get: name => classes[name] || ((name === "ha-camera-stream" && overrides.nativeStream ||
+      name === "hik-assistant-realtime" && overrides.realtime) ? class {} : undefined),
       define: (name, cls) => { classes[name] = cls; }},
     clearInterval, clearTimeout, setInterval, setTimeout: () => 0, document: {hidden:false},
     URL, Symbol, location: {href:"http://ha/", origin:"http://ha"}, ...overrides
@@ -203,4 +204,24 @@ test("native sessions without WebRTC are closed before HLS fallback", async () =
   card.request = async action => { calls.push(action); return {token:"native", entity_id:"camera.test"}; };
   assert.equal(await card.startNative({entry:"nvr", channel:1}, "request"), false);
   assert.deepEqual(calls, ["native_live", "watch_end"]);
+});
+
+test("built-in camera cards start without a generic capability request", async () => {
+  let started = false;
+  const player = {addEventListener() {}, start() { started = true; }, remove() {}};
+  const frame = {append() {}};
+  const card = Object.create(loadCard({RTCPeerConnection:class {}}, {
+    realtime:true,
+    document:{hidden:false, createElement:() => player, querySelector:() => frame}
+  }));
+  card.shadowRoot = {querySelector:() => frame};
+  card.visible = card.isConnected = true;
+  card.liveRequest = "request";
+  card._hass = {states:{"camera.test":{}}, connection:{sendMessagePromise:() => {
+    throw new Error("Unexpected capability request");
+  }}};
+  card.request = async () => ({token:"native", entity_id:"camera.test"});
+  assert.equal(await card.startNative({entry:"nvr", channel:1}, "request"), true);
+  assert.equal(started, true);
+  card.stopLive();
 });
