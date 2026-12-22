@@ -439,6 +439,26 @@ async def recorder_plates(device, channel, start, end, page=None):
     return (plates, next_page) if page is not None else plates
 
 
+async def plate_history(device, channel, start, end, page=None):
+    """Search the index, falling back to channel history when it is unavailable."""
+    try:
+        rows, next_page = await recorder_plates(device, channel, start, end, page or {})
+        return rows, next_page, None
+    except (httpx.HTTPError, DeviceSearchError, ValueError, KeyError, TypeError) as err:
+        if page:
+            raise
+        _LOGGER.debug("Recorder ANPR index unavailable (%s)", type(err).__name__)
+    root = ET.Element("AfterTime", version="2.0", xmlns=NAMESPACE)
+    ET.SubElement(root, "picTime").text = start.isoformat().replace("+00:00", "Z")
+    try:
+        raw = await device.request("POST", f"Traffic/channels/{channel}/vehicleDetect/plates",
+                                   present="xml", data=ET.tostring(root, encoding="unicode"))
+        return xml_items(raw, "Plate"), None, "Recorder index unavailable. Showing channel history only."
+    except Exception as err:
+        _LOGGER.debug("Channel ANPR history unavailable (%s)", type(err).__name__)
+        raise DeviceSearchError("The recorder could not search ANPR history. Check its search and channel permissions.") from None
+
+
 def merge_plate_events(items):
     """Merge the same plate and timestamp from alerts and recorder history."""
     merged, seen = [], {}
@@ -1729,6 +1749,7 @@ class ExplorerView(HomeAssistantView):
                 for item in result:
                     item.pop("playbackURI", None)
             elif action == "plates":
+                plate_warning = None
                 plate_filter = str(body.get("plate", "")).strip().casefold()[:32]
                 page = body.get("page")
                 scope = (user.id, entry.entry_id, channel, start, end, plate_filter)
@@ -1749,25 +1770,19 @@ class ExplorerView(HomeAssistantView):
                           and start <= parse_time(p["time"]) <= end
                           and plate_filter in p["plate"].casefold()]
                 try:
-                    found, next_page = await recorder_plates(device, channel, start, end, page or {})
+                    found, next_page, plate_warning = await plate_history(device, channel, start, end, page)
                     result.extend(found)
                     if next_page:
                         if len(ex.plate_pages) >= 1024:
                             ex.plate_pages.pop(next(iter(ex.plate_pages)))
                         previous = ex.plate_pages.get(next_page["id"], (0, None, 0))[2]
                         ex.plate_pages[next_page["id"]] = (monotonic() + 300, scope, max(previous, next_page["offset"]))
-                except Exception as err:
+                except DeviceSearchError:
                     if page:
                         raise
-                    _LOGGER.debug("Recorder ANPR search unavailable (%s)", type(err).__name__)
-                    root = ET.Element("AfterTime", version="2.0", xmlns=NAMESPACE)
-                    ET.SubElement(root, "picTime").text = start.isoformat().replace("+00:00", "Z")
-                    try:
-                        raw = await device.request("POST", f"Traffic/channels/{channel}/vehicleDetect/plates",
-                                                   present="xml", data=ET.tostring(root, encoding="unicode"))
-                        result.extend(xml_items(raw, "Plate"))
-                    except Exception as channel_err:
-                        _LOGGER.debug("Channel ANPR history unavailable (%s)", type(channel_err).__name__)
+                    if not result:
+                        raise
+                    plate_warning = "Recorder history unavailable. Showing retained alerts only."
                 if plate_filter:
                     result = [item for item in result if plate_filter in
                               str(item.get("licensePlate", item.get("plateNo", ""))).casefold()]
@@ -1845,7 +1860,8 @@ class ExplorerView(HomeAssistantView):
                 result = normalize_search_rows(result, set(channels), target.get("type") if target else None)
                 result = restrict_search_results(result, set(channels))
                 ex.attach_images(result, user, entry.entry_id, channel, permission, target, set(channels))
-            return web.json_response({"result": result, **({"nextPage": next_page} if action == "plates" else {})})
+            return web.json_response({"result": result, **({"nextPage": next_page, "warning": plate_warning}
+                                      if action == "plates" else {})})
         except web.HTTPException:
             raise
         except SearchBusyError as err:

@@ -1980,6 +1980,10 @@ class HikAssistantPanel extends HTMLElement {
         });
       }
     } else if (action === "plates") {
+      if (data.warning) {
+        const notice = this.el("p", data.warning, target);
+        notice.setAttribute("role", "status");
+      }
       const cards = this.el("div", undefined, target);
       cards.className = "cards";
       if (!continuation) this.plateLabels = new Map();
@@ -2043,7 +2047,7 @@ class HikAssistantPanel extends HTMLElement {
           });
         }
       }
-      if (!items.length && !continuation && !data.nextPage) this.el("p", "No plates found in this period.", target);
+      if (!items.length && !continuation && !data.nextPage && !data.warning) this.el("p", "No plates found in this period.", target);
       if (data.nextPage) {
         const button = this.button(target, "Load more detections", async () => {
           button.disabled = true;

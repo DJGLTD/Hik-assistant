@@ -474,6 +474,20 @@ test("intelligent search explains truncated results", async ({page}, info) => {
   await expect(page.locator(".cards article")).toHaveCount(65);
 });
 
+test("ANPR explains when only channel history is available", async ({page}) => {
+  await openPanel(page);
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByRole("button", {name:"ANPR", exact:true}).click();
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    if (route.request().postDataJSON()?.action === "plates")
+      return route.fulfill({json:{result:[], nextPage:null, warning:"Recorder index unavailable. Showing channel history only."}});
+    return route.continue();
+  });
+  await page.getByRole("button", {name:"Search plates", exact:true}).click();
+  await expect(page.getByRole("status").filter({hasText:"Showing channel history only"})).toBeVisible();
+  await expect(page.getByText("No plates found in this period.")).toHaveCount(0);
+});
+
 test("recorder plate list can be reviewed without writing", async ({page}, info) => {
   await configureFixture(page);
   const requests = [];

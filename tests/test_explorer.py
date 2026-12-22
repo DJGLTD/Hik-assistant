@@ -849,6 +849,27 @@ async def test_recorder_anpr_pagination_keeps_search_id_and_channel(monkeypatch)
     assert descriptions[1]["searchResultPosition"] == 2
 
 
+async def test_plate_history_reports_channel_fallback(monkeypatch):
+    monkeypatch.setattr(explorer, "recorder_plates", AsyncMock(side_effect=explorer.DeviceSearchError("denied")))
+    device = SimpleNamespace(request=AsyncMock(return_value="<Plates><Plate><plateNo>TEST</plateNo></Plate></Plates>"))
+    start = parse_time("2026-01-01T12:00:00Z")
+    rows, page, warning = await explorer.plate_history(device, 2, start, start.replace(minute=1))
+    assert rows == [{"plateNo": "TEST"}]
+    assert page is None and "channel history only" in warning
+    assert device.request.await_args.args[1] == "Traffic/channels/2/vehicleDetect/plates"
+
+
+async def test_plate_history_reports_both_sources_unavailable(monkeypatch):
+    monkeypatch.setattr(explorer, "recorder_plates", AsyncMock(side_effect=explorer.DeviceSearchError("denied")))
+    device = SimpleNamespace(request=AsyncMock(side_effect=OSError()))
+    start = parse_time("2026-01-01T12:00:00Z")
+    with pytest.raises(explorer.DeviceSearchError, match="could not search ANPR history"):
+        await explorer.plate_history(device, 2, start, start.replace(minute=1))
+    with pytest.raises(explorer.DeviceSearchError, match="denied"):
+        await explorer.plate_history(device, 2, start, start.replace(minute=1), {"offset": 100})
+    assert device.request.await_count == 1
+
+
 def test_plate_events_merge_alert_and_recorder_images():
     events = explorer.merge_plate_events([
         {"licensePlate": " Ab123 ", "picTime": "2026-01-01T12:00:00Z", "snapshotToken": "token"},
