@@ -343,6 +343,9 @@ class HikAssistantPanel extends HTMLElement {
         padding:10px 0; border-bottom:1px solid var(--hik-line) }
       .camera-access-row span { color:var(--hik-muted); flex:1 1 140px }
       .camera-access-row button { min-height:44px; margin:0 }
+      .proxy-policy-field { display:block; margin:4px 0 12px }
+      .proxy-policy-field label { display:flex; max-width:480px; margin:0 0 4px }
+      .proxy-policy-field small { color:var(--hik-muted) }
       .timeline-legend { color:var(--hik-muted) }
       .timeline-tools input { width:auto }
       .panel-status:not(:empty) { padding:10px 13px; border:1px solid var(--hik-line); border-radius:10px; background:var(--hik-surface) }
@@ -2652,6 +2655,11 @@ class HikAssistantPanel extends HTMLElement {
       form.replaceChildren();
       const networks = this.field(form, "Local networks (CIDR, comma separated)");
       networks.value = (data.policy.local_networks || []).join(", ");
+      const proxyField = this.el("div", undefined, form);
+      proxyField.className = "proxy-policy-field";
+      const proxies = this.field(proxyField, "Proxy networks excluded from onsite access (CIDR)");
+      proxies.value = (data.policy.proxy_networks || []).join(", ");
+      this.el("small", "Add reverse proxy addresses that may appear as local clients.", proxyField);
       const retention = this.field(form, "Retained activity records", "number");
       retention.min = 1000; retention.max = 100000;
       retention.value = data.policy.audit_limit || 10000;
@@ -2709,6 +2717,11 @@ class HikAssistantPanel extends HTMLElement {
       networks.onchange = () => {
         const p = JSON.parse(editor.value);
         p.local_networks = networks.value.split(",").map(s => s.trim()).filter(Boolean);
+        editor.value = JSON.stringify(p, null, 2);
+      };
+      proxies.onchange = () => {
+        const p = JSON.parse(editor.value);
+        p.proxy_networks = proxies.value.split(",").map(s => s.trim()).filter(Boolean);
         editor.value = JSON.stringify(p, null, 2);
       };
       render();

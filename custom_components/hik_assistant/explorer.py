@@ -134,7 +134,11 @@ def permitted(policy, user, channel, permission, address, entry=""):
         return False
     try:
         peer = ipaddress.ip_address(address)
-        local = any(peer in ipaddress.ip_network(n, strict=False) for n in policy.get("local_networks", []))
+        if isinstance(peer, ipaddress.IPv6Address) and peer.ipv4_mapped:
+            peer = peer.ipv4_mapped
+        local_networks = [ipaddress.ip_network(n, strict=False) for n in policy.get("local_networks", [])]
+        proxies = [ipaddress.ip_network(n, strict=False) for n in policy.get("proxy_networks", [])]
+        local = any(peer in network for network in local_networks) and not any(peer in network for network in proxies)
     except (ValueError, TypeError):
         local = False
     scopes = rule.get(f"{entry}:{channel}", {})
@@ -1414,8 +1418,14 @@ class ExplorerView(HomeAssistantView):
                 limit = policy.get("audit_limit", DEFAULT_AUDIT_LIMIT)
                 if type(limit) is not int or not 1000 <= limit <= MAX_AUDIT_LIMIT:
                     raise ValueError("Audit retention must be between 1000 and 100000 records")
-                for network in policy.get("local_networks", []):
-                    ipaddress.ip_network(network, strict=False)
+                for field in ("local_networks", "proxy_networks"):
+                    networks = policy.get(field, [])
+                    if not isinstance(networks, list) or len(networks) > 128:
+                        raise ValueError("Invalid network list")
+                    for network in networks:
+                        if not isinstance(network, str):
+                            raise ValueError("Invalid network")
+                        ipaddress.ip_network(network, strict=False)
                 for channels in policy.get("users", {}).values():
                     for scopes in channels.values():
                         for scope in ("local", "remote"):

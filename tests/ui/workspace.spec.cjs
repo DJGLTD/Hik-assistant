@@ -151,6 +151,32 @@ test("access policy enforcement confirms affected recorders", async ({page}) => 
   expect(saved.policy.enforce_panel_only).toBe(true);
 });
 
+test("onsite policy saves proxy exclusions", async ({page}, info) => {
+  await configureFixture(page);
+  let saved;
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action === "save_policy") {
+      saved = body.policy;
+      return route.fulfill({json:{ok:true}});
+    }
+    return route.continue();
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Settings", exact:true}).click();
+  await page.getByRole("button", {name:"Load settings and activity"}).click();
+  await page.getByLabel("Local networks (CIDR, comma separated)").fill("192.168.1.0/24");
+  await page.getByLabel("Proxy networks excluded from onsite access (CIDR)").fill("192.168.1.10/32, 192.168.1.11/32");
+  if (process.env.CAPTURE_UI === "1" && info.project.name !== "tablet") {
+    await page.locator(".proxy-policy-field").screenshot({
+      path:path.join("docs/ui/screenshots", `ha-proxy-settings-${info.project.name}.png`)
+    });
+  }
+  await page.getByRole("button", {name:"Save access policy"}).click();
+  await expect.poll(() => saved?.proxy_networks).toEqual(["192.168.1.10/32", "192.168.1.11/32"]);
+  expect(saved.local_networks).toEqual(["192.168.1.0/24"]);
+});
+
 test("bottom navigation stays visible and resolves the user's default dashboard", async ({page}, info) => {
   await openPanel(page);
   await capture(page, "ha-bottom-nav", info.project.name);

@@ -136,6 +136,27 @@ def test_cloud_requests_never_receive_direct_network_permissions():
     assert explorer.policy_address(request) == "192.168.1.5"
 
 
+@pytest.mark.parametrize(("address", "onsite"), [
+    ("192.168.1.5", True), ("192.168.1.10", False),
+    ("::ffff:192.168.1.10", False), ("::ffff:192.168.1.5", True),
+    ("2001:db8:1::5", True), ("2001:db8:1::10", False),
+    ("203.0.113.1", False), (None, False),
+])
+def test_proxy_exclusions_override_local_networks(address, onsite):
+    policy = {"local_networks": ["192.168.1.0/24", "2001:db8:1::/64"],
+              "proxy_networks": ["192.168.1.10/32", "2001:db8:1::10/128"],
+              "users": {"alice": {"rec:1": {"local": ["playback"], "remote": ["live"]}}}}
+    user = SimpleNamespace(id="alice", is_admin=False)
+    assert permitted(policy, user, 1, "playback", address, "rec") is onsite
+    assert permitted(policy, user, 1, "live", address, "rec") is not onsite
+
+
+def test_invalid_proxy_network_fails_closed():
+    policy = {"local_networks": ["192.168.1.0/24"], "proxy_networks": ["invalid"],
+              "users": {"alice": {"rec:1": {"local": ["playback"], "remote": []}}}}
+    assert not permitted(policy, SimpleNamespace(id="alice", is_admin=False), 1, "playback", "192.168.1.5", "rec")
+
+
 def test_event_history_uses_playback_permission_independently_of_intelligent_search():
     user = SimpleNamespace(id="alice", is_admin=False)
     policy = {"users": {"alice": {"rec:1": {"remote": ["playback"]}}}}

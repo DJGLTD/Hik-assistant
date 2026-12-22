@@ -155,7 +155,7 @@ New installations restrict camera access to Hik Assistant by default. For existi
 
 To enforce the per-user policy across Hik Assistant recorders, enable **Enforce Hik Assistant access on all recorders** and save. Confirm the listed integrations to remove their native camera and image entities. Enforcement also applies when a recorder is set up again. Disable and save enforcement before restoring standard entities. Restoring them gives Home Assistant camera access outside the Hik Assistant policy and audit log.
 
-Local access in Hik Assistant uses the HTTP peer address. Home Assistant Cloud requests and requests carrying forwarding headers are treated as remote even when the proxy is on the local network. Configure trusted proxies correctly and exclude proxy addresses from local networks, especially if a proxy strips forwarding headers. Direct NVR access remains outside this policy. Activity records panel sessions and searches. Protect the stored audit history, which includes search text and plate labels.
+Local access in Hik Assistant uses the HTTP peer address. Home Assistant Cloud requests and requests carrying forwarding headers are treated as remote even when the proxy is on the local network. In Settings, enter reverse proxy addresses under **Proxy networks excluded from onsite access** to classify them as remote even if they strip forwarding headers. Configure trusted proxies correctly. Direct NVR access remains outside this policy. Activity records panel sessions and searches. Protect the stored audit history, which includes search text and plate labels.
 
 ## Presence notifications
 
