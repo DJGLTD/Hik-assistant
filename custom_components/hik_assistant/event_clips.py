@@ -49,9 +49,24 @@ def clip_byte_range(header, size):
     return start, end
 
 
+def clip_recording_window(rows, moment, start, end):
+    """Limit the export to the actual recording containing the event."""
+    from .explorer import parse_time
+
+    for row in rows:
+        try:
+            first, last = parse_time(row["startTime"]), parse_time(row["endTime"])
+            uri = row["playbackURI"]
+            if uri and first <= moment < last:
+                return uri, max(start, first), min(end, last)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return None
+
+
 async def find_clip_recording(device, channel, moment, start, end):
     """Wait briefly for a recent event's post-roll and recorder indexing."""
-    from .explorer import recording_query, select_recording, xml_items
+    from .explorer import recording_query, xml_items
     from .hikvision_device import recording_channel
 
     age = (datetime.now(UTC) - moment).total_seconds()
@@ -65,9 +80,9 @@ async def find_clip_recording(device, channel, moment, start, end):
                                    data=recording_query(channel, start, end))
         rows = [row for row in xml_items(raw, "searchMatchItem")
                 if recording_channel(row.get("playbackURI")) == channel]
-        uri = select_recording(rows, moment.isoformat())
-        if uri:
-            return uri
+        recording = clip_recording_window(rows, moment, start, end)
+        if recording:
+            return recording
     return None
 
 
@@ -168,9 +183,10 @@ class EventClips:
         async with self.exports:
             if not await async_setup_component(hass, "ffmpeg", {}):
                 return None
-        uri = await find_clip_recording(device, channel, moment, start, end)
-        if not uri:
+        recording = await find_clip_recording(device, channel, moment, start, end)
+        if not recording:
             return None
+        uri, start, end = recording
         async with self.exports:
             source, relay = await device.async_playback_source(safe_rtsp(device, uri, start, end), channel)
             directory = None
@@ -180,7 +196,7 @@ class EventClips:
                 path = Path(directory.name) / "event.mp4"
                 process = await asyncio.create_subprocess_exec(
                     get_ffmpeg_manager(hass).binary, "-nostdin", "-loglevel", "error",
-                    "-rtsp_transport", "tcp", "-i", source, "-t", "13",
+                    "-rtsp_transport", "tcp", "-i", source, "-t", str((end - start).total_seconds()),
                     "-an", "-vf", "scale=w='min(960,iw)':h=-2", "-c:v", "libx264",
                     "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
                     "-movflags", "+faststart", "-fs", str(MAX_CLIP), str(path),

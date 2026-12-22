@@ -93,6 +93,8 @@ Presence notifications send the initial alert immediately with any image supplie
 
 Retained clips support authenticated byte-range requests for seeking. Clip downloads record the event timestamp in the audit history when available. Repeated requests during the same download are grouped. A download alone does not establish that the recipient watched the clip.
 
+Notification video exports are limited to the recording interval containing the event. Motion-only recordings may produce shorter clips when the requested lead-in or post-roll is unavailable.
+
 Encrypted stream tests generate H.264 and HEVC footage, reassemble encrypted RTP fragments and compare decoded frames. An encrypted HEVC VPS can also detect an incorrect verification code using its reserved field. Real recorder encryption variants still require hardware validation.
 
 ## Tooling

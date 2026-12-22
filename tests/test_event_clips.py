@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import shutil
 import subprocess
 import sys
+from urllib.parse import parse_qs, urlsplit
 
 from aiohttp import web
 import pytest
@@ -22,12 +23,34 @@ async def test_recent_clip_waits_for_recorder_index(monkeypatch):
     sleep = AsyncMock()
     monkeypatch.setattr(event_clips.asyncio, "sleep", sleep)
     device = SimpleNamespace(request=AsyncMock(side_effect=["<root/>", raw]))
-    uri = await event_clips.find_clip_recording(device, 1, moment,
+    recording = await event_clips.find_clip_recording(device, 1, moment,
                                                 moment - timedelta(seconds=3), moment + timedelta(seconds=10))
-    assert uri == "rtsp://nvr/Streaming/tracks/101"
+    assert recording == ("rtsp://nvr/Streaming/tracks/101", moment - timedelta(seconds=3),
+                         moment + timedelta(seconds=10))
     assert device.request.await_count == 2
     assert 7 < sleep.await_args_list[0].args[0] <= 8
     assert sleep.await_args_list[1].args == (3,)
+
+
+@pytest.mark.parametrize(("first", "last", "expected"), [
+    (-30, 30, (-3, 10)), (0, 4, (0, 4)), (-1, 2, (-1, 2)), (-20, 1, (-3, 1)),
+])
+def test_clip_window_respects_motion_recording_boundaries(first, last, expected):
+    moment = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    stamp = lambda seconds: (moment + timedelta(seconds=seconds)).isoformat()
+    rows = [{"startTime": stamp(first), "endTime": stamp(last), "playbackURI": "rtsp://nvr/track"}]
+    result = event_clips.clip_recording_window(rows, moment, moment - timedelta(seconds=3),
+                                              moment + timedelta(seconds=10))
+    assert result == ("rtsp://nvr/track", moment + timedelta(seconds=expected[0]),
+                      moment + timedelta(seconds=expected[1]))
+
+
+def test_clip_window_skips_unrelated_or_invalid_recordings():
+    moment = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    rows = [{"startTime": "bad"}, {"startTime": "2026-01-01T11:00:00Z",
+            "endTime": moment.isoformat(), "playbackURI": "rtsp://nvr/track"}]
+    assert event_clips.clip_recording_window(rows, moment, moment - timedelta(seconds=3),
+                                             moment + timedelta(seconds=10)) is None
 
 
 async def test_old_clip_does_not_wait_for_index(monkeypatch):
@@ -162,8 +185,8 @@ async def test_capture_exports_decodable_video(monkeypatch, tmp_path):
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", local_input)
     relay = SimpleNamespace(close=AsyncMock())
-    raw = """<root><searchMatchItem><startTime>2026-01-01T11:00:00Z</startTime>
-    <endTime>2026-01-01T13:00:00Z</endTime><playbackURI>rtsp://nvr/Streaming/tracks/101</playbackURI>
+    raw = """<root><searchMatchItem><startTime>2026-01-01T12:00:00Z</startTime>
+    <endTime>2026-01-01T12:00:04Z</endTime><playbackURI>rtsp://nvr/Streaming/tracks/101</playbackURI>
     </searchMatchItem></root>"""
     device = SimpleNamespace(request=AsyncMock(return_value=raw),
         async_playback_source=AsyncMock(return_value=(str(source), relay)),
@@ -172,6 +195,9 @@ async def test_capture_exports_decodable_video(monkeypatch, tmp_path):
     hass = SimpleNamespace(async_add_executor_job=asyncio.to_thread)
     clip = await event_clips.EventClips().capture(hass, device, 1, "2026-01-01T12:00:00Z")
     assert clip and clip[4:8] == b"ftyp"
+    query = parse_qs(urlsplit(device.async_playback_source.await_args.args[0]).query)
+    assert query["starttime"] == ["20260101T120000Z"]
+    assert query["endtime"] == ["20260101T120004Z"]
     decoded = subprocess.run([ffmpeg, "-v", "error", "-i", "pipe:0", "-f", "null", "-"],
                              input=clip, capture_output=True, timeout=20)
     assert decoded.returncode == 0
