@@ -279,7 +279,7 @@ test("playback controls share one row and toggle playback", async ({page}, info)
   expect(Math.max(...boxes.map(b => b.y)) - Math.min(...boxes.map(b => b.y))).toBeLessThanOrEqual(1);
   await expect(actions.getByRole("button", {name:"Back 10 seconds"})).toBeVisible();
   await expect(actions.getByRole("button", {name:"Forward 10 seconds"})).toBeVisible();
-  await expect(actions.getByRole("button", {name:"1×"})).toBeVisible();
+  await expect(actions.getByRole("button", {name:"Playback speed 1×"})).toBeVisible();
   await actions.getByRole("button", {name:"Play", exact:true}).click();
   await expect(actions.getByRole("button", {name:"Pause", exact:true})).toBeVisible({timeout:30000});
   await actions.getByRole("button", {name:"Pause", exact:true}).click();
@@ -289,8 +289,8 @@ test("playback controls share one row and toggle playback", async ({page}, info)
   }
   await actions.getByRole("button", {name:"Play", exact:true}).click();
   await expect(actions.getByRole("button", {name:"Pause", exact:true})).toBeVisible();
-  await actions.getByRole("button", {name:"1×"}).click();
-  await expect(actions.getByRole("button", {name:"2×"})).toBeVisible();
+  await actions.getByRole("button", {name:"Playback speed 1×"}).click();
+  await expect(actions.getByRole("button", {name:"Playback speed 2×"})).toBeVisible();
 });
 
 test("timeline stays centered while dragging in either direction", async ({page}, info) => {

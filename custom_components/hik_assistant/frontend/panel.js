@@ -320,14 +320,14 @@ class HikAssistantPanel extends HTMLElement {
       .timeline { background:var(--hik-bg); border-radius:10px; height:96px }
       .timeline-actions { display:grid; align-items:stretch; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px;
         width:min(100%,360px); margin:12px auto 0 }
-      .timeline-actions button { display:flex; align-items:center; justify-content:center; gap:4px;
-        min-height:48px; min-width:0; margin:0; padding:5px 3px; white-space:nowrap }
+      .timeline-actions button { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px;
+        min-height:52px; min-width:0; margin:0; padding:5px 3px; white-space:nowrap }
       .timeline-actions .hik-icon { width:19px; height:19px }
-      .timeline-actions .timeline-play { gap:5px }
-      .timeline-actions .timeline-play span { font-size:13px; line-height:1.1 }
+      .timeline-actions button span { font-size:12px; line-height:1.1 }
       .timeline-actions .timeline-play { background:var(--hik-accent); color:var(--text-primary-color,#fff); border-color:transparent }
       .timeline-actions .timeline-play .hik-icon { width:22px; height:22px }
       .timeline-actions .timeline-speed { font-weight:650; font-variant-numeric:tabular-nums }
+      .timeline-speed .speed-value { font-size:18px; line-height:22px }
       .timeline-panel > p { text-align:center; font-weight:650; font-variant-numeric:tabular-nums; margin:12px 0 4px }
       .plate-list { margin:0 }
       .plate-list label { display:flex; flex-direction:column; gap:5px; margin:8px 0; max-width:360px }
@@ -526,6 +526,7 @@ class HikAssistantPanel extends HTMLElement {
     this.timelineLabel = this.el("p", "", this.timelinePanel);
     this.timelineSlider.oninput = () => this.updateTimelineLabel();
     const timelineActions = this.el("div", undefined, this.timelinePanel); timelineActions.className = "timeline-actions";
+    timelineActions.setAttribute("role", "group"); timelineActions.setAttribute("aria-label", "Playback controls");
     const back = this.button(timelineActions, "Back 10 seconds", () => this.shiftTimeline(-10));
     this.setButtonIcon(back, "Back 10 seconds"); back.querySelector("span").textContent = "10s";
     this.timelinePlayButton = this.button(timelineActions, "Play", () => this.toggleTimelinePlayback());
@@ -1237,8 +1238,10 @@ class HikAssistantPanel extends HTMLElement {
   updatePlaybackSpeedButton(rate) {
     if (!this.speedButton) return;
     const label = `${rate}×`;
-    this.speedButton.textContent = label;
-    this.speedButton.setAttribute("aria-label", label);
+    this.speedButton.replaceChildren();
+    this.el("span", label, this.speedButton).className = "speed-value";
+    this.el("span", "Speed", this.speedButton);
+    this.speedButton.setAttribute("aria-label", `Playback speed ${label}`);
     this.speedButton.title = `Playback speed ${label}`;
   }
   async toggleTimelinePlayback() {
