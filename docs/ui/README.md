@@ -42,6 +42,10 @@ Person picture searches submit the selected image using the recorder web client'
 
 ## Screenshots
 
+Smart Search builds its controls on first opening. Camera navigation skips rebuilding recorder options when the recorder is unchanged. The fallback HLS player begins loading when a camera tile receives pointer or keyboard focus, or a touch begins, except on data-saving connections. Preview image decoding is asynchronous and navigation bounds are measured after initial construction.
+
+In the four-camera synthetic fixture, the initial panel contained 183 elements after deferring Search, compared with 261 in the preceding revision. This measures DOM size and does not establish a stream startup or network latency improvement.
+
 All footage below is synthetic and the Home Assistant instance is an isolated test fixture.
 
 | Screen | Desktop | Mobile |

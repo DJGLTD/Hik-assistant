@@ -2,6 +2,20 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("search controls initialize on demand and remain available after camera navigation", async ({page}) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  expect(await panel.evaluate(element => !!element.searchInitialized)).toBe(false);
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await expect(page.getByRole("button", {name:"AcuSeek", exact:true})).toBeVisible();
+  expect(await panel.evaluate(element => !!element.searchInitialized)).toBe(true);
+  await page.getByRole("button", {name:"Cameras", exact:true}).click();
+  await page.getByRole("button", {name:"View Courtyard live"}).click();
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await expect(page.getByRole("button", {name:"Search plates", exact:true})).toBeVisible();
+  await expect(page.getByLabel("ANPR cameras")).toHaveValue("2");
+});
+
 test("notification clips open directly and expired clips fall back to recordings", async ({page}) => {
   await configureFixture(page);
   const token = "12345678-1234-1234-1234-123456789abc";

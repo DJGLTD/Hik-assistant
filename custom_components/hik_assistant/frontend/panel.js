@@ -626,7 +626,8 @@ class HikAssistantPanel extends HTMLElement {
     this.navResizeObserver = new ResizeObserver(this.updateNavBounds);
     this.navResizeObserver.observe(this);
     window.addEventListener("resize", this.updateNavBounds);
-    this.updateNavBounds();
+    // Let the browser finish constructing the initial view before measuring it.
+    this.navBoundsFrame = requestAnimationFrame(this.updateNavBounds);
     const controls = this.el("section", undefined, this.tools);
     this.toolControls = controls;
     controls.hidden = true;
@@ -651,6 +652,97 @@ class HikAssistantPanel extends HTMLElement {
     this.entry.onchange = () => this.channels();
     this.searchArea = this.el("section", undefined, this.tools);
     this.searchArea.hidden = true;
+
+    this.playbackArea = this.el("section", undefined, this.tools); this.playbackArea.hidden = true;
+    this.el("h2", "Playback", this.playbackArea);
+    this.el("p", "Select a camera above to open its recording timeline.", this.playbackArea);
+    this.button(this.playbackArea, "Open recording timeline", async () => {
+      const entry = this.entry.value, channel = Number(this.channel.value);
+      const camera = this.devices?.find(d => d.id === entry)?.cameras.find(c => Number(c.id) === channel);
+      if (!camera?.permissions.includes("playback")) throw new Error("Playback access is required.");
+      this.showViewer();
+      this.timelinePanel.hidden = false;
+      await this.loadTimeline();
+    });
+    this.stopViewing = this.button(this.toolbar, "Stop viewing", () => this.endWatch());
+    this.stopViewing.hidden = true;
+    this.framePanel = this.el("section", undefined, this.tools);
+    this.framePanel.hidden = true;
+    this.el("h2", "Select target in recorded frame", this.framePanel);
+    this.el("p", "Drag a rectangle around the target, then search the selected cameras.", this.framePanel);
+    this.frameCanvas = this.el("canvas", undefined, this.framePanel);
+    this.frameCanvas.style.cssText = "width:100%;max-width:800px;touch-action:none;display:block";
+    this.setupFrameSelection();
+    this.button(this.framePanel, "Search selected target", async () => {
+      this.imageRect = this.frameRect;
+      this.imageSelection.textContent = "Recorded frame selected for AcuSearch.";
+      await this.search("search");
+    });
+    this.liveAfterPlayback = this.button(this.tools, "View camera live", async () =>
+      this.liveView(this.viewCamera));
+    this.liveAfterPlayback.hidden = true;
+    this.results = this.el("section", undefined, this.tools);
+    this.settingsArea = this.el("div", undefined, this.tools); this.settingsArea.hidden = true;
+    this.openTool(null);
+    this._hass.connection.subscribeEvents(event => {
+      const mark = event.data;
+      const multiGroup = this.showingPlates && this.multiPlateGroups?.has(`${mark.entry_id}:${Number(mark.channel)}`);
+      if (multiGroup)
+        this.refreshPlateLabels(mark.entry_id, Number(mark.channel)).catch(() => {});
+      if (mark.entry_id === this.entry.value) this.refreshRecorderPlateList?.(mark).catch(() => {});
+      if (mark.entry_id === this.entry.value && Number(mark.channel) === Number(this.channel.value)) {
+        this.status.textContent = "Review marks updated";
+        if (this.showingMarks) this.search("marks").catch(() => {});
+        if (this.showingPlates && !multiGroup) this.refreshPlateLabels().catch(() => {});
+      }
+    }, "hik_assistant_plate_mark").then(unsubscribe => {
+      if (this.isConnected) this.unsubscribe = unsubscribe; else unsubscribe();
+    }).catch(() => {});
+    this._hass.connection.subscribeEvents(event => {
+      const plate = event.data;
+      const group = this.showingPlates && this.multiPlateGroups?.get(`${plate.entry_id}:${Number(plate.channel_id)}`);
+      if (group) {
+        if (!group.notice?.isConnected) group.notice = this.button(this.status, `Refresh detections · ${plate.channel_id}`, async () => {
+          group.notice.remove(); await group.refresh();
+        });
+        return;
+      }
+      if (plate.entry_id === this.entry.value && Number(plate.channel_id) === Number(this.channel.value)) {
+        this.status.textContent = "New plate detected";
+        if (this.showingPlates) {
+          if (this.platePageLoaded) {
+            this.button(this.status, "Refresh detections", () => this.search("plates"));
+            return;
+          }
+          const end = new Date(this.end.value).getTime();
+          if (Math.abs(Date.now() - end) < 120000) {
+            const now = new Date(Date.now() + 60000);
+            this.end.value = new Date(now.getTime() - now.getTimezoneOffset()*60000).toISOString().slice(0,16);
+          }
+          this.search("plates").catch(() => {});
+        }
+      }
+    }, "hik_assistant_plate_detected").then(unsubscribe => {
+      if (this.isConnected) this.unsubscribePlates = unsubscribe; else unsubscribe();
+    }).catch(() => {});
+    await this.run(async () => {
+      const info = await this.api("devices");
+      this.devices = info.devices;
+      this.el("p", "User ID: " + info.user_id, controls);
+      for (const d of this.devices) this.el("option", d.name, this.entry).value = d.id;
+      this.channels();
+      this.renderGrid();
+      this.previewTimer = setInterval(() => this.refreshTiles(), 3600000);
+      this.panelPath = location.pathname;
+      this.onLocationChanged = () => this.run(() => this.handleNotificationLink());
+      window.addEventListener("location-changed", this.onLocationChanged);
+      window.addEventListener("popstate", this.onLocationChanged);
+      await this.handleNotificationLink();
+    });
+  }
+  buildSearch() {
+    if (this.searchInitialized) return;
+    this.searchInitialized = true;
     this.el("h2", "Smart Search", this.searchArea);
     const modes = this.el("div", undefined, this.searchArea); modes.className = "search-modes";
     this.searchModeButtons = new Map();
@@ -809,92 +901,6 @@ class HikAssistantPanel extends HTMLElement {
     }
     this.searchArea = searchArea;
     this.setSearchMode("ANPR");
-    this.playbackArea = this.el("section", undefined, this.tools); this.playbackArea.hidden = true;
-    this.el("h2", "Playback", this.playbackArea);
-    this.el("p", "Select a camera above to open its recording timeline.", this.playbackArea);
-    this.button(this.playbackArea, "Open recording timeline", async () => {
-      const entry = this.entry.value, channel = Number(this.channel.value);
-      const camera = this.devices?.find(d => d.id === entry)?.cameras.find(c => Number(c.id) === channel);
-      if (!camera?.permissions.includes("playback")) throw new Error("Playback access is required.");
-      this.showViewer();
-      this.timelinePanel.hidden = false;
-      await this.loadTimeline();
-    });
-    this.stopViewing = this.button(this.toolbar, "Stop viewing", () => this.endWatch());
-    this.stopViewing.hidden = true;
-    this.framePanel = this.el("section", undefined, this.tools);
-    this.framePanel.hidden = true;
-    this.el("h2", "Select target in recorded frame", this.framePanel);
-    this.el("p", "Drag a rectangle around the target, then search the selected cameras.", this.framePanel);
-    this.frameCanvas = this.el("canvas", undefined, this.framePanel);
-    this.frameCanvas.style.cssText = "width:100%;max-width:800px;touch-action:none;display:block";
-    this.setupFrameSelection();
-    this.button(this.framePanel, "Search selected target", async () => {
-      this.imageRect = this.frameRect;
-      this.imageSelection.textContent = "Recorded frame selected for AcuSearch.";
-      await this.search("search");
-    });
-    this.liveAfterPlayback = this.button(this.tools, "View camera live", async () =>
-      this.liveView(this.viewCamera));
-    this.liveAfterPlayback.hidden = true;
-    this.results = this.el("section", undefined, this.tools);
-    this.settingsArea = this.el("div", undefined, this.tools); this.settingsArea.hidden = true;
-    this.openTool(null);
-    this._hass.connection.subscribeEvents(event => {
-      const mark = event.data;
-      const multiGroup = this.showingPlates && this.multiPlateGroups?.has(`${mark.entry_id}:${Number(mark.channel)}`);
-      if (multiGroup)
-        this.refreshPlateLabels(mark.entry_id, Number(mark.channel)).catch(() => {});
-      if (mark.entry_id === this.entry.value) this.refreshRecorderPlateList?.(mark).catch(() => {});
-      if (mark.entry_id === this.entry.value && Number(mark.channel) === Number(this.channel.value)) {
-        this.status.textContent = "Review marks updated";
-        if (this.showingMarks) this.search("marks").catch(() => {});
-        if (this.showingPlates && !multiGroup) this.refreshPlateLabels().catch(() => {});
-      }
-    }, "hik_assistant_plate_mark").then(unsubscribe => {
-      if (this.isConnected) this.unsubscribe = unsubscribe; else unsubscribe();
-    }).catch(() => {});
-    this._hass.connection.subscribeEvents(event => {
-      const plate = event.data;
-      const group = this.showingPlates && this.multiPlateGroups?.get(`${plate.entry_id}:${Number(plate.channel_id)}`);
-      if (group) {
-        if (!group.notice?.isConnected) group.notice = this.button(this.status, `Refresh detections · ${plate.channel_id}`, async () => {
-          group.notice.remove(); await group.refresh();
-        });
-        return;
-      }
-      if (plate.entry_id === this.entry.value && Number(plate.channel_id) === Number(this.channel.value)) {
-        this.status.textContent = "New plate detected";
-        if (this.showingPlates) {
-          if (this.platePageLoaded) {
-            this.button(this.status, "Refresh detections", () => this.search("plates"));
-            return;
-          }
-          const end = new Date(this.end.value).getTime();
-          if (Math.abs(Date.now() - end) < 120000) {
-            const now = new Date(Date.now() + 60000);
-            this.end.value = new Date(now.getTime() - now.getTimezoneOffset()*60000).toISOString().slice(0,16);
-          }
-          this.search("plates").catch(() => {});
-        }
-      }
-    }, "hik_assistant_plate_detected").then(unsubscribe => {
-      if (this.isConnected) this.unsubscribePlates = unsubscribe; else unsubscribe();
-    }).catch(() => {});
-    await this.run(async () => {
-      const info = await this.api("devices");
-      this.devices = info.devices;
-      this.el("p", "User ID: " + info.user_id, controls);
-      for (const d of this.devices) this.el("option", d.name, this.entry).value = d.id;
-      this.channels();
-      this.renderGrid();
-      this.previewTimer = setInterval(() => this.refreshTiles(), 3600000);
-      this.panelPath = location.pathname;
-      this.onLocationChanged = () => this.run(() => this.handleNotificationLink());
-      window.addEventListener("location-changed", this.onLocationChanged);
-      window.addEventListener("popstate", this.onLocationChanged);
-      await this.handleNotificationLink();
-    });
   }
   renderGrid() {
     this.cancelTileLoads();
@@ -919,9 +925,17 @@ class HikAssistantPanel extends HTMLElement {
       for (const camera of cameras) {
         const tile = this.el("button", undefined, tiles); tile.className = "camera-tile";
         tile.setAttribute("aria-label", `View ${camera.name} live`);
-        const img = this.el("img", undefined, tile); img.alt = "";
+        const img = this.el("img", undefined, tile); img.alt = ""; img.decoding = "async";
         const time = this.el("span", "Loading…", tile); time.className = "tile-time";
         this.el("span", camera.name, tile).className = "tile-label";
+        // Start loading the fallback player while the user approaches a camera.
+        // Avoid speculative downloads on data-saving connections.
+        const preparePlayer = () => {
+          if (!navigator.connection?.saveData) this.warmHls().catch(() => {});
+        };
+        tile.addEventListener("pointerenter", preparePlayer, {once:true});
+        tile.addEventListener("focus", preparePlayer, {once:true});
+        tile.addEventListener("touchstart", preparePlayer, {once:true, passive:true});
         tile.onclick = () => this.run(() => this.openCamera(device.id, camera.id));
         this.tiles.push({entry:device.id, channel:camera.id, img, time, tile});
       }
@@ -1879,7 +1893,7 @@ class HikAssistantPanel extends HTMLElement {
     this.channel.replaceChildren();
     const d = this.devices?.find(x => x.id === this.entry.value);
     for (const c of d?.cameras || []) this.el("option", c.name, this.channel).value = c.id;
-    this.searchCameraOptions();
+    if (this.activeTool === "Smart Search") this.searchCameraOptions();
     if (this.searchMode === "AcuSeek" && this.seekExamplesStatus) this.loadSeekExamples();
   }
   defaultDashboardPath() {
@@ -1907,6 +1921,11 @@ class HikAssistantPanel extends HTMLElement {
       this.multiPlateGroups = null;
       this.searchGeneration = (this.searchGeneration || 0) + 1;
       this.cancelPendingSearch();
+    }
+    if (this.activeTool === "Smart Search") {
+      this.buildSearch();
+      const context = JSON.stringify([this.entry.value, this.channel.value, this.searchMode]);
+      if (this.searchOptionsContext !== context) this.searchCameraOptions();
     }
     if (this.activeTool === "Settings" && this._hass.user?.is_admin && !this.settingsInitialized) {
       this.settingsInitialized = true;
@@ -2047,6 +2066,7 @@ class HikAssistantPanel extends HTMLElement {
   }
   searchCameraOptions() {
     if (!this.searchChannels) return;
+    this.searchOptionsContext = JSON.stringify([this.entry.value, this.channel.value, this.searchMode]);
     this.searchStatusGeneration = (this.searchStatusGeneration || 0) + 1;
     if (this.seekStatus) this.seekStatus.textContent = "";
     this.searchChannels.replaceChildren();
@@ -2238,10 +2258,12 @@ class HikAssistantPanel extends HTMLElement {
     const device = this.devices?.find(d => d.id === entry);
     const camera = device?.cameras.find(c => String(c.id) === String(channel));
     if (!camera) throw new Error("This camera is unavailable or you do not have access.");
-    this.entry.value = entry;
-    this.channels();
+    if (this.entry.value !== entry) {
+      this.entry.value = entry;
+      this.channels();
+    }
     this.channel.value = String(channel);
-    this.searchCameraOptions();
+    if (this.activeTool === "Smart Search") this.searchCameraOptions();
     return camera;
   }
   async handleNotificationLink() {
@@ -3471,6 +3493,7 @@ class HikAssistantPanel extends HTMLElement {
     this.tileQueue = [];
     this.timelineResizeObserver?.disconnect();
     this.navResizeObserver?.disconnect();
+    cancelAnimationFrame(this.navBoundsFrame);
     if (this.updateNavBounds) window.removeEventListener("resize", this.updateNavBounds);
     this.searchGeneration = (this.searchGeneration || 0) + 1;
     this.cancelPendingSearch();
