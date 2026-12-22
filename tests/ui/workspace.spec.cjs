@@ -788,11 +788,11 @@ test("timeline stays centered while dragging in either direction", async ({page}
   if (cdp) await touch("touchMove", x + box.width * .2);
   else await page.mouse.move(x + box.width * .2,y, {steps:5});
   await center();
-  expect(await panel.evaluate(p => Number(p.timelineSlider.value))).toBeLessThan(43200);
+  await expect.poll(() => panel.evaluate(p => Number(p.timelineSlider.value))).toBeLessThan(43200);
   if (cdp) await touch("touchMove", x - box.width * .2);
   else await page.mouse.move(x - box.width * .2,y, {steps:5});
   await center();
-  expect(await panel.evaluate(p => Number(p.timelineSlider.value))).toBeGreaterThan(43200);
+  await expect.poll(() => panel.evaluate(p => Number(p.timelineSlider.value))).toBeGreaterThan(43200);
   await page.waitForTimeout(350);
   expect(await panel.evaluate(p => p.testSeeks.length)).toBe(0);
   if (cdp) { await touch("touchEnd", x); await cdp.detach(); }
