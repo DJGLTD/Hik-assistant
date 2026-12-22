@@ -204,6 +204,9 @@ class AccessFrames:
 
     async def tick(self, now):
         """Retry recent events after the recorder has had time to index them."""
+        # Notify on every tick, even while a previous image batch is waiting
+        # for the recorder. Otherwise the notification window can expire.
+        self.notify_new_access_events(self.explorer.data.get("access_links", []), now.timestamp())
         if self.tick_lock.locked():
             return
         async with self.tick_lock:
@@ -242,7 +245,6 @@ class AccessFrames:
         """Backfill the newest linked events without requiring a dashboard viewer."""
         links = self.explorer.data.get("access_links", [])
         timestamp = now.timestamp()
-        self.notify_new_access_events(links, timestamp)
         link_signature = repr(sorted((str(link.get("device")), str(link.get("entry")),
                                       str(link.get("channel")), str(link.get("category")),
                                       str(link.get("type"))) for link in links))

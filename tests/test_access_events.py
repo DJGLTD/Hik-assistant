@@ -206,6 +206,41 @@ async def test_background_batch_continues_after_failure(hass, monkeypatch):
     assert len(set(calls)) == 10
 
 
+async def test_notifications_continue_while_recorded_frames_are_slow(hass, monkeypatch):
+    now = datetime.now(UTC)
+    events = [raw(_key="old", _t=(now - timedelta(seconds=20)).timestamp())]
+    hass.data["akuvox_ac"] = {"access_history": SimpleNamespace(snapshot=lambda: events)}
+    camera = SimpleNamespace(name="Gate camera")
+    entry = SimpleNamespace(entry_id="nvr", domain="hik_assistant",
+                            runtime_data=SimpleNamespace(get_camera_by_id=lambda _: camera))
+    monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda _: entry)
+    fire = Mock()
+    link = {"device": "door", "entry": "nvr", "channel": 2}
+    frames = AccessFrames(hass, SimpleNamespace(data={"access_links": [link]}))
+    frames.hass = SimpleNamespace(data=hass.data, config_entries=hass.config_entries,
+                                  bus=SimpleNamespace(async_fire=fire))
+    monkeypatch.setattr(frames.event_store, "async_delay_save", Mock())
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def slow_frame(*args):
+        started.set()
+        await finish.wait()
+        return "jpeg"
+
+    monkeypatch.setattr(frames, "frame", slow_frame)
+    batch = asyncio.create_task(frames.tick(now))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        events.append(raw(_key="new", _t=(now + timedelta(seconds=5)).timestamp()))
+        await frames.tick(now + timedelta(seconds=5))
+        fire.assert_called_once()
+        assert fire.call_args.args[1]["access_event_id"] == normalize_event(events[1])["id"]
+        assert not batch.done()
+    finally:
+        finish.set()
+        await batch
+
+
 async def test_background_backfills_historical_linked_events(hass, monkeypatch):
     now = datetime.now(UTC)
     event = raw(_t=(now - timedelta(hours=6)).timestamp())
