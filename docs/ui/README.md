@@ -188,3 +188,5 @@ The same read-only check returned 29 recording search matches for a 24-hour inte
 Three separate playback-relay starts at offsets of 5, 20 and 45 seconds into one recording each decoded a first frame. Measured process startup took approximately 5.6–5.9 seconds per request, including FFmpeg startup and RTSP negotiation. These measurements do not establish frame-accurate positioning or browser seek latency. The UI debounces seek requests until the gesture is released.
 
 Settings automatically refreshes current viewers and searches every ten seconds while visible. The monitor covers Hik Assistant sessions and searches. Standard Home Assistant camera entities remain outside this audit when enabled.
+
+Search activity includes the target type and similarity threshold. Image searches also retain the source camera, capture time when supplied, and target rectangle. Audit records exclude image bytes and temporary image tokens. Older entries may lack these fields.

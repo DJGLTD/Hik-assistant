@@ -151,6 +151,8 @@ class HikAssistantPanel extends HTMLElement {
       table { border-collapse:collapse; width:100%; text-align:left; font-size:14px }
       th,td { padding:8px; border-bottom:1px solid var(--divider-color); vertical-align:top; overflow-wrap:anywhere }
       th { position:sticky; top:0; background:var(--card-background-color) }
+      .activity-table th:not(:last-child),.activity-table td:not(:last-child) { white-space:nowrap; overflow-wrap:normal }
+      .activity-table td:last-child { width:100% }
       [hidden] { display:none !important }
       main { max-width:1400px; padding:clamp(12px,3vw,28px) }
       .camera-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; max-width:900px }
@@ -399,6 +401,7 @@ class HikAssistantPanel extends HTMLElement {
         .activity-table tr { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr);
           gap:5px 12px; padding:12px 0; border-bottom:1px solid var(--hik-line) }
         .activity-table td { display:block; padding:0; border:0; overflow-wrap:anywhere; font-size:13px }
+        .activity-table td:not(:last-child) { white-space:normal; overflow-wrap:anywhere }
         .activity-table td::before { content:attr(data-label); display:block; color:var(--hik-muted);
           font-size:11px; font-weight:600; margin-bottom:2px }
         .activity-table td:last-child { grid-column:1 / -1 }
@@ -3805,8 +3808,13 @@ class HikAssistantPanel extends HTMLElement {
   }
   searchAuditSummary(search) {
     if (!search) return "";
+    const rect = search.target_rect;
     return [search.type, search.text, search.plate ? `Plate ${search.plate}` : "",
       search.target_type ? `${search.target_type} ${search.target_id || ""}` : "",
+      search.source_entry && search.source_channel != null ? `Source ${this.cameraName(search.source_entry, search.source_channel)}` : "",
+      search.source_time ? `Captured ${new Date(search.source_time).toLocaleString()}` : "",
+      rect ? `Crop ${rect.x}, ${rect.y}, ${rect.width} × ${rect.height}` : "",
+      search.similarity != null ? `Similarity ${search.similarity}%` : "",
       `${new Date(search.start).toLocaleString()} – ${new Date(search.end).toLocaleString()}`,
       search.purpose].filter(Boolean).join(" · ");
   }

@@ -51,12 +51,23 @@ SEARCH_RESULT_LIMIT = 5000
 def search_audit(action, body, start, end, channels, image_ref=None):
     """Keep searchable request fields independent of the short display summary."""
     target = (image_ref or {}).get("target") or {}
-    return {"id": str(uuid4()), "type": action, "start": start.isoformat(), "end": end.isoformat(),
+    record = {"id": str(uuid4()), "type": action, "start": start.isoformat(), "end": end.isoformat(),
             "channels": list(channels), "text": str(body.get("text") or "")[:512] if action == "seek" else "",
             "plate": str(body.get("plate") or "")[:32] if action == "plates" else "",
             "target_type": str(target.get("type") or "")[:64],
             "target_id": str(target.get("imageUUID") or "")[:100],
             "purpose": str(body.get("purpose") or "")[:128]}
+    if action in ("seek", "search"):
+        record["similarity"] = body.get("similarity", 60)
+    if action == "seek":
+        record["target_type"] = str(body.get("type") or "all")[:64]
+    if action == "search" and image_ref:
+        record["source_entry"] = image_ref.get("entry")
+        record["source_channel"] = image_ref.get("channel")
+        record["source_time"] = image_ref.get("recorded_time") or target.get("source_time")
+        if isinstance(target.get("rect"), dict):
+            record["target_rect"] = {key: target["rect"].get(key) for key in ("x", "y", "width", "height")}
+    return record
 
 
 def ptz_payload(pan=0, tilt=0, zoom=0):
@@ -1146,7 +1157,7 @@ class Explorer:
             return None
         return self.snapshots.put(image, entry, channel, stamp)
 
-    def captured_image(self, image, user, entry, channel, kind):
+    def captured_image(self, image, user, entry, channel, kind, recorded_time=None):
         """Keep a short-lived recording frame bound to its viewer."""
         now = monotonic()
         self.images = {k: v for k, v in self.images.items() if v["expires"] > now}
@@ -1156,7 +1167,7 @@ class Explorer:
             self.images.pop(frames.pop(0))
         token = str(uuid4())
         self.images[token] = {"image": image, "user": user.id, "entry": entry, "channel": channel,
-            "permission": "acusearch", "target": {"type": kind,
+            "permission": "acusearch", "recorded_time": recorded_time, "target": {"type": kind,
             "rect": {"x": 0, "y": 0, "width": 1000, "height": 1000}}, "expires": now + 300}
         return token
 
@@ -1434,8 +1445,13 @@ class Explorer:
                     if candidate in allowed_channels:
                         image_channel = candidate
                 if node.get("targetType"):
+                    stamp = node.get("startTime") or node.get("time") or node.get("picTime")
+                    try:
+                        stamp = parse_time(stamp).isoformat() if stamp else None
+                    except (ValueError, TypeError, AttributeError):
+                        stamp = None
                     target = {"type": node["targetType"], "rect": node.get("targetRect"),
-                              "imageUUID": node.get("imageUUID")}
+                              "imageUUID": node.get("imageUUID"), "source_time": stamp}
                 for key, item in list(node.items()):
                     if key in ("filePath", "picUrl", "picURL", "subPicUrl", "URL") and isinstance(item, str):
                         parsed = urlsplit(item)
@@ -1921,7 +1937,7 @@ class ExplorerView(HomeAssistantView):
                 if not uri:
                     raise ValueError("No recording found for this event")
                 image = await extract_frame(ex.hass, device, safe_rtsp(device, uri, moment, end), channel)
-                token = ex.captured_image(image, user, entry.entry_id, channel, kind)
+                token = ex.captured_image(image, user, entry.entry_id, channel, kind, moment.isoformat())
                 ex.audit(user, "capture", entry.entry_id, channel,
                          f'{moment.isoformat()} · {str(body.get("purpose") or "Event review")[:128]}')
                 return web.json_response({"token": token})
@@ -2091,19 +2107,34 @@ class ExplorerView(HomeAssistantView):
             if end <= start or end - start > timedelta(days=max_days):
                 raise ValueError(f"Choose a time range of up to {max_days} day(s)")
             detail = f"{start.isoformat()} – {end.isoformat()}"
+            if action == "search":
+                ref = ex.images.get(body.get("imageToken"))
+                if (not ref or ref["user"] != user.id or ref["entry"] != entry.entry_id
+                        or ref["expires"] < monotonic() or not ref.get("target")):
+                    raise ValueError("Select a recent search result")
+                if not permitted(ex.data["policy"], user, ref["channel"], ref["permission"],
+                                 policy_address(request), ref["entry"]):
+                    raise web.HTTPForbidden()
+                if "image" in ref or ref.get("requires_playback"):
+                    if not permitted(ex.data["policy"], user, ref["channel"], "playback",
+                                     policy_address(request), ref["entry"]):
+                        raise web.HTTPForbidden()
+                if "image" in ref:
+                    from .event_frames import normalized_rect
+                    ref = {**ref, "target": {**ref["target"],
+                           "rect": normalized_rect(body.get("rect", ref["target"]["rect"]))}}
             if action == "seek":
                 detail += f' · {str(body.get("type", "all"))[:32]} · {str(body.get("text", ""))[:128]}'
             elif action == "plates" and body.get("plate"):
                 detail += f' · Plate filter {str(body["plate"])[:32]}'
             if action == "search":
-                image_ref = ex.images.get(body.get("imageToken"), {})
-                detail = f"Image {image_ref.get('target', {}).get('imageUUID') if image_ref.get('target') else 'unknown'} · {detail}"
+                detail = f"Image {ref['target'].get('imageUUID') or 'recorded frame'} · {detail}"
             if purpose := str(body.get("purpose") or "").strip()[:128]:
                 detail = f"{detail} · {purpose}"
             search_detail = detail
             search_record = None
             if action in ("seek", "search", "plates"):
-                image_ref = ex.images.get(body.get("imageToken")) if action == "search" else None
+                image_ref = ref if action == "search" else None
                 search_record = search_audit(action, body, start, end, channels, image_ref)
             if action != "viewer_events":
                 for selected in channels:
@@ -2258,21 +2289,6 @@ class ExplorerView(HomeAssistantView):
                     return web.json_response({"status": "running", "token": token})
                 result = await ex.tracked_text_search(user, entry.entry_id, channels, device, payload, similarity)
             elif action == "search":
-                ref = ex.images.get(body.get("imageToken"))
-                if (not ref or ref["user"] != user.id or ref["entry"] != entry.entry_id
-                        or ref["expires"] < monotonic() or not ref.get("target")):
-                    raise ValueError("Select a recent search result")
-                if not permitted(ex.data["policy"], user, ref["channel"], ref["permission"],
-                                 policy_address(request), ref["entry"]):
-                    raise web.HTTPForbidden()
-                if "image" in ref or ref.get("requires_playback"):
-                    if not permitted(ex.data["policy"], user, ref["channel"], "playback",
-                                     policy_address(request), ref["entry"]):
-                        raise web.HTTPForbidden()
-                if "image" in ref:
-                    from .event_frames import normalized_rect
-                    ref = {**ref, "target": {**ref["target"],
-                           "rect": normalized_rect(body.get("rect", ref["target"]["rect"]))}}
                 if body.get("background") is True:
                     token = ex.start_search(user, lambda: picture_search(device, ref, channels, start, end, similarity),
                                             entry.entry_id, channel, channels, permission, ref.get("target"), ref,

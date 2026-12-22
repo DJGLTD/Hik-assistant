@@ -1548,6 +1548,23 @@ def test_search_audit_preserves_query_and_range_beyond_display_summary(monkeypat
     assert target["target_id"] == "image-id"
 
 
+def test_image_search_audit_retains_source_and_crop_without_image_data(monkeypatch):
+    monkeypatch.setattr(explorer, "Store", Mock())
+    ex = explorer.Explorer(None)
+    user = SimpleNamespace(id="alice")
+    stamp = "2026-01-01T12:30:00+00:00"
+    token = ex.captured_image(b"private-jpeg", user, "rec", 2, "human", stamp)
+    ref = {**ex.images[token], "target": {**ex.images[token]["target"],
+           "rect": {"x": 10, "y": 20, "width": 100, "height": 200}}}
+    start, end = parse_time("2026-01-01T12:00:00Z"), parse_time("2026-01-01T13:00:00Z")
+    record = explorer.search_audit("search", {"similarity": 75, "imageToken": token}, start, end, [1], ref)
+    assert record["source_entry"] == "rec" and record["source_channel"] == 2
+    assert record["source_time"] == stamp and record["similarity"] == 75
+    assert record["target_rect"] == ref["target"]["rect"]
+    assert token not in json.dumps(record) and "private-jpeg" not in json.dumps(record)
+    assert explorer.search_audit("seek", {"type": "vehicle"}, start, end, [1])["target_type"] == "vehicle"
+
+
 async def test_picture_search_reports_device_error_and_cleans_up():
     calls = []
     async def handler(request):

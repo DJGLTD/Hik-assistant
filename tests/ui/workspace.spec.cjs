@@ -517,7 +517,11 @@ test("activity history shows search terms and viewing session identifiers", asyn
   await page.route("**/api/hik_assistant/explorer", async route => {
     const body = route.request().postDataJSON();
     if (body?.action !== "audit_page") return route.continue();
-    return route.fulfill({json:{total:2, records:[
+    return route.fulfill({json:{total:3, records:[
+      {time:"2026-12-21T12:02:00Z", name:"Alex", entry:"rec", channel:1, action:"search",
+       search:{type:"search", target_type:"human", source_entry:"rec", source_channel:1,
+         source_time:"2026-12-21T10:30:00Z", similarity:75, target_rect:{x:10,y:20,width:100,height:200},
+         start:"2026-12-21T10:00:00Z", end:"2026-12-21T11:00:00Z"}},
       {time:"2026-12-21T12:00:00Z", name:"Alex", entry:"rec", channel:1, action:"seek",
        search:{type:"seek", text:"red delivery van", start:"2026-12-21T10:00:00Z",
          end:"2026-12-21T11:00:00Z", purpose:"Gate review"}},
@@ -530,6 +534,7 @@ test("activity history shows search terms and viewing session identifiers", asyn
   await page.getByRole("button", {name:"Load settings and activity"}).click();
   await expect(page.getByText(/red delivery van.*Gate review/)).toBeVisible();
   await expect(page.getByText(/Session 12345678.*Ended: heartbeat timeout/)).toBeVisible();
+  await expect(page.getByText(/Captured.*Crop 10, 20, 100 × 200.*Similarity 75%/)).toBeVisible();
   if (process.env.CAPTURE_UI === "1" && info.project.name !== "tablet") {
     await page.locator(".table-wrap").screenshot({
       path:path.join("docs/ui/screenshots", `ha-activity-history-${info.project.name}.png`)
