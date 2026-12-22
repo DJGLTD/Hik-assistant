@@ -124,3 +124,31 @@ async def test_recorder_unload_drains_search_cleanup_and_preserves_other_recorde
     assert not remaining.done()
     jobs.close()
     await asyncio.gather(remaining, return_exceptions=True)
+
+
+async def test_cancelled_searches_count_until_cleanup_finishes():
+    jobs = SearchJobs()
+    started, cleaning, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def search():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaning.set()
+            await finish.wait()
+
+    token = jobs.start("alice", search, {"entry": "rec"})
+    await started.wait()
+    jobs.remove(token)
+    await cleaning.wait()
+    second = jobs.start("alice", search, {"entry": "rec"})
+    with pytest.raises(SearchBusyError):
+        jobs.start("alice", search, {"entry": "rec"})
+    closing = asyncio.create_task(jobs.close_entry("rec"))
+    await asyncio.sleep(0)
+    assert not closing.done()
+    finish.set()
+    await closing
+    assert not jobs.retiring
+    assert jobs.get(second, "alice") is None

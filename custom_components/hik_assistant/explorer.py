@@ -252,6 +252,32 @@ def normalize_search_rows(result, channels, kind=None):
     return result
 
 
+def valid_search_task_id(value):
+    """Accept only task identifiers that can safely be sent back to the recorder."""
+    return type(value) in (str, int) and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(value)))
+
+
+async def submit_search_task(submit, release):
+    """Recover and release a task if cancellation arrives during slow submission."""
+    task = asyncio.create_task(submit())
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            async with asyncio.timeout(95):
+                result = await asyncio.shield(task)
+                task_id = result.get("taskID")
+                if valid_search_task_id(task_id):
+                    await release(task_id)
+        except Exception:
+            _LOGGER.debug("Could not release a cancelled search submission")
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
 async def json_request(device, path, payload):
     """Send a JSON request without logging search terms."""
     if not device._auth_method:
@@ -812,11 +838,20 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
     else:
         kwargs = {"files": {field: (None, json.dumps(payload[field])),
                             binary_field: ("picture.jpg", bytes(image), "image/jpeg")}}
-    response = await device._session.post(device.get_isapi_url(path + "?format=json"),
-        auth=device._auth_method, timeout=90, follow_redirects=False, **kwargs)
-    task = image_search_json(response)
+    async def submit():
+        response = await device._session.post(device.get_isapi_url(path + "?format=json"),
+            auth=device._auth_method, timeout=90, follow_redirects=False, **kwargs)
+        return image_search_json(response)
+
+    async def release(task_id):
+        with suppress(Exception):
+            async with asyncio.timeout(10):
+                await device._session.delete(device.get_isapi_url(path), params={"format": "json", "taskID": str(task_id)},
+                    auth=device._auth_method, timeout=8, follow_redirects=False)
+
+    task = await submit_search_task(submit, release)
     task_id = task.get("taskID")
-    if not isinstance(task_id, (str, int)) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(task_id)):
+    if not valid_search_task_id(task_id):
         raise DeviceSearchError("Recorder did not start the picture search task.")
     try:
         for _ in range(60):
@@ -881,10 +916,7 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
             combined["resultLimit"] = result_limit
         return combined
     finally:
-        with suppress(Exception):
-            async with asyncio.timeout(10):
-                await device._session.delete(device.get_isapi_url(path), params={"format": "json", "taskID": str(task_id)},
-                    auth=device._auth_method, timeout=8, follow_redirects=False)
+        await release(task_id)
 
 
 def safe_rtsp(device, uri, start=None, end=None):
@@ -2562,8 +2594,14 @@ async def update_recorder_plate(hass, device, plate, group, channel=None):
 
 async def text_search(device, payload, similarity=60):
     """Poll an AcuSeek task and release it after collecting its results."""
+    async def release(task_id):
+        with suppress(Exception):
+            async with asyncio.timeout(10):
+                await json_request(device, "ContentMgmt/DeleteAsynSearchByTextTask", {"taskID": task_id})
+
     try:
-        task = await json_request(device, "ContentMgmt/AsynSearchByTextTask", payload)
+        task = await submit_search_task(
+            lambda: json_request(device, "ContentMgmt/AsynSearchByTextTask", payload), release)
     except AcuSeekModelError as err:
         channels = payload.get("channelList") or []
         if channels:
@@ -2580,7 +2618,7 @@ async def text_search(device, payload, similarity=60):
             ) from None
         raise
     task_id = task.get("taskID")
-    if not isinstance(task_id, (str, int)) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(task_id)):
+    if not valid_search_task_id(task_id):
         raise DeviceSearchError("Recorder did not start the AcuSeek task.")
     try:
         async with asyncio.timeout(300):
@@ -2630,9 +2668,7 @@ async def text_search(device, payload, similarity=60):
     except TimeoutError:
         raise DeviceSearchError("Recorder search did not finish within five minutes.") from None
     finally:
-        with suppress(Exception):
-            async with asyncio.timeout(10):
-                await json_request(device, "ContentMgmt/DeleteAsynSearchByTextTask", {"taskID": task_id})
+        await release(task_id)
 
 
 async def setup_explorer(hass):

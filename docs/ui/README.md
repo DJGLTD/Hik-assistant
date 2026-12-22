@@ -42,6 +42,8 @@ One local Chromium benchmark rendered 30 timeline frames with 10,000 synthetic e
 
 Intelligent search renders results in batches of 50. The recorder adapter collects up to 5,000 matches and explains when the limit is reached or the recorder stops returning pages early.
 
+Cancelling an intelligent search while the recorder is still accepting it keeps the submission alive long enough to recover and release a returned task ID. Cancelling searches count toward the concurrency limit until cleanup finishes, and recorder unload drains that cleanup.
+
 AcuSeek loads the recorder's example descriptions when the mode or language changes. Failed requests offer a retry while free-text entry remains available.
 
 Search by attributes loads the selected target's options from the recorder. Build description generates editable search text from the selected attributes. Options are validated against the recorder before generation. Custom text attributes such as license plates remain available through ANPR search.

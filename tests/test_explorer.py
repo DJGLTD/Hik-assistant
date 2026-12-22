@@ -570,6 +570,62 @@ async def test_recorder_error_with_successful_http_status_is_reported():
             await explorer.json_request(device, "ContentMgmt/AsynSearchByTextTask", {})
 
 
+async def test_cancelled_text_submission_releases_late_task(monkeypatch):
+    import asyncio
+
+    started, finish = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def request(device, path, payload):
+        calls.append((path, payload))
+        if path == "ContentMgmt/AsynSearchByTextTask":
+            started.set()
+            await finish.wait()
+            return {"taskID": "late-task"}
+        return {}
+
+    monkeypatch.setattr(explorer, "json_request", request)
+    task = asyncio.create_task(explorer.text_search(object(), {"text": "person"}))
+    await started.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert calls[-1] == ("ContentMgmt/DeleteAsynSearchByTextTask", {"taskID": "late-task"})
+
+
+async def test_cancelled_picture_submission_releases_late_task():
+    import asyncio
+
+    started, finish = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def handler(request):
+        calls.append(request.method)
+        if request.method == "POST":
+            started.set()
+            await finish.wait()
+            return httpx.Response(200, json={"taskID": "late-picture"})
+        assert request.url.params["taskID"] == "late-picture"
+        return httpx.Response(200, json={})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        ref = {"image": b"\xff\xd8test", "target": {"type": "vehicle",
+               "rect": {"x": 0, "y": 0, "width": 1000, "height": 1000}}}
+        task = asyncio.create_task(explorer.picture_search(device, ref, [1],
+            parse_time("2026-01-01T12:00:00Z"), parse_time("2026-01-01T13:00:00Z")))
+        await started.wait()
+        task.cancel()
+        await asyncio.sleep(0)
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert calls == ["POST", "DELETE"]
+
+
 async def test_failed_text_search_releases_task(monkeypatch):
     request = AsyncMock(side_effect=[{"taskID": "task1"}, {"runStatus": "failed"}, {}])
     monkeypatch.setattr(explorer, "json_request", request)

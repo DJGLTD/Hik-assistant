@@ -13,10 +13,11 @@ class SearchJobs:
 
     def __init__(self):
         self.jobs = {}
+        self.retiring = {}
 
     def start(self, owner, factory, metadata):
         """Start a search after checking capacity. The factory creates the coroutine."""
-        running = [job for job in self.jobs.values() if not job["task"].done()]
+        running = [job for job in (*self.jobs.values(), *self.retiring.values()) if not job["task"].done()]
         if len(running) >= 8 or sum(j["owner"] == owner for j in running) >= 2:
             raise SearchBusyError("Too many searches are already running. Cancel a search or try again later.")
         # Keep completed results available for polling without blocking new work.
@@ -48,6 +49,10 @@ class SearchJobs:
         if job:
             job["expiry"].cancel()
             if not job["task"].done():
+                # Cancellation may still be waiting for a recorder task ID so
+                # it can delete the remote task. Count and drain that work.
+                self.retiring[token] = job
+                job["task"].add_done_callback(lambda _task: self.retiring.pop(token, None))
                 job["task"].cancel()
 
     def close(self):
@@ -63,5 +68,9 @@ class SearchJobs:
                     scope[0] == entry_id for scope in job.get("scopes", ())):
                 tasks.append(job["task"])
                 self.remove(token)
+        for job in list(self.retiring.values()):
+            if job.get("entry") == entry_id or any(
+                    scope[0] == entry_id for scope in job.get("scopes", ())):
+                tasks.append(job["task"])
         if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*set(tasks), return_exceptions=True)
