@@ -690,6 +690,14 @@ def merge_plate_events(items):
     return merged
 
 
+def filter_indexed_events(events, value):
+    """Filter recorded event labels while retaining their page cursor."""
+    if not isinstance(value, str) or len(value) > 64:
+        raise ValueError("Invalid indexed event filter")
+    query = value.strip().casefold()
+    return [event for event in events if query in str(event.get("type", "")).casefold()]
+
+
 async def indexed_events(device, channel, start, end, max_pages=5, page=None):
     """Return event times, types and recorder image references for the selected camera."""
     if page is not None:
@@ -2221,6 +2229,8 @@ class ExplorerView(HomeAssistantView):
                     label = event["type"] + (" · " + event["outcome"] if event.get("outcome", "unknown") != "unknown" else "")
                     result.append({"time": event["time"], "type": label, "accessEventId": event["id"],
                                    "source": "AK Access Control", "deviceName": event["device_name"]})
+                if action == "events":
+                    result = filter_indexed_events(result, body.get("eventTypeFilter", ""))
                 return web.json_response({"result": result, "accessSignature": access_signature(linked),
                                           "nextPage": next_page})
             elif action in ("recordings", "play"):

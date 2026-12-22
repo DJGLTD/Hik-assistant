@@ -198,3 +198,9 @@ Three separate playback-relay starts at offsets of 5, 20 and 45 seconds into one
 Settings automatically refreshes current viewers and searches every ten seconds while visible. The monitor covers Hik Assistant sessions and searches. Standard Home Assistant camera entities remain outside this audit when enabled.
 
 Search activity includes the target type and similarity threshold. Image searches also retain the source camera, capture time when supplied, and target rectangle. Audit records exclude image bytes and temporary image tokens. Older entries may lack these fields.
+
+## Indexed event browsing
+
+Smart Search offers indexed event browsing in AcuSeek mode when description search is unavailable. The event-type filter matches recorder event labels, such as motion or vehicle, for the first selected camera and date range. Browsing requires playback permission and supports subsequent result pages. Description search continues to use the recorder's AcuSeek model.
+
+Synthetic interface renders are available for [desktop](screenshots/indexed-events-desktop.png) and [mobile](screenshots/indexed-events-mobile.png).

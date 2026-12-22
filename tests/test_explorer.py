@@ -15,6 +15,16 @@ from custom_components.hik_assistant.explorer import parse_time, permitted, reco
 from custom_components.hik_assistant.presence import all_away
 
 
+def test_indexed_event_filter_matches_labels_without_changing_order():
+    events = [{"type": "motionDetection"}, {"type": "peopleDetection"}, {"type": "Motion alert"}]
+    assert explorer.filter_indexed_events(events, " MOTION ") == [events[0], events[2]]
+    assert explorer.filter_indexed_events(events, "") == events
+    with pytest.raises(ValueError):
+        explorer.filter_indexed_events(events, "x" * 65)
+    with pytest.raises(ValueError):
+        explorer.filter_indexed_events(events, None)
+
+
 def test_preview_audit_coalesces_requests_per_user_and_camera(monkeypatch):
     from collections import OrderedDict
 

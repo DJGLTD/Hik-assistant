@@ -839,6 +839,10 @@ class HikAssistantPanel extends HTMLElement {
     this.seekGenerate.hidden = true;
     this.similarity = this.field(this.seekOptions, "Minimum similarity (%)", "number");
     this.similarity.min = 0; this.similarity.max = 100; this.similarity.step = 1; this.similarity.value = 60;
+    this.indexedEventFilter = this.field(this.seekOptions, "Indexed event type contains");
+    this.indexedEventFilter.placeholder = "For example, motion";
+    this.indexedEventFilter.maxLength = 64;
+    this.el("small", "Browse uses the first selected camera and requires playback access.", this.seekOptions);
     this.searchCameraPicker = this.el("div", undefined, this.searchArea);
     const channelLabel = this.el("label", "Intelligent search cameras", this.searchCameraPicker);
     this.searchCameraLabel = channelLabel;
@@ -863,7 +867,15 @@ class HikAssistantPanel extends HTMLElement {
     this.searchAction = this.button(actions, "Search", () => this.search(
       {ANPR:"plates", AcuSeek:"seek", AcuSearch:"search"}[this.searchMode]));
     this.searchActionArea = actions;
-    this.findFrames = this.button(actions, "Find event images", () => this.search("events"));
+    this.findFrames = this.button(actions, "Find event images", () => {
+      if (this.searchMode === "AcuSeek") {
+        const channel = Number(this.searchChannels.selectedOptions[0]?.value);
+        const camera = this.devices?.find(d => d.id === this.entry.value)?.cameras.find(c => Number(c.id) === channel);
+        if (!camera?.permissions.includes("playback")) throw new Error("Select a camera with playback permission.");
+        this.selectCamera(this.entry.value, channel);
+      }
+      return this.search("events");
+    });
     this.seekStatusButton = this.button(actions, "AcuSeek status", () => this.searchStatus("seek_status", "acuseek"));
     this.searchStatusButton = this.button(actions, "AcuSearch status", () => this.searchStatus("search_status", "acusearch"));
     this.seekStatus = this.el("p", "", this.searchArea);
@@ -2171,7 +2183,8 @@ class HikAssistantPanel extends HTMLElement {
     this.searchCameraLabel.firstChild.textContent = mode === "ANPR" ? "ANPR cameras" : "Intelligent search cameras";
     this.searchCameraOptions();
     this.imageSelection.hidden = mode !== "AcuSearch";
-    this.findFrames.hidden = mode !== "AcuSearch";
+    this.findFrames.hidden = mode !== "AcuSearch" && mode !== "AcuSeek";
+    this.findFrames.textContent = mode === "AcuSeek" ? "Browse indexed events" : "Find event images";
     this.seekStatusButton.hidden = mode !== "AcuSeek";
     this.searchStatusButton.hidden = mode !== "AcuSearch";
     this.seekStatus.textContent = "";
@@ -2402,6 +2415,7 @@ class HikAssistantPanel extends HTMLElement {
   range() {
     return {start: new Date(this.start.value).toISOString(), end: new Date(this.end.value).toISOString(),
       text: this.text.value, type: this.targetType.value, imageToken: this.imageToken,
+      eventTypeFilter: this.searchMode === "AcuSeek" ? this.indexedEventFilter.value : "",
       rect: this.imageRect, plate: this.plateFilter.value, similarity: Number(this.similarity.value),
       language: this.seekLanguage.value,
       exampleKey: this.seekExample?.text === this.text.value ? this.seekExample.key : undefined};
@@ -2658,6 +2672,7 @@ class HikAssistantPanel extends HTMLElement {
       }
     }
     const extra = {...range};
+    if (action === "events" && !continuation) extra.page = {offset:0};
     if (action === "plates") Object.assign(extra, {entry:selectedEntry, channel:selectedChannel});
     if (continuation) Object.assign(extra, {entry:selectedEntry, channel:selectedChannel, page:continuation.page});
     if (action === "seek" || action === "search") {
@@ -2699,7 +2714,7 @@ class HikAssistantPanel extends HTMLElement {
     }
     if (action === "events") {
       for (const event of items) {
-        const row = this.el("div", undefined, this.results);
+        const row = this.el("div", undefined, target);
         this.el("span", event.time + " · " + (event.accessEventId ? "AK · " + event.deviceName + " · " : "") + event.type, row);
         if (event.accessEventId) {
           this.addAccessFrame(row, event, selectedEntry, selectedChannel);
@@ -2729,7 +2744,15 @@ class HikAssistantPanel extends HTMLElement {
         }
         this.button(row, "Select frame", () => this.captureEvent(event, kind.value, selectedEntry, selectedChannel));
       }
-      if (!items.length) this.el("p", "No indexed events found.", this.results);
+      if (!items.length && !data.nextPage) this.el("p", "No matching indexed events found.", target);
+      if (data.nextPage) {
+        const button = this.button(target, "Load more indexed events", async () => {
+          button.disabled = true;
+          try { await this.search("events", {entry:selectedEntry, channel:selectedChannel, range,
+            page:data.nextPage, seen, button, generation}); }
+          finally { button.disabled = false; }
+        });
+      }
     } else if (action === "recordings") {
       this.recordingItems = continuation ? [...this.recordingItems, ...items] : items;
       for (const item of items) {

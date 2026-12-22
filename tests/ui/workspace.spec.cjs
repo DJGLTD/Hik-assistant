@@ -2,6 +2,26 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("indexed event browsing filters labels and continues to the next page", async ({page}, info) => {
+  await openPanel(page);
+  const requests = [];
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action !== "events") return route.continue();
+    requests.push(body);
+    await route.fulfill({json:body.page?.offset ? {result:[{time:"2026-01-01T12:00:00Z", type:"motionDetection"}]} :
+      {result:[], nextPage:{id:"00000000-0000-0000-0000-000000000001", offset:100}}});
+  });
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
+  await page.getByLabel("Indexed event type contains").fill("motion");
+  await page.getByRole("button", {name:"Browse indexed events", exact:true}).click();
+  await page.getByRole("button", {name:"Load more indexed events"}).click();
+  await expect(page.getByText(/motionDetection/)).toBeVisible();
+  expect(requests.map(r => r.eventTypeFilter)).toEqual(["motion", "motion"]);
+  await capture(page, "indexed-events", info.project.name);
+});
+
 test("built-in WebRTC starts without waiting for generic camera capabilities", async ({page}) => {
   await configureFixture(page);
   await page.goto("/hik-assistant");
