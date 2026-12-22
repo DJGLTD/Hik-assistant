@@ -147,6 +147,7 @@
           "notification_channels": "Notification cameras",
           "notification_events": "Notification event types",
           "notification_cooldown": "Repeat alert cooldown (seconds)",
+            "notification_video": "Attach recorded event video when available",
           "configure_camera_codes": "Configure a camera verification code"
         }
       },

@@ -172,6 +172,7 @@ class HikOptionsFlow(OptionsFlow):
             vol.Optional("notification_cooldown", default=options.get("notification_cooldown", 30)):
                 selector.NumberSelector(selector.NumberSelectorConfig(min=0, max=3600, step=1,
                     unit_of_measurement="seconds", mode=selector.NumberSelectorMode.BOX)),
+            vol.Optional("notification_video", default=options.get("notification_video", False)): bool,
             vol.Optional("configure_camera_codes", default=False): bool,
         })
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

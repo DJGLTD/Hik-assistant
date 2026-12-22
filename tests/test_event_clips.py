@@ -1,0 +1,88 @@
+"""Tests for notification video retention and access controls."""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+import asyncio
+import shutil
+import subprocess
+
+from aiohttp import web
+import pytest
+
+from custom_components.hik_assistant import event_clips, explorer
+
+
+async def test_clips_expire_and_are_bounded(monkeypatch):
+    now = [100]
+    monkeypatch.setattr(event_clips, "monotonic", lambda: now[0])
+    monkeypatch.setattr(event_clips, "MAX_TOTAL", 24)
+    cache = event_clips.EventClips()
+    clip = b"\x00\x00\x00\x0cftypisom"
+    first = cache.put(clip, "entry", 1)
+    second = cache.put(clip, "entry", 2)
+    third = cache.put(clip, "entry", 3)
+    assert cache.get(first) is None
+    assert cache.get(second)[1:3] == ("entry", 2)
+    assert cache.get(third)[0] == clip
+    now[0] += event_clips.RETENTION
+    assert cache.get(third) is None
+    with pytest.raises(ValueError):
+        cache.put(b"invalid", "entry", 1)
+
+
+@pytest.mark.parametrize("permission", ["live", "playback"])
+async def test_clip_requires_playback_permission(permission):
+    user = SimpleNamespace(id="alice", is_admin=False)
+    policy = {"local_networks": ["192.168.1.0/24"],
+              "users": {"alice": {"rec:1": {"local": [permission], "remote": []}}}}
+    cache = event_clips.EventClips()
+    token = cache.put(b"\x00\x00\x00\x0cftypisom", "rec", 1)
+    ex = SimpleNamespace(clips=cache, data={"policy": policy}, audit=Mock())
+    request = {explorer.KEY_HASS_USER: user}
+    class Request(dict):
+        remote = "192.168.1.5"
+    request = Request(request)
+    view = explorer.ExplorerClipView(ex)
+    if permission == "live":
+        with pytest.raises(web.HTTPForbidden):
+            await view.get(request, token)
+        ex.audit.assert_not_called()
+    else:
+        response = await view.get(request, token)
+        assert response.content_type == "video/mp4"
+        ex.audit.assert_called_once_with(user, "clip_view", "rec", 1)
+
+
+async def test_capture_exports_decodable_video(monkeypatch, tmp_path):
+    """Exercise the export with synthetic footage and a mocked recorder."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        ffmpeg = pytest.importorskip("imageio_ffmpeg").get_ffmpeg_exe()
+    source = tmp_path / "source.mp4"
+    subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=5",
+                    "-t", "2", "-c:v", "libx264", str(source)], check=True, timeout=20)
+    monkeypatch.setattr("homeassistant.setup.async_setup_component", AsyncMock(return_value=True))
+    monkeypatch.setattr("homeassistant.components.ffmpeg.get_ffmpeg_manager",
+                        lambda _: SimpleNamespace(binary=ffmpeg))
+    create = asyncio.create_subprocess_exec
+
+    async def local_input(*args, **kwargs):
+        index = args.index("-rtsp_transport")
+        return await create(*(args[:index] + args[index + 2:]), **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", local_input)
+    relay = SimpleNamespace(close=AsyncMock())
+    raw = """<root><searchMatchItem><startTime>2026-01-01T11:00:00Z</startTime>
+    <endTime>2026-01-01T13:00:00Z</endTime><playbackURI>rtsp://nvr/Streaming/tracks/101</playbackURI>
+    </searchMatchItem></root>"""
+    device = SimpleNamespace(request=AsyncMock(return_value=raw),
+        async_playback_source=AsyncMock(return_value=(str(source), relay)),
+        device_info=SimpleNamespace(ip_address="192.0.2.1"), rtsp_port_forced=554,
+        username="test", password="test")
+    hass = SimpleNamespace(async_add_executor_job=asyncio.to_thread)
+    clip = await event_clips.EventClips().capture(hass, device, 1, "2026-01-01T12:00:00Z")
+    assert clip and clip[4:8] == b"ftyp"
+    decoded = subprocess.run([ffmpeg, "-v", "error", "-i", "pipe:0", "-f", "null", "-"],
+                             input=clip, capture_output=True, timeout=20)
+    assert decoded.returncode == 0
+    relay.close.assert_awaited_once()

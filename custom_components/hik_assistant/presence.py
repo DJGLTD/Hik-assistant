@@ -193,6 +193,18 @@ def setup_presence(hass, entry, device):
         if data.get("image"):
             # iOS needs an explicit type for API URLs without a file extension.
             data["attachment"] = {"url": data["image"], "content-type": "jpeg"}
+        if options.get("notification_video", False) and event.data.get("time"):
+            explorer = hass.data.get(f"{entry.domain}_explorer")
+            if explorer and channel:
+                try:
+                    async with asyncio.timeout(25):
+                        clip = await explorer.clips.capture(hass, device, channel, stamp)
+                    if clip:
+                        token = explorer.clips.put(clip, entry.entry_id, channel)
+                        data["video"] = "/api/hik_assistant/explorer/clip/" + token
+                        data["attachment"] = {"url": data["video"], "content-type": "mpeg4"}
+                except Exception as err:
+                    _LOGGER.debug("CCTV notification clip unavailable (%s)", type(err).__name__)
         # Presence and configuration can change while the recorder prepares the image.
         async def deliver(service):
             current = entry.options

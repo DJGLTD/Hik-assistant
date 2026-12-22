@@ -760,6 +760,8 @@ class Explorer:
         from .recorded_previews import RecordedPreviews
         self.recorded_previews = RecordedPreviews(hass)
         self.snapshots = EventSnapshots(Store(hass, 1, f"{DOMAIN}.event_snapshots"))
+        from .event_clips import EventClips
+        self.clips = EventClips()
         self.live_previews = {}
         self.live_preview_locks = {}
         self.plate_locks = {}
@@ -1926,6 +1928,29 @@ class ExplorerImageView(HomeAssistantView):
         return web.Response(body=image, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
+class ExplorerClipView(HomeAssistantView):
+    """Serve notification clips with the same permissions as playback."""
+
+    url = "/api/hik_assistant/explorer/clip/{token}"
+    name = "api:hik_assistant:explorer:clip"
+    requires_auth = True
+
+    def __init__(self, explorer):
+        self.explorer = explorer
+
+    async def get(self, request, token):
+        ex = self.explorer
+        ref = ex.clips.get(token)
+        if not ref:
+            raise web.HTTPNotFound()
+        clip, entry, channel, _ = ref
+        user = request[KEY_HASS_USER]
+        if not permitted(ex.data["policy"], user, channel, "playback", policy_address(request), entry):
+            raise web.HTTPForbidden()
+        ex.audit(user, "clip_view", entry, channel)
+        return web.Response(body=clip, content_type="video/mp4", headers={"Cache-Control": "no-store"})
+
+
 class ExplorerSnapshotView(HomeAssistantView):
     """Serve retained event images under the explorer access policy."""
 
@@ -2239,6 +2264,7 @@ async def setup_explorer(hass):
     hass.http.register_view(ExplorerPreviewView(ex))
     hass.http.register_view(ExplorerImageView(ex))
     hass.http.register_view(ExplorerSnapshotView(ex))
+    hass.http.register_view(ExplorerClipView(ex))
     hass.http.register_view(ExplorerStreamView(ex))
     await hass.http.async_register_static_paths([
         StaticPathConfig("/hik-assistant-static", hass.config.path("custom_components", DOMAIN, "frontend"), False)

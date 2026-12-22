@@ -157,7 +157,9 @@ Local access in Hik Assistant uses the HTTP peer address. Home Assistant Cloud r
 
 Camera alerts are grouped on the phone, with an individual notification tag per event so each playback link remains available. The notification includes the event time and labels a fallback image as a current snapshot.
 
-The Companion app and operating system determine the long-press interface. Expand the notification and choose **Play event** to open playback or **Live view** for the camera. Automatic playback inside the notification is not provided by the standard Companion notification API.
+The Companion app and operating system determine the long-press interface. Expand the notification and choose **Play event** to open playback or **Live view** for the camera. Enable **Attach recorded event video when available** in Configure to include a short MP4 clip. The Companion app displays video attachments in expanded notifications. Playback behavior depends on the app and operating system.
+
+Clip export can delay an alert by up to 25 seconds. If export fails or the recording is not ready, the notification uses the usual image fallback. Clips are held in memory for up to one hour and are removed on restart or earlier when the 32 MiB cache fills. Clip requests require the same camera playback permission and network access as recorded footage. The Home Assistant URL must be reachable from the phone.
 
 Open the integration's Configure dialog. Select presence entities and one or more notification services, such as `notify.mobile_app_phone`. Existing single-service settings are retained until you change them. Notifications are sent when every selected entity is away. Unknown or unavailable presence suppresses notifications. A selected binary sensor must be off to count as away. Enable Notify Surveillance Center on the NVR for relevant events.
 

@@ -243,3 +243,31 @@ async def test_notification_filters_and_cooldown():
                               (2, "fielddetection"), (2, "fielddetection")]:
         await listener(SimpleNamespace(data={"entry_id": "entry", "channel_id": channel, "event_id": event_id}))
     assert hass.services.async_call.await_count == 1
+
+
+@pytest.mark.parametrize("available", [True, False])
+async def test_optional_video_attachment(available):
+    """Use a recorded clip when available and retain the image fallback."""
+    clips = SimpleNamespace(capture=AsyncMock(return_value=b"clip" if available else None),
+                            put=Mock(return_value="clip-token"))
+    hass = SimpleNamespace(
+        states=SimpleNamespace(get=lambda _: SimpleNamespace(state="not_home")),
+        bus=SimpleNamespace(async_listen=Mock(return_value=lambda: None)),
+        services=SimpleNamespace(async_call=AsyncMock()),
+        data={"hik_assistant_explorer": SimpleNamespace(clips=clips)},
+    )
+    entry = SimpleNamespace(entry_id="entry", domain="hik_assistant", options={
+        "presence_entities": ["person.a"], "notify_service": "notify.mobile_app_test",
+        "notification_video": True,
+    }, async_on_unload=Mock())
+    setup_presence(hass, entry, SimpleNamespace(get_camera_by_id=lambda _: None))
+    await hass.bus.async_listen.call_args.args[1](SimpleNamespace(data={
+        "entry_id": "entry", "channel_id": 1, "time": "2026-01-01T12:00:00Z",
+    }))
+    payload = hass.services.async_call.await_args.args[2]["data"]
+    clips.capture.assert_awaited_once()
+    if available:
+        assert payload["video"].endswith("/clip-token")
+        assert payload["attachment"]["content-type"] == "mpeg4"
+    else:
+        assert "video" not in payload
