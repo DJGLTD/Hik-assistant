@@ -6,7 +6,7 @@ from homeassistant.components import panel_custom, frontend
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 
 DEVICES = [{"id": "recorder", "name": "Test recorder", "cameras": [
-    {"id": n, "name": name, "permissions": ["live", "playback", "ptz", "anpr", "mark", "acuseek", "acusearch"]}
+    {"id": n, "name": name, "permissions": ["live", "playback", "ptz", "anpr", "mark", "plate_list", "acuseek", "acusearch"]}
     for n, name in enumerate(["North entrance", "Courtyard", "Loading bay", "East gate"], 1)
 ]}]
 

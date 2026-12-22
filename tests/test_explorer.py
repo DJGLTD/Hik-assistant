@@ -1622,6 +1622,78 @@ async def test_combined_plate_mark_waits_for_recorder_verification(monkeypatch, 
         assert [call.args[1] for call in ex.audit.call_args_list] == ["nvr_mark_attempt", "mark_and_nvr", "mark"]
 
 
+@pytest.mark.parametrize("action", ["nvr_mark", "mark_and_nvr", "nvr_plate_list"])
+async def test_camera_mark_permission_cannot_expand_to_recorder_scope(monkeypatch, action):
+    user = SimpleNamespace(id="operator", is_admin=False)
+    device = SimpleNamespace(get_camera_by_id=lambda channel: True)
+    config = SimpleNamespace(entry_id="nvr", domain="hik_assistant", runtime_data=device)
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda key: config))
+    policy = {"users": {"operator": {"nvr:2": {"local": [], "remote": ["plate_list"]}}}}
+    ex = SimpleNamespace(hass=hass, data={"policy": policy}, audit=Mock(), plate_locks={})
+    update = AsyncMock()
+    monkeypatch.setattr(explorer, "update_recorder_plate", update)
+
+    class Request(dict):
+        remote = "192.0.2.1"
+
+        async def json(self):
+            return {"action": action, "entry": "nvr", "channel": 2, "scope": "recorder",
+                    "plate": "TEST1", "group": 1}
+
+    with pytest.raises(explorer.web.HTTPForbidden):
+        await explorer.ExplorerView(ex).post(Request({explorer.KEY_HASS_USER: user}))
+    update.assert_not_awaited()
+    ex.audit.assert_not_called()
+
+
+async def test_camera_mark_permission_allows_only_selected_channel_write(monkeypatch):
+    user = SimpleNamespace(id="operator", name="Operator", is_admin=False)
+    device = SimpleNamespace(get_camera_by_id=lambda channel: True)
+    config = SimpleNamespace(entry_id="nvr", domain="hik_assistant", runtime_data=device)
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda key: config),
+                           bus=SimpleNamespace(async_fire=Mock()))
+    policy = {"users": {"operator": {"nvr:2": {"local": [], "remote": ["plate_list"]}}}}
+    ex = SimpleNamespace(hass=hass, data={"policy": policy, "marks": {}}, audit=Mock(), plate_locks={})
+    update = AsyncMock()
+    monkeypatch.setattr(explorer, "update_recorder_plate", update)
+
+    class Request(dict):
+        remote = "192.0.2.1"
+
+        async def json(self):
+            return {"action": "nvr_mark", "entry": "nvr", "channel": 2, "scope": "channel",
+                    "plate": "TEST1", "group": 1}
+
+    response = await explorer.ExplorerView(ex).post(Request({explorer.KEY_HASS_USER: user}))
+    assert response.status == 200
+    update.assert_awaited_once_with(hass, device, "TEST1", 1, channel=2)
+
+
+@pytest.mark.parametrize(("action", "permissions"), [
+    ("nvr_mark", ["mark"]), ("nvr_plate_list", ["mark"]), ("mark_and_nvr", ["plate_list"]),
+])
+async def test_plate_list_and_review_permissions_are_independent(monkeypatch, action, permissions):
+    user = SimpleNamespace(id="operator", is_admin=False)
+    device = SimpleNamespace(get_camera_by_id=lambda channel: True)
+    config = SimpleNamespace(entry_id="nvr", domain="hik_assistant", runtime_data=device)
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda key: config))
+    policy = {"users": {"operator": {"nvr:2": {"local": [], "remote": permissions}}}}
+    ex = SimpleNamespace(hass=hass, data={"policy": policy})
+    update = AsyncMock()
+    monkeypatch.setattr(explorer, "update_recorder_plate", update)
+
+    class Request(dict):
+        remote = "192.0.2.1"
+
+        async def json(self):
+            return {"action": action, "entry": "nvr", "channel": 2, "scope": "channel",
+                    "plate": "TEST1", "group": 1}
+
+    with pytest.raises(explorer.web.HTTPForbidden):
+        await explorer.ExplorerView(ex).post(Request({explorer.KEY_HASS_USER: user}))
+    update.assert_not_awaited()
+
+
 @pytest.mark.parametrize(("error", "outcome", "status"), [
     (explorer.web.HTTPConflict, "nvr_mark_conflict", 409),
     (explorer.web.HTTPBadGateway, "nvr_mark_unverified", 502),

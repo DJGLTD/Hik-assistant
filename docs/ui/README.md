@@ -14,6 +14,10 @@ The recording timeline keeps its red playhead fixed at the horizontal centre of 
 
 Playback controls share one row with 10-second back and forward buttons, play/pause and playback speed. Timeline ticks adapt to the available width.
 
+The dashboard builds administrator settings on first opening. During timeline dragging, a cached layer moves with the pointer and is rebuilt as the visible range changes. Dense event markers of the same type within 12 screen pixels are grouped, with the event count shown in the marker label. Zoom in to separate events.
+
+In a local desktop Chromium fixture with 10,000 synthetic events, 30 synchronous cached updates took about 0.3 ms versus 35.7 ms with forced layer rebuilds. This excludes browser painting, network and recorder latency.
+
 Camera previews load near the viewport with up to four concurrent browser requests. The recorder refreshes cached previews in the background with two concurrent captures. Existing previews remain available during refresh and retain their capture timestamps. Timeline recordings appear as soon as the recording search returns, with event layers loaded independently. A time index limits marker rendering to the visible range and cached formatters reduce work during scrubbing.
 
 One local Chromium benchmark rendered 30 timeline frames with 10,000 synthetic events in 43 ms after the changes and 96 ms before. This measures synchronous rendering in the isolated fixture, excluding recorder and network latency. Results vary by device and event density.
@@ -88,6 +92,8 @@ The existing backend and API contracts remain unchanged. This branch can be reve
 - The manifest version is 2.0.3. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
 
 Access settings expose restricted camera mode per recorder. New installations use restricted mode by default. Existing installations retain their current setting until an administrator confirms a change. The change reloads the integration and can affect standard camera cards.
+
+The per-camera Mark permission allows review labels. The separate Update camera plate list permission allows camera-scoped NVR list changes where supported. Existing Mark grants do not grant recorder writes. Recorder-wide plate list access remains restricted to administrators. A camera-scoped request never falls back to the recorder-wide list.
 
 For legacy entries with native camera entities enabled, Home Assistant Repairs offers a confirmation flow to restrict access. Standard camera and image entities become unavailable after confirmation. Hik Assistant cards can continue resolving the existing camera identity and use the policy-controlled stream fallback.
 

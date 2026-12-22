@@ -197,6 +197,8 @@ class HikAssistantPanel extends HTMLElement {
       .timeline button::after { content:''; width:9px; height:9px; border-radius:2px;
         transform:rotate(45deg); background:var(--event-color) }
       .timeline-content { position:absolute; inset:0; overflow:hidden }
+      .timeline-layer { position:absolute; inset:0; pointer-events:none }
+      .timeline-layer button { pointer-events:auto }
       .timeline .playhead { position:absolute; top:0; bottom:0; left:50%; width:2px; transform:translateX(-50%);
         background:#ff5252; pointer-events:none; z-index:2 }
       .timeline .playhead::before { content:''; position:absolute; top:0; left:50%; transform:translateX(-50%);
@@ -713,9 +715,11 @@ class HikAssistantPanel extends HTMLElement {
     this.seekStatus.style.whiteSpace = "pre-line";
     this.seekStatus.setAttribute("role", "status");
     this.button(actions, "Live view", async () => this.liveView());
-    if (this._hass.user?.is_admin) {
+    {
       const list = this.el("details", undefined, this.searchArea);
       list.className = "plate-list";
+      this.plateListPanel = list;
+      list.hidden = !this._hass.user?.is_admin;
       this.el("summary", "Recorder plate list", list);
       const plate = this.field(list, "Plate number");
       const group = this.el("select", undefined, list);
@@ -804,7 +808,6 @@ class HikAssistantPanel extends HTMLElement {
     this.liveAfterPlayback.hidden = true;
     this.results = this.el("section", undefined, this.tools);
     this.settingsArea = this.el("div", undefined, this.tools); this.settingsArea.hidden = true;
-    if (this._hass.user?.is_admin) this.settings(this.settingsArea);
     this.openTool(null);
     this._hass.connection.subscribeEvents(event => {
       const mark = event.data;
@@ -1271,7 +1274,11 @@ class HikAssistantPanel extends HTMLElement {
   }
   updateTimelineLabel() {
     const selected = new Date(this.timelineStart + Number(this.timelineSlider.value)*1000);
-    this.timelineLabel.textContent = selected.toLocaleTimeString();
+    const second = Math.floor(selected.getTime() / 1000);
+    if (second === this.timelineLabelSecond) return;
+    this.timelineLabelSecond = second;
+    this.timelineClockFormat ||= new Intl.DateTimeFormat([], {hour:"numeric", minute:"2-digit", second:"2-digit"});
+    this.timelineLabel.textContent = this.timelineClockFormat.format(selected);
     this.timelineLabel.setAttribute("aria-label", selected.toLocaleString());
   }
   visibleTimelineEvents(left, right) {
@@ -1295,32 +1302,61 @@ class HikAssistantPanel extends HTMLElement {
     if (!Number.isFinite(this.timelineStart)) return;
     const span = this.timelineWindow || 3600, value = Number(this.timelineSlider.value);
     const left = this.timelineLeft = value - span / 2;
-    const bar = this.timelineContent; bar.replaceChildren();
+    const cached = this.timelineLayerCache;
+    if (this.timelineDragging && cached && cached.span === span &&
+        cached.start === this.timelineStart && cached.events === this.timelineEvents &&
+        cached.items === this.timelineItems && cached.width === this.timelineWidth &&
+        Math.abs(left - cached.left) <= span * 0.3) {
+      cached.layer.style.transform = `translateX(${(cached.left - left) / span * 100}%)`;
+      this.updateTimelineLabel();
+      return;
+    }
+    const content = this.timelineContent;
+    const bar = this.el("div");
+    bar.className = "timeline-layer";
+    content.replaceChildren(bar);
+    this.timelineLayerCache = {layer:bar, span, left, start:this.timelineStart,
+      events:this.timelineEvents, items:this.timelineItems, width:this.timelineWidth};
+    // Keep extra content on either side while dragging so frames only move the layer.
+    const padding = this.timelineDragging ? span * 0.35 : 0;
+    const renderLeft = left - padding, renderRight = left + span + padding;
     const position = seconds => (seconds - left) / span * 100;
     const tickCount = Math.max(2, Math.min(8, Math.floor((this.timelineWidth || 600) / 80)));
     const step = [1, 5, 10, 30, 60, 300, 600, 1800, 3600, 10800, 21600].find(n => span / n <= tickCount) || 21600;
     this.timelineFormats ||= [new Intl.DateTimeFormat([], {hour:"2-digit", minute:"2-digit"}),
       new Intl.DateTimeFormat([], {hour:"2-digit", minute:"2-digit", second:"2-digit"})];
-    for (let t = Math.ceil(Math.max(0, left) / step) * step; t < Math.min(86400, left + span); t += step) {
+    for (let t = Math.ceil(Math.max(0, renderLeft) / step) * step; t < Math.min(86400, renderRight); t += step) {
       const tick = this.el("span", this.timelineFormats[step < 60 ? 1 : 0].format(this.timelineStart + t * 1000), bar);
       tick.className = "tick"; tick.style.left = position(t) + "%";
     }
     for (const item of this.timelineItems || []) {
-      const a = Math.max(left, (Date.parse(item.startTime) - this.timelineStart) / 1000);
-      const b = Math.min(left + span, (Date.parse(item.endTime) - this.timelineStart) / 1000);
+      const a = Math.max(renderLeft, (Date.parse(item.startTime) - this.timelineStart) / 1000);
+      const b = Math.min(renderRight, (Date.parse(item.endTime) - this.timelineStart) / 1000);
       if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) continue;
       const segment = this.el("i", undefined, bar); segment.style.left = position(a) + "%";
       segment.style.width = (b-a)/span*100 + "%";
     }
     const colors = {access:"#50d7be", intrusion:"#ff6464", person:"#c59cff", vehicle:"#ffc45c"};
-    for (const {event, time} of this.visibleTimelineEvents(this.timelineStart + left * 1000,
-      this.timelineStart + (left + span) * 1000)) {
+    const visible = this.visibleTimelineEvents(this.timelineStart + renderLeft * 1000,
+      this.timelineStart + renderRight * 1000);
+    const width = this.timelineWidth || 600;
+    const dense = visible.length > Math.max(100, width / 8);
+    const buckets = new Map();
+    for (const {event, time} of visible) {
       const t = (time - this.timelineStart) / 1000;
-      if (!colors[event.category] || !Number.isFinite(t) || t < left || t >= left + span) continue;
+      if (!colors[event.category] || !Number.isFinite(t) || t < renderLeft || t >= renderRight) continue;
+      if (dense) {
+        const key = event.category + ":" + Math.floor((t - renderLeft) / span * width / 12);
+        const bucket = buckets.get(key);
+        if (bucket) { bucket.count++; continue; }
+        buckets.set(key, {event, t, count:1});
+      } else buckets.set(String(buckets.size), {event, t, count:1});
+    }
+    for (const {event, t, count} of buckets.values()) {
       const marker = this.el("button", undefined, bar); marker.style.left = position(t) + "%";
       marker.dataset.time = String(t);
       marker.style.setProperty("--event-color", colors[event.category]);
-      marker.title = `${event.type} · ${new Date(event.time).toLocaleString()}`;
+      marker.title = `${event.type} · ${new Date(event.time).toLocaleString()}${count > 1 ? ` · ${count} events` : ""}`;
       marker.setAttribute("aria-label", marker.title);
       marker.onclick = e => { if (e.detail === 0) this.shiftTimeline(t - Number(this.timelineSlider.value)); };
     }
@@ -1408,6 +1444,8 @@ class HikAssistantPanel extends HTMLElement {
         markerTime = marker ? Number(marker.dataset.time) : null;
         originX = e.clientX; originTime = Number(this.timelineSlider.value);
         moved = false; pinched = false; this.timelineDragging = true;
+        this.timelineLayerCache = null;
+        this.renderTimeline();
         this.cancelTimelineSeek();
       } else { pinched = true; distance = separation(); }
     };
@@ -1426,6 +1464,8 @@ class HikAssistantPanel extends HTMLElement {
       if (!pointers.size) this.timelineDragging = false;
       if (!pointers.size) {
         flush();
+        this.timelineLayerCache = null;
+        this.renderTimeline();
         if (moved && !pinched) this.scheduleTimelineSeek();
         else if (!pinched && markerTime !== null) this.shiftTimeline(markerTime - Number(this.timelineSlider.value));
       }
@@ -1664,6 +1704,10 @@ class HikAssistantPanel extends HTMLElement {
   openTool(title, navigate = false) {
     if (navigate && this.status) this.status.textContent = "";
     this.activeTool = navigate ? title : title === this.activeTool ? null : title;
+    if (this.activeTool === "Settings" && this._hass.user?.is_admin && !this.settingsInitialized) {
+      this.settingsInitialized = true;
+      this.settings(this.settingsArea);
+    }
     this.setViewerMonitor(this.activeTool === "Settings");
     for (const [name, button] of this.toolTabs) button.setAttribute("aria-pressed", String(name === this.activeTool));
     this.toolControls.hidden = !this.activeTool;
@@ -1794,6 +1838,11 @@ class HikAssistantPanel extends HTMLElement {
     if (this.seekStatus) this.seekStatus.textContent = "";
     this.searchChannels.replaceChildren();
     const d = this.devices?.find(x => x.id === this.entry.value);
+    if (this.plateListPanel && !this._hass.user?.is_admin) {
+      const selected = d?.cameras.find(c => String(c.id) === this.channel.value);
+      this.plateListPanel.hidden = !selected?.permissions.includes("plate_list");
+      if (this.plateListPanel.hidden) this.plateListPanel.open = false;
+    }
     if (this.searchMode === "AcuSeek" && d && this.seekLimitsEntry !== d.id) {
       this.seekLimitsEntry = d.id;
       this.seekLimits = {maxChannels:32, maxText:256};
@@ -2222,7 +2271,7 @@ class HikAssistantPanel extends HTMLElement {
             await this.search("plates");
           });
         } else if (item.label) this.el("p", "Review label: " + item.label, card);
-        if (this._hass.user?.is_admin && permissions.includes("mark")) {
+        if (permissions.includes("plate_list")) {
           const group = this.el("select", undefined, card);
           this.el("option", "NVR allowlist", group).value = "1";
           this.el("option", "NVR blocklist", group).value = "0";
@@ -2231,7 +2280,7 @@ class HikAssistantPanel extends HTMLElement {
             this.selectCamera(selectedEntry, selectedChannel);
             if (await this.updateNvrList(plate, Number(group.value), writeScope.value)) await this.search("plates");
           });
-          this.button(card, "Save mark and update NVR", async () => {
+          if (permissions.includes("mark")) this.button(card, "Save mark and update NVR", async () => {
             const selectedGroup = Number(group.value);
             const listName = selectedGroup ? "allowlist" : "blocklist";
             const scopeName = writeScope.value === "channel" ? "selected camera" : "recorder-wide";
@@ -2337,7 +2386,7 @@ class HikAssistantPanel extends HTMLElement {
     const label = this.el("label", "Plate list scope", parent);
     const scope = this.el("select", undefined, label);
     scope.setAttribute("aria-label", "Plate list scope");
-    this.el("option", "Recorder-wide list", scope).value = "recorder";
+    if (this._hass.user?.is_admin) this.el("option", "Recorder-wide list", scope).value = "recorder";
     this.el("option", "Selected camera list", scope).value = "channel";
     return scope;
   }
@@ -2857,9 +2906,9 @@ class HikAssistantPanel extends HTMLElement {
         const policy = JSON.parse(editor.value);
         for (const scope of ["local", "remote"]) {
           this.el("h3", scope === "local" ? "Onsite" : "Remote", checks);
-          for (const permission of ["live","playback","ptz","anpr","mark","acusearch","acuseek"]) {
+          for (const permission of ["live","playback","ptz","anpr","mark","plate_list","acusearch","acuseek"]) {
             const names = {live:"Live view", playback:"Playback", ptz:"PTZ control", anpr:"ANPR review",
-              mark:"Mark plates", acusearch:"AcuSearch", acuseek:"AcuSeek"};
+              mark:"Mark review labels", plate_list:"Update camera plate list", acusearch:"AcuSearch", acuseek:"AcuSeek"};
             const label = this.el("label", names[permission], checks);
             const box = this.el("input", undefined, label);
             box.type = "checkbox";

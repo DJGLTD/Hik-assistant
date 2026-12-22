@@ -2,6 +2,46 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("dashboard defers settings and reuses timeline layers while dragging", async ({page}) => {
+  await configureFixture(page);
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"View North entrance live"}).click();
+  const panel = page.locator("hik-assistant-panel");
+  expect(await panel.evaluate(p => p.settingsArea.childElementCount)).toBe(0);
+  await page.locator(".toolbar").getByRole("button", {name:"Playback", exact:true}).click();
+  await expect.poll(() => panel.evaluate(p => p.timelineItems?.length || 0)).toBeGreaterThan(0);
+  const result = await panel.evaluate(p => {
+    p.timelineSlider.value = 43200;
+    p.timelineEvents = Array.from({length:10000}, (_, i) => ({
+      time:new Date(p.timelineStart + (40000 + i * 0.7) * 1000).toISOString(),
+      type:"Person", category:"person"
+    }));
+    p.timelineDragging = true;
+    p.timelineLayerCache = null;
+    p.renderTimeline();
+    const layer = p.timelineLayerCache.layer;
+    const first = layer.firstChild;
+    const markers = layer.querySelectorAll("button").length;
+    const start = performance.now();
+    for (let i = 0; i < 30; i++) {
+      p.timelineSlider.value = 43200 + i * 5;
+      p.renderTimeline();
+    }
+    const elapsed = performance.now() - start;
+    const reused = layer === p.timelineLayerCache.layer && first === layer.firstChild;
+    const transformed = !!layer.style.transform;
+    p.timelineDragging = false;
+    p.timelineLayerCache = null;
+    return {reused, transformed, elapsed, markers};
+  });
+  expect(result.reused).toBe(true);
+  expect(result.transformed).toBe(true);
+  expect(result.markers).toBeLessThan(1000);
+  await page.getByRole("button", {name:"Settings", exact:true}).click();
+  await expect(page.getByRole("button", {name:"Load settings and activity"})).toBeVisible();
+  expect(await panel.evaluate(p => p.settingsArea.childElementCount)).toBeGreaterThan(0);
+});
+
 test("AcuSeek builds descriptions from recorder attributes", async ({page}) => {
   await configureFixture(page);
   let selections;

@@ -31,7 +31,7 @@ from .hikvision_device import recording_channel, verification_code_for_channel
 from .search_jobs import SearchBusyError, SearchJobs
 
 _LOGGER = logging.getLogger(__name__)
-PERMISSIONS = {"live", "playback", "anpr", "acusearch", "acuseek", "mark", "ptz"}
+PERMISSIONS = {"live", "playback", "anpr", "acusearch", "acuseek", "mark", "plate_list", "ptz"}
 ACTION_PERMISSIONS = {
     "seek": "acuseek", "seek_status": "acuseek", "seek_examples": "acuseek", "seek_limits": "acuseek",
     "seek_attributes": "acuseek", "seek_description": "acuseek",
@@ -39,8 +39,8 @@ ACTION_PERMISSIONS = {
     "events": "playback", "viewer_events": "playback", "access_revision": "playback",
     "access_events": "playback", "access_frame": "playback", "recordings": "playback", "play": "playback",
     "stream_status": "live", "live": "live", "native_live": "live",
-    "plates": "anpr", "marks": "anpr", "mark": "mark", "nvr_mark": "mark", "mark_and_nvr": "mark",
-    "nvr_plate_list": "mark",
+    "plates": "anpr", "marks": "anpr", "mark": "mark", "nvr_mark": "plate_list", "mark_and_nvr": "plate_list",
+    "nvr_plate_list": "plate_list",
     "ptz": "ptz", "ptz_status": "ptz", "ptz_preset": "ptz",
 }
 PREVIEW_INTERVAL = 3600
@@ -1648,8 +1648,6 @@ class ExplorerView(HomeAssistantView):
                 save_plate_mark(ex, user, entry.entry_id, channel, plate, label)
                 return web.json_response({"ok": True})
             if action == "nvr_plate_list":
-                if not user.is_admin:
-                    raise web.HTTPForbidden()
                 offset = body.get("offset", 0)
                 group = body.get("group")
                 query = str(body.get("query") or "").strip().casefold()[:32]
@@ -1660,6 +1658,9 @@ class ExplorerView(HomeAssistantView):
                 requested_scope = body.get("scope", "auto")
                 if requested_scope not in ("auto", "channel", "recorder"):
                     raise ValueError("Invalid plate list scope")
+                # A camera's mark permission never grants access to a recorder-wide list.
+                if not user.is_admin and requested_scope != "channel":
+                    raise web.HTTPForbidden()
                 try:
                     channel_rows = (await search_channel_plate_list(device, channel)
                                     if requested_scope != "recorder" else None)
@@ -1685,7 +1686,8 @@ class ExplorerView(HomeAssistantView):
                                           "nextOffset": offset + 100 if offset + 100 < len(rows) else None,
                                           "scope": scope, "revision": revision})
             if action in ("nvr_mark", "mark_and_nvr"):
-                if not user.is_admin:
+                if action == "mark_and_nvr" and not permitted(
+                        ex.data["policy"], user, channel, "mark", policy_address(request), entry.entry_id):
                     raise web.HTTPForbidden()
                 plate = str(body["plate"]).strip().upper()
                 group = int(body["group"])
@@ -1696,6 +1698,8 @@ class ExplorerView(HomeAssistantView):
                 scope = body.get("scope", "recorder")
                 if scope not in ("recorder", "channel"):
                     raise ValueError("Invalid plate list scope")
+                if not user.is_admin and scope != "channel":
+                    raise web.HTTPForbidden()
                 detail = f"{plate} · {'allow' if group else 'block'} · {scope}"
                 ex.audit(user, "nvr_mark_attempt", entry.entry_id, channel, detail)
                 async with lock:
