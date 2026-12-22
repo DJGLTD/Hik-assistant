@@ -8,6 +8,8 @@ Simultaneous cards for the same camera share an in-flight camera resolution requ
 
 ## Design system
 
+Recording segments load in pages as the timeline opens. The first page remains usable while later pages load. Failed pages can be retried, and seeking into an unloaded portion checks the recorder directly.
+
 Camera tile hover, keyboard focus and touch prepare the browser player when data saving is off. Opening a camera prioritizes the live session. Event history starts on the first video frame or after 1.2 seconds if the stream is still connecting. Closing the viewer cancels the pending start.
 
 Visible camera previews refresh on a shared timer. When the recorder is refreshing a stale preview, the panel checks again after about one second. Hidden grids cancel preview requests and stop scheduling refreshes. Preview failures retain their backoff.

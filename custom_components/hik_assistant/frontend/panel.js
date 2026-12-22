@@ -589,6 +589,9 @@ class HikAssistantPanel extends HTMLElement {
     this.timelineEventStatus = this.el("div", undefined, this.timelinePanel);
     this.timelineEventStatus.setAttribute("role", "status");
     this.timelineEventStatus.hidden = true;
+    this.timelineRecordingStatus = this.el("div", undefined, this.timelinePanel);
+    this.timelineRecordingStatus.setAttribute("role", "status");
+    this.timelineRecordingStatus.hidden = true;
     this.timelineLabel = this.el("p", "", this.timelinePanel);
     this.timelineSlider.oninput = () => this.updateTimelineLabel();
     const timelineActions = this.el("div", undefined, this.timelinePanel); timelineActions.className = "timeline-actions";
@@ -1374,6 +1377,7 @@ class HikAssistantPanel extends HTMLElement {
       this.timelineDate.value === `${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,"0")}-${String(start.getDate()).padStart(2,"0")}`;
     this.timelineStart = start.getTime();
     this.timelineItems = [];
+    this.timelineRecordingsLoading = true;
     this.timelineEvents = [];
     this.timelineEventStatus.replaceChildren();
     this.timelineEventStatus.hidden = true;
@@ -1385,7 +1389,9 @@ class HikAssistantPanel extends HTMLElement {
       ? this.api("viewer_events", {entry, channel, start:start.toISOString(), end:end.toISOString(),
           markersOnly:true, page:{offset:0}}).catch(() => null)
       : Promise.resolve(null);
-    const data = await this.api("recordings", {start:start.toISOString(), end:end.toISOString()});
+    this.timelineRecordingStatus.hidden = true;
+    const recordingRange = {entry, channel, start:start.toISOString(), end:end.toISOString()};
+    const data = await this.api("recordings", {...recordingRange, page:{offset:0}});
     if (!current()) return;
     this.timelineItems = data.result || [];
     const requested = (this.playbackMoment - this.timelineStart) / 1000;
@@ -1393,6 +1399,36 @@ class HikAssistantPanel extends HTMLElement {
     this.timelineSlider.value = Number.isFinite(requested) && requested >= 0 && requested < 86400 ? Math.floor(requested) :
       Number.isFinite(latest) ? Math.max(0, Math.min(86399, Math.floor((latest-this.timelineStart)/1000))) : 0;
     this.renderTimeline();
+    const loadRecordingPages = async cursor => {
+      const seen = new Set([JSON.stringify(data.result || [])]);
+      while (cursor && current()) {
+        this.timelineRecordingStatus.hidden = false;
+        this.timelineRecordingStatus.textContent = "Loading more recordings…";
+        try {
+          const page = await this.api("recordings", {...recordingRange, page:cursor});
+          if (!current()) return;
+          const signature = JSON.stringify(page.result || []);
+          if (seen.has(signature) || (page.nextPage && page.nextPage.offset <= cursor.offset)) {
+            throw new Error("Recorder repeated a recording page");
+          }
+          seen.add(signature);
+          this.timelineItems.push(...(page.result || []));
+          this.renderTimeline();
+          cursor = page.nextPage;
+        } catch (_) {
+          if (!current()) return;
+          this.timelineRecordingStatus.replaceChildren();
+          this.el("span", "Some recordings could not be loaded. ", this.timelineRecordingStatus);
+          this.button(this.timelineRecordingStatus, "Retry recordings", () => loadRecordingPages(cursor));
+          return;
+        }
+      }
+      if (current()) {
+        this.timelineRecordingsLoading = false;
+        this.timelineRecordingStatus.hidden = true;
+      }
+    };
+    void loadRecordingPages(data.nextPage);
     let accessMarkers = [], cameraMarkers = [];
     const updateMarkers = () => {
       const seen = new Set();
@@ -1757,7 +1793,7 @@ class HikAssistantPanel extends HTMLElement {
     const entry = this.entry.value, channel = Number(this.channel.value);
     const time = this.timelineStart + Number(this.timelineSlider.value)*1000;
     const item = this.timelineItems?.find(r => Date.parse(r.startTime) <= time && Date.parse(r.endTime) > time);
-    if (!item) throw new Error("No recording at the selected time.");
+    if (!item && !this.timelineRecordingsLoading) throw new Error("No recording at the selected time.");
     const relative = (time - this.playbackOrigin) / 1000;
     if (generation === this.timelineSeekGeneration && this.token && this.playbackBufferToken === this.token &&
         this.viewerKind === "playback" &&
@@ -1779,7 +1815,7 @@ class HikAssistantPanel extends HTMLElement {
         }
       }
     }
-    const end = Math.min(Date.parse(item.endTime), time + 3600000);
+    const end = Math.min(item ? Date.parse(item.endTime) : this.timelineStart + 86400000, time + 3600000);
     const stream = await this.api("play", {start:new Date(time).toISOString(), end:new Date(end).toISOString(),
       eventTime:new Date(time).toISOString()});
     if (generation !== this.timelineSeekGeneration || this.timelinePanel.hidden ||
@@ -2695,13 +2731,21 @@ class HikAssistantPanel extends HTMLElement {
       }
       if (!items.length) this.el("p", "No indexed events found.", this.results);
     } else if (action === "recordings") {
-      this.recordingItems = items;
+      this.recordingItems = continuation ? [...this.recordingItems, ...items] : items;
       for (const item of items) {
         const row = this.el("div", undefined, this.results);
         this.el("pre", JSON.stringify(item, null, 2), row);
         this.button(row, "Play recording", async () => {
-          const r = await this.api("play", this.recordingRange(item, range));
+          const r = await this.api("play", {...this.recordingRange(item, range), entry:selectedEntry, channel:selectedChannel});
           await this.watch(r, "playback");
+        });
+      }
+      if (data.nextPage) {
+        const button = this.button(target, "Load more recordings", async () => {
+          button.disabled = true;
+          try { await this.search("recordings", {entry:selectedEntry, channel:selectedChannel, range,
+            page:data.nextPage, seen, button, generation}); }
+          finally { button.disabled = false; }
         });
       }
     } else if (action === "plates") {

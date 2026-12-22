@@ -400,6 +400,36 @@ def test_recording_search_and_xml_results():
         parse_time("2026-01-01T00:00:00")
 
 
+@pytest.mark.asyncio
+async def test_recording_pages_reuse_search_id_and_count_raw_matches():
+    start = parse_time("2026-01-01T00:00:00Z")
+    end = start.replace(hour=1)
+    first = '''<CMSearchResult xmlns="http://www.isapi.org/ver20/XMLSchema">
+      <responseStatusStrg>MORE</responseStatusStrg><matchList>
+      <searchMatchItem><playbackURI>rtsp://rec/Streaming/tracks/201</playbackURI></searchMatchItem>
+      <searchMatchItem><playbackURI>rtsp://rec/Streaming/tracks/101</playbackURI></searchMatchItem>
+      </matchList></CMSearchResult>'''
+    last = first.replace("MORE", "OK")
+    device = SimpleNamespace(request=AsyncMock(side_effect=[first, last]))
+    rows, cursor = await explorer.recording_page(device, 2, start, end, {"offset": 0})
+    assert len(rows) == 1 and cursor["offset"] == 2
+    rows, final = await explorer.recording_page(device, 2, start, end, cursor)
+    assert len(rows) == 1 and final is None
+    requests = [ET.fromstring(call.kwargs["data"]) for call in device.request.await_args_list]
+    fields = [{node.tag.rsplit("}", 1)[-1]: node.text for node in root.iter()} for root in requests]
+    assert fields[0]["searchID"] == fields[1]["searchID"] == cursor["id"]
+    assert [item["searchResultPostion"] for item in fields] == ["0", "2"]
+    with pytest.raises(ValueError):
+        await explorer.recording_page(device, 2, start, end, {"id": "bad", "offset": 1})
+
+
+def test_recording_boundary_selects_following_segment():
+    rows = [{"startTime": "2026-01-01T12:00:00Z", "endTime": "2026-01-01T12:01:00Z", "playbackURI": "old"},
+            {"startTime": "2026-01-01T12:01:00Z", "endTime": "2026-01-01T12:02:00Z", "playbackURI": "new"}]
+    assert explorer.select_recording(rows, "2026-01-01T12:01:00Z") == "new"
+    assert explorer.select_recording(rows, "2026-01-01T12:02:00Z") is None
+
+
 def test_presence_fails_closed():
     states = {"person.a": SimpleNamespace(state="not_home"), "person.b": SimpleNamespace(state="unknown")}
     hass = SimpleNamespace(states=SimpleNamespace(get=states.get))

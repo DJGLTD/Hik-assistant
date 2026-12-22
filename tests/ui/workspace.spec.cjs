@@ -957,6 +957,29 @@ test("timeline renders recordings without waiting for event layers", async ({pag
   await panel.evaluate(async p => { p.releaseAccess({result:[]}); await p.pendingTimeline; });
 });
 
+test("timeline adds recording pages without blocking the first track", async ({page}) => {
+  await openPanel(page);
+  await page.getByRole("button", {name:"View North entrance live"}).click();
+  await page.locator(".toolbar").getByRole("button", {name:"Playback", exact:true}).click();
+  const panel = page.locator("hik-assistant-panel");
+  await panel.evaluate(p => {
+    const api = p.api.bind(p);
+    p.api = async (action, data) => {
+      if (action !== "recordings") return api(action, data);
+      if (data.page?.offset === 0) return {result:[{startTime:"2026-01-01T01:00:00Z", endTime:"2026-01-01T01:10:00Z"}],
+        nextPage:{id:"00000000-0000-0000-0000-000000000001", offset:1}};
+      return new Promise(resolve => { p.releaseRecording = () => resolve({result:[{
+        startTime:"2026-01-01T02:00:00Z", endTime:"2026-01-01T02:10:00Z"}], nextPage:null}); });
+    };
+    void p.loadTimeline();
+  });
+  await expect.poll(() => panel.evaluate(p => p.timelineItems.length)).toBe(1);
+  await expect(page.getByText("Loading more recordings…")).toBeVisible();
+  await panel.evaluate(p => p.releaseRecording());
+  await expect.poll(() => panel.evaluate(p => p.timelineItems.length)).toBe(2);
+  await expect(page.getByText("Loading more recordings…")).toBeHidden();
+});
+
 test("timeline indexes only events in the visible time range", async ({page}) => {
   await openPanel(page);
   const panel = page.locator("hik-assistant-panel");

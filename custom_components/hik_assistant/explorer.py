@@ -175,19 +175,44 @@ def parse_time(value):
     return moment.astimezone(UTC)
 
 
-def recording_query(channel, start, end):
+def recording_query(channel, start, end, *, search_id=None, offset=0):
     """Build a bounded recording search."""
     root = ET.Element("CMSearchDescription", version="2.0", xmlns=NAMESPACE)
-    ET.SubElement(root, "searchID").text = str(uuid4())
+    ET.SubElement(root, "searchID").text = search_id or str(uuid4())
     ET.SubElement(ET.SubElement(root, "trackIDList"), "trackID").text = str(channel * 100 + 1)
     span = ET.SubElement(ET.SubElement(root, "timeSpanList"), "timeSpan")
     ET.SubElement(span, "startTime").text = start.isoformat().replace("+00:00", "Z")
     ET.SubElement(span, "endTime").text = end.isoformat().replace("+00:00", "Z")
     ET.SubElement(root, "maxResults").text = "100"
-    ET.SubElement(root, "searchResultPostion").text = "0"
+    ET.SubElement(root, "searchResultPostion").text = str(offset)
     ET.SubElement(ET.SubElement(root, "contentTypeList"), "contentType").text = "video"
     ET.SubElement(ET.SubElement(root, "metadataList"), "metadataDescriptor").text = "recordType.meta.hikvision.com/CMR"
     return ET.tostring(root, encoding="unicode")
+
+
+async def recording_page(device, channel, start, end, page=None):
+    """Read one recorder page, advancing by the number of raw matches."""
+    if page is None or page == {"offset": 0}:
+        search_id, offset = str(uuid4()), 0
+    else:
+        if (not isinstance(page, dict) or type(page.get("offset")) is not int
+                or not 0 < page["offset"] <= 10000 or not isinstance(page.get("id"), str)):
+            raise ValueError("Invalid recording page")
+        search_id, offset = str(UUID(page["id"])), page["offset"]
+    raw = await device.request("POST", "ContentMgmt/search", present="xml",
+                               data=recording_query(channel, start, end, search_id=search_id, offset=offset))
+    root = ET.fromstring(raw)
+    status = next(((node.text or "").strip().upper() for node in root.iter()
+                   if node.tag.rsplit("}", 1)[-1] == "responseStatusStrg"), "")
+    if status not in ("", "OK", "MORE", "NO MATCHES"):
+        raise ValueError("Recorder could not search recordings")
+    rows = xml_items(raw, "searchMatchItem")
+    next_offset = offset + len(rows)
+    more = bool(rows) and (status == "MORE" or (not status and len(rows) >= 100))
+    if more and next_offset > 10000:
+        raise ValueError("Recording search exceeded 10000 segments. Choose a shorter time range.")
+    next_page = {"id": search_id, "offset": next_offset} if more else None
+    return [row for row in rows if recording_channel(row.get("playbackURI")) == channel], next_page
 
 
 def select_recording(items, event_time=None):
@@ -198,7 +223,7 @@ def select_recording(items, event_time=None):
     moment = parse_time(event_time)
     for item in candidates:
         try:
-            if parse_time(item["startTime"]) <= moment <= parse_time(item["endTime"]):
+            if parse_time(item["startTime"]) <= moment < parse_time(item["endTime"]):
                 return item["playbackURI"]
         except (KeyError, TypeError, ValueError):
             continue
@@ -2187,14 +2212,22 @@ class ExplorerView(HomeAssistantView):
                 return web.json_response({"result": result, "accessSignature": access_signature(linked),
                                           "nextPage": next_page})
             elif action in ("recordings", "play"):
-                raw = await device.request("POST", "ContentMgmt/search", present="xml",
-                                           data=recording_query(channel, start, end))
-                result = [item for item in xml_items(raw, "searchMatchItem")
-                          if recording_channel(item.get("playbackURI")) == channel]
+                result, recording_next = await recording_page(device, channel, start, end, body.get("page"))
                 if action == "play":
                     uri = select_recording(result, body.get("eventTime"))
+                    seen = set()
+                    while not uri and recording_next:
+                        signature = tuple(item.get("playbackURI") for item in result)
+                        if signature in seen:
+                            raise ValueError("Recorder repeated a recording page")
+                        seen.add(signature)
+                        result, recording_next = await recording_page(device, channel, start, end, recording_next)
+                        uri = select_recording(result, body.get("eventTime"))
                     if not uri:
                         raise ValueError("No recording found")
+                    segment = next(item for item in result if item.get("playbackURI") == uri)
+                    start = max(start, parse_time(segment["startTime"]))
+                    end = min(end, parse_time(segment["endTime"]))
                     playback_from = playback_start(start, end, body.get("eventTime"))
                     source, relay = await device.async_playback_source(safe_rtsp(device, uri, playback_from, end), channel)
                     # Recorder search metadata can report a different codec from the RTSP track.
@@ -2213,6 +2246,7 @@ class ExplorerView(HomeAssistantView):
                                               if body.get("eventTime") else 0})
                 for item in result:
                     item.pop("playbackURI", None)
+                return web.json_response({"result": result, "nextPage": recording_next})
             elif action == "plates":
                 plate_warning = None
                 plate_filter = str(body.get("plate", "")).strip().casefold()[:32]
