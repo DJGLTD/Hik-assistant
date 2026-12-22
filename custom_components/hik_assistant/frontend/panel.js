@@ -703,7 +703,7 @@ class HikAssistantPanel extends HTMLElement {
           if (current !== generation || scope.entry !== this.entry.value || scope.channel !== Number(this.channel.value)) return;
           if (!offset) {
             results.replaceChildren();
-            this.el("p", `${data.total} matching recorder plates`, results);
+            this.el("p", `${data.total} matching ${data.scope === "channel" ? "channel" : "recorder"} plates`, results);
           }
           for (const row of data.rows) {
             this.button(results, `${row.plate} · ${row.group === 1 ? "Allowlist" : "Blocklist"}`, () => {

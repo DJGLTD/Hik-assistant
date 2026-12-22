@@ -2,8 +2,47 @@
 
 from io import BytesIO
 import math
+from xml.etree import ElementTree as ET
 
 XLS_MAGIC = bytes.fromhex("d0cf11e0a1b11ae1")
+ISAPI_NAMESPACE = "http://www.isapi.org/ver20/XMLSchema"
+
+
+def plate_search_request(search_id, offset, limit=100):
+    """Build a read-only channel plate-list search."""
+    root = ET.Element("LPListAuditSearchDescription", version="2.0", xmlns=ISAPI_NAMESPACE)
+    for tag, value in (("searchID", search_id), ("searchResultPosition", offset), ("maxResults", limit)):
+        ET.SubElement(root, tag).text = str(value)
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def parse_plate_search(data):
+    """Read a channel search page and reject unknown plate classifications."""
+    if len(data) > 4 * 1024 * 1024:
+        raise ValueError("Plate search response too large")
+    root = ET.fromstring(data)
+    local = lambda node: node.tag.rsplit("}", 1)[-1]
+    if local(root) != "LPListAuditSearchResult":
+        raise ValueError("Unexpected plate search response")
+    fields = {local(n): n.text for n in root}
+    if str(fields.get("responseStatus", "")).lower() != "true":
+        raise ValueError("Plate search rejected")
+    total, count = int(fields["totalMatches"]), int(fields["numOfMatches"])
+    if not 0 <= count <= total <= 30000:
+        raise ValueError("Invalid plate search count")
+    rows = []
+    groups = {"blacklist": 0, "whitelist": 1}
+    for node in root.iter():
+        if local(node) != "LicensePlateInfo":
+            continue
+        item = {local(n): (n.text or "").strip() for n in node}
+        plate, group = item.get("LicensePlate", ""), groups.get(item.get("type", "").casefold())
+        if not plate or group is None:
+            raise ValueError("Unsupported plate search entry")
+        rows.append({"plate": plate.upper(), "group": group})
+    if len(rows) != count:
+        raise ValueError("Incomplete plate search page")
+    return rows, total
 
 
 def read_plate_list(data):

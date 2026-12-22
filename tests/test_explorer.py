@@ -1170,6 +1170,7 @@ async def test_review_recorder_plate_list_is_read_only_and_paginated(monkeypatch
     ex = SimpleNamespace(hass=hass, data={"policy": {"users": {"admin": {"nvr:2": {"remote": ["mark"]}}}}}, audit=Mock())
     export = AsyncMock(return_value=plate_workbook([(f"TEST{i:03}", i % 2) for i in range(240)]))
     monkeypatch.setattr(explorer, "export_recorder_plates", export)
+    monkeypatch.setattr(explorer, "search_channel_plate_list", AsyncMock(return_value=None))
     monkeypatch.setattr(explorer, "permitted", lambda *args: True)
 
     class Request(dict):

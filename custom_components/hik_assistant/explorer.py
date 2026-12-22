@@ -1478,13 +1478,18 @@ class ExplorerView(HomeAssistantView):
                         or (group is not None and (type(group) is not int or group not in (0, 1)))):
                     raise ValueError("Invalid plate list filter")
                 from .plate_list import plate_entries
-                data = await export_recorder_plates(device)
-                entries = await ex.hass.async_add_executor_job(plate_entries, data)
-                rows = [{"plate": p.upper(), "group": g} for p, g in sorted(entries.items())
-                        if query in p and (group is None or g == group)]
+                channel_rows = await search_channel_plate_list(device, channel)
+                scope = "channel" if channel_rows is not None else "recorder"
+                if channel_rows is None:
+                    data = await export_recorder_plates(device)
+                    entries = await ex.hass.async_add_executor_job(plate_entries, data)
+                    channel_rows = [{"plate": p.upper(), "group": g} for p, g in entries.items()]
+                rows = sorted((r for r in channel_rows if query in r["plate"].casefold()
+                               and (group is None or r["group"] == group)), key=lambda r: r["plate"])
                 ex.audit(user, action, entry.entry_id, channel, f"List review · {query}")
                 return web.json_response({"rows": rows[offset:offset + 100], "total": len(rows),
-                                          "nextOffset": offset + 100 if offset + 100 < len(rows) else None})
+                                          "nextOffset": offset + 100 if offset + 100 < len(rows) else None,
+                                          "scope": scope})
             if action in ("nvr_mark", "mark_and_nvr"):
                 if not user.is_admin:
                     raise web.HTTPForbidden()
@@ -2009,6 +2014,51 @@ def save_plate_mark(explorer, user, entry, channel, plate, label):
         marks[plate] = label
     explorer.audit(user, "mark", entry, channel, f"{plate} · {label or 'removed'}")
     explorer.hass.bus.async_fire(f"{DOMAIN}_plate_mark", {"entry_id": entry, "channel": channel})
+
+
+async def search_channel_plate_list(device, channel):
+    """Read the channel list, or return None when the device explicitly lacks the endpoint."""
+    from .plate_list import parse_plate_search, plate_search_request
+
+    if not device._auth_method:
+        await device._detect_auth_method()
+    url = device.get_isapi_url(f"Traffic/channels/{channel}/searchLPListAudit")
+    search_id, rows, total = str(uuid4()), [], None
+    seen = set()
+    pages = 0
+    while total is None or len(rows) < total:
+        pages += 1
+        if pages > 300:
+            raise ValueError("Channel plate list exceeds the page limit")
+        response = await device._session.post(
+            url, content=plate_search_request(search_id, len(rows), 500), auth=device._auth_method,
+            headers={"Content-Type": "application/xml"}, timeout=30, follow_redirects=False,
+        )
+        if not rows and response.status_code in (403, 404, 405):
+            unsupported = response.status_code in (404, 405)
+            if not unsupported:
+                with suppress(ET.ParseError):
+                    root = ET.fromstring(response.content)
+                    unsupported = any(n.tag.rsplit("}", 1)[-1] == "subStatusCode"
+                                      and (n.text or "").casefold() == "notsupport" for n in root.iter())
+            if unsupported:
+                return None
+        response.raise_for_status()
+        page, current_total = await asyncio.to_thread(parse_plate_search, response.content)
+        if total is not None and current_total != total:
+            raise web.HTTPConflict(reason="Channel plate list changed. Refresh and try again.")
+        total = current_total
+        if not page and len(rows) < total:
+            raise ValueError("Incomplete channel plate list")
+        for row in page:
+            plate = row["plate"].casefold()
+            if plate in seen:
+                raise ValueError("Duplicate channel plate list entry")
+            seen.add(plate)
+        rows.extend(page)
+        if len(rows) > total:
+            raise ValueError("Invalid channel plate list")
+    return rows
 
 
 async def export_recorder_plates(device):
