@@ -706,6 +706,41 @@ async def test_seek_model_error_survives_unavailable_diagnostics(monkeypatch):
         await explorer.text_search(object(), {"channelList": [1], "text": "person"})
 
 
+async def test_engine_status_shares_recorder_request_across_channels():
+    import asyncio
+
+    calls = []
+    raw = b"""<AnalysisEngineList><AnalysisEngine><mode>openSearch</mode>
+      <state>analyzing</state><ChannelInfo><id>2</id></ChannelInfo>
+      </AnalysisEngine></AnalysisEngineList>"""
+
+    async def handler(request):
+        calls.append(request.url.path)
+        await asyncio.sleep(0)
+        return httpx.Response(200, content=raw)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        cache = SimpleNamespace(engine_status_cache={})
+        first, second = await asyncio.gather(
+            explorer.cached_analysis_engines(cache, "rec", device, 1),
+            explorer.cached_analysis_engines(cache, "rec", device, 2),
+        )
+        assert first["engines"] == []
+        assert second["engines"] == [{"mode": "openSearch", "state": "analyzing"}]
+        assert first["engineOverview"] == second["engineOverview"]
+        await explorer.cached_analysis_engines(cache, "rec", device, 1)
+        await explorer.cached_analysis_engines(cache, "other", device, 1)
+    assert calls == ["/ISAPI/Intelligent/analysisEngines"] * 2
+
+
+def test_engine_report_unavailable_on_invalid_document():
+    assert explorer.engine_report(b"invalid XML", 1, overview=True) == {
+        "engines": None, "engineOverview": None,
+    }
+
+
 async def test_recorder_error_with_successful_http_status_is_reported():
     async def handler(request):
         return httpx.Response(200, json={"statusCode": 6, "subStatusCode": "badParameters"})

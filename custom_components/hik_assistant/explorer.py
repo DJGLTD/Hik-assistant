@@ -400,16 +400,46 @@ def analysis_engine_overview(raw):
 
 async def analysis_engines(device, channel, *, overview=False):
     """Read the NVR's reported analysis engines for a channel."""
+    raw = await read_analysis_engines(device)
+    return engine_report(raw, channel, overview=overview)
+
+
+async def read_analysis_engines(device):
+    """Fetch the recorder-wide engine document without changing settings."""
     if not device._auth_method:
         await device._detect_auth_method()
     try:
         response = await device._session.get(device.get_isapi_url("Intelligent/analysisEngines"),
             auth=device._auth_method, timeout=15, follow_redirects=False)
         response.raise_for_status()
-        states = analysis_engine_states(response.content, channel)
-        return {"engines": states, "engineOverview": analysis_engine_overview(response.content)} if overview else states
-    except (httpx.HTTPError, ValueError, ET.ParseError):
+        return response.content
+    except httpx.HTTPError:
+        return None
+
+
+def engine_report(raw, channel, *, overview=False):
+    """Project a recorder document onto one camera."""
+    try:
+        if raw is None:
+            raise ValueError("Engine status unavailable")
+        states = analysis_engine_states(raw, channel)
+        return {"engines": states, "engineOverview": analysis_engine_overview(raw)} if overview else states
+    except (ValueError, ET.ParseError):
         return {"engines": None, "engineOverview": None} if overview else None
+
+
+async def cached_analysis_engines(explorer, entry_id, device, channel):
+    """Share the recorder-wide status request across camera status checks."""
+    cache = explorer.engine_status_cache
+    current = cache.get(entry_id)
+    if not current or (current[1].done() and monotonic() >= current[0]):
+        task = asyncio.create_task(read_analysis_engines(device))
+        task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        cache[entry_id] = (monotonic() + 10, task)
+    else:
+        task = current[1]
+    raw = await asyncio.shield(task)
+    return engine_report(raw, channel, overview=True)
 
 
 async def stream_diagnostics(device, entry, camera):
@@ -477,7 +507,7 @@ async def cached_seek_limits(explorer, entry_id, device):
     return limits
 
 
-async def seek_capabilities(device, channel, *, overview=False):
+async def seek_capabilities(device, channel, *, overview=False, engine_reader=None):
     """Read the recorder's AcuSeek limits and consent state without changing them."""
     if not device._auth_method:
         await device._detect_auth_method()
@@ -490,7 +520,7 @@ async def seek_capabilities(device, channel, *, overview=False):
         get("ContentMgmt/AsynSearchByTextTask/capabilities"),
         get("System/InformedConsentMgr/AcuSeekAuthorizeParam"),
         get("Intelligent/AcuSeek/AcuSeekInfo"),
-        analysis_engines(device, channel, overview=overview),
+        engine_reader() if engine_reader else analysis_engines(device, channel, overview=overview),
         return_exceptions=True,
     )
     if isinstance(cap, BaseException):
@@ -1076,6 +1106,7 @@ class Explorer:
         self.plate_locks = {}
         self.seek_limit_cache = {}
         self.seek_channel_cache = {}
+        self.engine_status_cache = {}
         self.seek_outcomes = {}
         self.search_jobs = SearchJobs()
         self.foreground_searches = {}
@@ -1470,6 +1501,9 @@ class Explorer:
         report = self.seek_channel_cache.pop(entry, None)
         if report and not report[1].done():
             report[1].cancel()
+        engines = self.engine_status_cache.pop(entry, None)
+        if engines and not engines[1].done():
+            engines[1].cancel()
         self.recorded_previews.close_entry(entry)
         self.clips.close_entry(entry)
         for token, session in list(self.active.items()):
@@ -1960,7 +1994,8 @@ class ExplorerView(HomeAssistantView):
                 ex.audit(user, "stream_test", entry.entry_id, channel, f"Stream {stream.id} · {kind} · {result['state']}")
                 return web.json_response(result)
             if action == "seek_status":
-                status, report = await asyncio.gather(seek_capabilities(device, channel, overview=True),
+                status, report = await asyncio.gather(seek_capabilities(device, channel, overview=True,
+                    engine_reader=lambda: cached_analysis_engines(ex, entry.entry_id, device, channel)),
                                                       cached_seek_channels(ex, entry.entry_id, device))
                 status["textSearchEnabled"] = report["enabled"] if report else None
                 status["channelReported"] = (channel in report["channels"]
@@ -1970,7 +2005,7 @@ class ExplorerView(HomeAssistantView):
             if action == "seek_limits":
                 return web.json_response(await cached_seek_limits(ex, entry.entry_id, device))
             if action == "search_status":
-                return web.json_response(await analysis_engines(device, channel, overview=True))
+                return web.json_response(await cached_analysis_engines(ex, entry.entry_id, device, channel))
             if action == "seek_examples":
                 return web.json_response({"examples": await seek_examples(device, body.get("language", "English"))})
             if action == "seek_attributes":

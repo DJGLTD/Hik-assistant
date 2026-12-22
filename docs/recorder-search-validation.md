@@ -131,6 +131,12 @@ The recorder's Event Center showed AcuSeek unchecked and AcuSearch unavailable.
 The panel displays the reported engine assignments alongside the selected
 camera's search status. These reports alone cannot establish feature availability.
 
+The recorder's Engine Settings page showed AcuSeek unchecked and the AcuSearch
+enable control disabled. Its engine document still reported `openSearch` as
+`analyzing` with zero linked channels. Treat these as separate observations.
+The status panel shares the recorder-wide engine document across camera checks
+for ten seconds to reduce repeated requests when many cameras are selected.
+
 An administrator can review Event Center → Engine Settings on the recorder.
 Changing engine assignments can interrupt an existing analysis task or consume
 limited resources. No recorder settings were changed during this check.
