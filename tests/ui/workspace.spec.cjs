@@ -155,6 +155,26 @@ test("single ANPR camera search uses the selected camera", async ({page}) => {
   await expect.poll(() => searches).toEqual([2]);
 });
 
+test("AcuSeek displays partial camera failures with successful results", async ({page}) => {
+  await openPanel(page);
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const body = route.request().postDataJSON();
+    if (body?.action === "seek") return route.fulfill({json:{status:"running", token:"fixture"}});
+    if (body?.action === "search_poll") return route.fulfill({json:{status:"complete", result:{
+      matchResults:[{channelID:1, targetType:"human"}],
+      failedChannels:[{channel:2, message:"Model unavailable."}]
+    }}});
+    return route.continue();
+  });
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
+  await page.getByLabel("AcuSeek description").fill("person in white");
+  await page.getByRole("button", {name:"Select all cameras"}).click();
+  await page.getByRole("button", {name:"Search by description"}).click();
+  await expect(page.getByText("Courtyard · Model unavailable.")).toBeVisible();
+  await expect(page.getByText("Some cameras could not be searched.", {exact:false})).toBeVisible();
+});
+
 test("simultaneous players share one HLS library load", async ({page}) => {
   await openPanel(page);
   const result = await page.evaluate(async () => {

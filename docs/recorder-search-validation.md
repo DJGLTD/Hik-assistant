@@ -1,5 +1,11 @@
 # Recorder search validation
 
+If a combined AcuSeek request reports a model error, the integration retries
+individual cameras with at most two concurrent tasks and a five-minute limit.
+The results identify failed cameras and retain results from successful cameras.
+This recovery cannot repair an unavailable recorder model. The recorder's web
+interface was observed using the same text-search endpoint and payload fields.
+
 The integration can submit searches to a recorder and use indexed event pictures
 as search targets. Recorder capabilities and firmware determine which searches
 can complete. Search tasks are deleted after results are collected.

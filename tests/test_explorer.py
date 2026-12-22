@@ -91,6 +91,39 @@ async def test_seek_outcome_preserves_newer_search(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_combined_seek_recovers_per_camera_and_tracks_partial_failure(monkeypatch):
+    service = explorer.Explorer.__new__(explorer.Explorer)
+    service.seek_outcomes = {}
+    user = SimpleNamespace(id="one")
+    calls = []
+
+    async def search(device, payload, similarity):
+        channels = payload["channelList"]
+        calls.append(channels)
+        if len(channels) > 1 or channels == [2]:
+            raise explorer.AcuSeekModelError("Model unavailable.")
+        return {"matchResults": [{"channelID": 1}, {"channelID": 99}], "totalMatches": 2}
+
+    monkeypatch.setattr(explorer, "text_search", search)
+    result = await service.tracked_text_search(user, "entry", [1, 2], object(), {"channelList": [1, 2]}, 60)
+    assert calls == [[1, 2], [1], [2]]
+    assert result["matchResults"] == [{"channelID": 1}]
+    assert result["failedChannels"] == [{"channel": 2, "message": "Model unavailable."}]
+    assert service.seek_outcome(user, "entry", 1)["status"] == "completed"
+    assert service.seek_outcome(user, "entry", 2)["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_combined_seek_reports_error_when_all_cameras_fail(monkeypatch):
+    async def search(device, payload, similarity):
+        raise explorer.AcuSeekModelError("Model unavailable.")
+
+    monkeypatch.setattr(explorer, "text_search", search)
+    with pytest.raises(explorer.AcuSeekModelError, match="Model unavailable"):
+        await explorer.search_text_by_channel(object(), {"channelList": [1, 2]}, 60)
+
+
+@pytest.mark.asyncio
 async def test_seek_attributes_and_description_use_recorder_options(monkeypatch):
     request = AsyncMock(side_effect=[
         {"termList": [{"type": "human", "terms": [

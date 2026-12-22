@@ -2722,6 +2722,15 @@ class HikAssistantPanel extends HTMLElement {
       if (!continuation) this.button(target, "Show review marks", () => this.search("marks"));
     } else {
       if (action === "seek" || action === "search") {
+        if (items?.failedChannels?.length) {
+          const notice = this.el("div", undefined, this.results);
+          notice.setAttribute("role", "status");
+          this.el("p", "Some cameras could not be searched. Results from the other cameras are shown below.", notice);
+          for (const failure of items.failedChannels) {
+            const camera = this.devices.find(d => d.id === selectedEntry)?.cameras.find(c => Number(c.id) === failure.channel);
+            this.el("p", `${camera?.name || `Camera ${failure.channel}`} · ${failure.message}`, notice);
+          }
+        }
         if (items?.resultLimitReached) {
           const notice = this.el("p", `Showing up to ${items.resultLimit || 500} results. Narrow the time range or camera selection to see more.`, this.results);
           notice.setAttribute("role", "status");

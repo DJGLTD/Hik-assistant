@@ -1007,8 +1007,16 @@ class Explorer:
         """Remember the caller's latest device outcome without storing search text."""
         started = monotonic()
         outcome = {"time": datetime.now(UTC).isoformat(), "status": "completed"}
+        failures = {}
         try:
-            return await text_search(device, payload, similarity)
+            try:
+                result = await text_search(device, payload, similarity)
+            except AcuSeekModelError:
+                if len(channels) < 2:
+                    raise
+                result = await search_text_by_channel(device, {**payload, "channelList": channels}, similarity)
+                failures = {item["channel"]: item["message"] for item in result.get("failedChannels", [])}
+            return result
         except DeviceSearchError as err:
             outcome.update(status="failed", message=str(err)[:300])
             raise
@@ -1029,7 +1037,8 @@ class Explorer:
                     continue
                 if len(self.seek_outcomes) >= 1024 and key not in self.seek_outcomes:
                     self.seek_outcomes.pop(next(iter(self.seek_outcomes)))
-                self.seek_outcomes[key] = (started, outcome)
+                self.seek_outcomes[key] = (started, {**outcome, "status": "failed", "message": failures[channel]}
+                                           if channel in failures else outcome)
 
     def seek_outcome(self, user, entry, channel):
         """Return only the requesting user's most recent search outcome."""
@@ -2663,6 +2672,43 @@ async def update_recorder_plate(hass, device, plate, group, channel=None):
         # A timeout or malformed readback can occur after the recorder accepted the PUT.
         # Never retry the write automatically when its outcome is unknown.
         raise web.HTTPBadGateway(reason="Recorder update could not be verified.") from None
+
+
+async def search_text_by_channel(device, payload, similarity):
+    """Recover a failed combined model request with bounded camera-specific tasks."""
+    semaphore = asyncio.Semaphore(2)
+
+    async def search(channel):
+        async with semaphore:
+            try:
+                result = await text_search(device, {**payload, "channelList": [channel]}, similarity)
+                return channel, normalize_search_rows(result, {channel}), None
+            except (DeviceSearchError, httpx.HTTPError) as err:
+                return channel, None, err
+
+    try:
+        async with asyncio.timeout(300):
+            results = await asyncio.gather(*(search(channel) for channel in payload["channelList"]))
+    except TimeoutError:
+        raise DeviceSearchError("Camera-specific AcuSeek recovery exceeded five minutes.") from None
+    if all(error is not None for _, _, error in results):
+        raise results[0][2]
+    combined = {"runStatus": "completed", "progress": 100, "matchResults": [],
+                "totalMatches": 0, "failedChannels": []}
+    for channel, result, error in results:
+        if error is not None:
+            message = str(error)[:300] if isinstance(error, DeviceSearchError) else "The recorder request failed."
+            combined["failedChannels"].append({"channel": channel, "message": message})
+            continue
+        rows = result.get("matchResults") or []
+        combined["totalMatches"] += max(len(rows), int(result.get("totalMatches") or 0))
+        remaining = SEARCH_RESULT_LIMIT - len(combined["matchResults"])
+        combined["matchResults"].extend(rows[:remaining])
+        if result.get("resultsIncomplete"):
+            combined["resultsIncomplete"] = True
+    combined["resultLimit"] = SEARCH_RESULT_LIMIT
+    combined["resultLimitReached"] = combined["totalMatches"] > SEARCH_RESULT_LIMIT
+    return combined
 
 
 async def text_search(device, payload, similarity=60):
