@@ -159,6 +159,8 @@ Local access in Hik Assistant uses the HTTP peer address. Home Assistant Cloud r
 
 ## Presence notifications
 
+Notification capture tasks are cancelled when their recorder integration unloads. A delayed image update preserves an already prepared video attachment. Presence and notification settings are checked again before each delivery.
+
 Camera alerts are grouped on the phone, with an individual notification tag per event so each playback link remains available. The notification includes the event time and labels a fallback image as a current snapshot.
 
 The Companion app and operating system determine the long-press interface. Expand the notification and choose **Play event** to open playback or **Live view** for the camera. **Attach recorded event video when available** defaults to enabled in Configure and can be turned off. The initial alert is sent immediately. Screenshot and clip preparation run together, updating the same notification as each becomes available. The Companion app can display video attachments in expanded notifications. Playback behavior depends on the app and operating system. Clips are retained in Home Assistant storage for up to 48 hours, including across restarts, with a total limit of 32 MB and 64 clips. Older clips may be evicted sooner. Viewing a clip requires playback permission for that camera.

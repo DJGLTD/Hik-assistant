@@ -237,6 +237,46 @@ async def test_alert_precedes_slow_recorded_image(monkeypatch):
     assert second["image"].endswith("/token")
 
 
+async def test_unload_cancels_pending_notification_capture(monkeypatch):
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def capture(*args):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr("custom_components.hik_assistant.presence.notification_event_frame", capture)
+    monkeypatch.setattr("custom_components.hik_assistant.presence.er.async_get",
+                        lambda _: SimpleNamespace(async_get_entity_id=lambda *args: None))
+    hass = SimpleNamespace(
+        states=SimpleNamespace(get=lambda _: SimpleNamespace(state="not_home")),
+        bus=SimpleNamespace(async_listen=Mock(return_value=lambda: None)),
+        services=SimpleNamespace(async_call=AsyncMock()),
+        data={"hik_assistant_explorer": SimpleNamespace(snapshot=Mock())},
+    )
+    entry = SimpleNamespace(entry_id="entry", domain="hik_assistant", options={
+        "presence_entities": ["person.a"], "notify_service": "notify.mobile_app_test",
+        "notification_video": False,
+    }, async_on_unload=Mock())
+    device = SimpleNamespace(device_info=SimpleNamespace(serial_no="test"),
+                             get_camera_by_id=lambda _: SimpleNamespace(streams=[SimpleNamespace(id=1)]))
+    setup_presence(hass, entry, device)
+    listener = hass.bus.async_listen.call_args.args[1]
+    event = SimpleNamespace(data={"entry_id": "entry", "channel_id": 1,
+                                  "time": datetime.now(UTC).isoformat()})
+    task = asyncio.create_task(listener(event))
+    await asyncio.wait_for(started.wait(), 2)
+    unload = entry.async_on_unload.call_args.args[0]
+    unload()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert cancelled.is_set()
+    await listener(event)
+    hass.services.async_call.assert_awaited_once()
+
+
 @pytest.mark.parametrize("change", ["presence", "service", "channel"])
 async def test_notification_rechecks_policy_after_frame_extraction(monkeypatch, change):
     state = SimpleNamespace(state="not_home")

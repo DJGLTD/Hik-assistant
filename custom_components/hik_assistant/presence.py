@@ -128,6 +128,24 @@ def notification_cooldown_key(channel, event):
 def setup_presence(hass, entry, device):
     """Subscribe once per entry and remove the listener on unload."""
     last_sent = {}
+    pending = set()
+    active = True
+
+    def unload():
+        nonlocal active
+        active = False
+        for task in tuple(pending):
+            task.cancel()
+
+    async def handle_event(event):
+        if not active:
+            return
+        task = asyncio.current_task()
+        pending.add(task)
+        try:
+            await notify(event)
+        finally:
+            pending.discard(task)
 
     async def notify(event):
         if event.data.get("entry_id") != entry.entry_id:
@@ -192,7 +210,7 @@ def setup_presence(hass, entry, device):
         # Presence and configuration can change while the recorder prepares the image.
         async def deliver(service, payload):
             current = entry.options
-            if (notification_services(current) != services
+            if (not active or notification_services(current) != services
                     or not all_away(hass, current.get("presence_entities", []))
                     or (current.get("notification_channels") and str(channel) not in current["notification_channels"])
                     or (current.get("notification_events") and event_id not in current["notification_events"])):
@@ -215,10 +233,12 @@ def setup_presence(hass, entry, device):
         # Serialize updates to the same tag while preparing image and video in parallel.
         update_lock = asyncio.Lock()
 
-        async def publish_update(changes):
+        async def publish_update(changes, *, image_attachment=False):
             nonlocal data
             async with update_lock:
                 data = {**data, **changes, "alert_once": True}
+                if image_attachment and not data.get("video"):
+                    data["attachment"] = {"url": data["image"], "content-type": "jpeg"}
                 await asyncio.gather(*(deliver(service, data) for service, success
                                        in zip(recipients, delivered) if success))
 
@@ -241,11 +261,9 @@ def setup_presence(hass, entry, device):
                     if token:
                         url = "/api/hik_assistant/explorer/snapshot/" + token
                         changes = {"image": url}
-                        if not data.get("video"):
-                            changes["attachment"] = {"url": url, "content-type": "jpeg"}
                         if current_snapshot:
                             changes["subtitle"] = (event_time + " · " if event_time else "") + "Current snapshot"
-                        await publish_update(changes)
+                        await publish_update(changes, image_attachment=True)
             except Exception:
                 _LOGGER.debug("CCTV notification snapshot unavailable")
 
@@ -274,4 +292,5 @@ def setup_presence(hass, entry, device):
             jobs.append(prepare_video())
         if jobs:
             await asyncio.gather(*jobs)
-    entry.async_on_unload(hass.bus.async_listen(HIKVISION_EVENT, notify))
+    entry.async_on_unload(hass.bus.async_listen(HIKVISION_EVENT, handle_event))
+    entry.async_on_unload(unload)
