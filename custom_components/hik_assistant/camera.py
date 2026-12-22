@@ -14,7 +14,7 @@ from . import HikvisionConfigEntry
 from .const import CONF_PANEL_ONLY
 from .hikvision_device import HikvisionDevice
 from .isapi import AnalogCamera, CameraStreamInfo, IPCamera
-from .transcode import needs_h264
+from .transcode import may_have_audio, needs_h264
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,7 +76,8 @@ class HikvisionCamera(Camera):
         """Provide Home Assistant's standard camera stream via the local relay."""
         async with self._source_lock:
             source = await self.device.async_stream_source(self.stream_info, self.channel_id)
-            if not needs_h264(self.stream_info.codec):
+            transcode = needs_h264(self.stream_info.codec)
+            if not transcode and not may_have_audio(self.stream_info):
                 return source
             if self._native_converter is None:
                 from homeassistant.components.ffmpeg import get_ffmpeg_manager
@@ -88,6 +89,7 @@ class HikvisionCamera(Camera):
                 converter = TranscodeRelay(
                     get_ffmpeg_manager(self.hass).binary,
                     source,
+                    copy_video=not transcode,
                 )
                 url = await converter.start()
                 self._native_converter = (converter, url)

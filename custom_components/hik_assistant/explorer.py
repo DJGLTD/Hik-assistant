@@ -1369,9 +1369,11 @@ class Explorer:
 
     async def live_worker(self, entry, device, channel, stream, convert):
         """Share one live producer per recorder, channel and stream configuration."""
+        from .transcode import may_have_audio
+
         # Some recorders omit Audio.enabled while still sending an audio track.
         # Convert optional audio in that case so browser streams can play it.
-        key = (entry.entry_id, channel, stream.id, bool(convert), getattr(stream, "audio", None) is not False)
+        key = (entry.entry_id, channel, stream.id, bool(convert), may_have_audio(stream))
         generation = self.entry_generations.get(entry.entry_id, 0)
         lock = self.live_worker_locks.setdefault(key, asyncio.Lock())
         async with lock:

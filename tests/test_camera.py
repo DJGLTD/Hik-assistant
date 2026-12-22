@@ -137,10 +137,29 @@ async def test_native_camera_uses_standard_stream(hass, init_integration, monkey
     image = AsyncMock(return_value=b"\xff\xd8\xffimage")
     monkeypatch.setattr(entity.device, "async_stream_source", source)
     monkeypatch.setattr(entity.device, "get_camera_image", image)
+    monkeypatch.setattr(entity, "stream_info", SimpleNamespace(codec="H.264", audio=False))
     assert await entity.stream_source() == "rtsp://127.0.0.1/test"
     assert await entity.async_camera_image() == b"\xff\xd8\xffimage"
     assert type(entity).async_create_stream is not None
     assert er.async_get(hass).async_get(entity.entity_id).hidden_by is None
+
+
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+@pytest.mark.parametrize("audio", [None, True])
+async def test_native_h264_camera_converts_optional_audio(hass, init_integration, monkeypatch, audio):
+    """Native H.264 streams preserve video while converting possible audio."""
+    entity = get_camera_from_entity_id(hass, "camera.hik_assistant_ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101")
+    monkeypatch.setattr(entity, "stream_info", SimpleNamespace(codec="H.264", audio=audio))
+    monkeypatch.setattr(entity.device, "async_stream_source", AsyncMock(return_value="rtsp://127.0.0.1/test"))
+    monkeypatch.setattr("homeassistant.setup.async_setup_component", AsyncMock(return_value=True))
+    monkeypatch.setattr("homeassistant.components.ffmpeg.get_ffmpeg_manager",
+                        MagicMock(return_value=SimpleNamespace(binary="ffmpeg")))
+    converter = SimpleNamespace(start=AsyncMock(return_value="http://127.0.0.1/converted"), close=AsyncMock())
+    factory = MagicMock(return_value=converter)
+    monkeypatch.setattr("custom_components.hik_assistant.transcode.TranscodeRelay", factory)
+    assert await entity.stream_source() == "http://127.0.0.1/converted"
+    assert await entity.stream_source() == "http://127.0.0.1/converted"
+    factory.assert_called_once_with("ffmpeg", "rtsp://127.0.0.1/test", copy_video=True)
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)

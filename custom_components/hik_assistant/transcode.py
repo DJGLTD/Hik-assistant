@@ -14,6 +14,11 @@ def needs_h264(codec):
     return str(codec).lower() in ("h265", "h.265", "hevc", "h265+", "h.265+")
 
 
+def may_have_audio(stream):
+    """Treat missing recorder audio metadata as an optional audio track."""
+    return getattr(stream, "audio", None) is not False
+
+
 def dashboard_stream(streams, prefer_secondary=True):
     """Prefer the recorder's regular substream for automatic browser viewing."""
     main = streams[0]
