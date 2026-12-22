@@ -2015,7 +2015,7 @@ async def update_recorder_plate(hass, device, plate, group):
                 raise ValueError("Recorder rejected the plate list")
         verified = await export_recorder_plates(device)
         entries = await hass.async_add_executor_job(plate_entries, verified)
-        if any(entries.get(p) != g for p, g in expected.items()):
+        if entries != expected:
             raise ValueError("Recorder update could not be verified")
     except (httpx.HTTPError, ValueError, ET.ParseError):
         # A timeout or malformed readback can occur after the recorder accepted the PUT.

@@ -37,3 +37,16 @@ Successful human picture matching on that firmware remains unverified.
 The automated tests cover the modelling sequence, authenticated image retrieval,
 redirect rejection, result paging and cleanup. They use synthetic responses.
 No recorder settings or plate lists were changed during these checks.
+# Recorder plate-list validation
+
+`python -m scripts.probe_plate_list --host <origin> --username <user>` checks the
+export and performs an add and group-change round trip in memory. It prompts for
+the password or reads `HIK_PROBE_PASSWORD`. It never uploads the test workbook or
+prints plate numbers.
+
+The authorized recorder returned HTTP 200 and a supported three-column workbook
+with no entries. Both local round trips passed. A real import and subsequent
+readback still require an explicitly chosen plate and group. The integration
+checks the entire returned list after an import and does not retry uncertain writes.
+Hikvision documents the recorder-wide GET and PUT workflow in its
+[ANPR integration guide](https://www.hikvisioneurope.com/eu/portal/portal/Technology%20Partner%20Program/02-Solutioins%20of%20Hikvision%20product%20integration/ANPR%20Camera%20Integration%20Solution%20for%207%20series.pdf).

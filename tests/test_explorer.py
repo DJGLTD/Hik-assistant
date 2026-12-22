@@ -1180,6 +1180,28 @@ async def test_recorder_plate_update_verifies_import():
     assert plate_entries(current) == {"test1": 0, "test2": 1}
 
 
+async def test_recorder_plate_update_detects_unexpected_readback_without_retry():
+    from aiohttp import web
+
+    original = plate_workbook([("TEST1", 0)])
+    reads = iter([original, original, plate_workbook([("TEST1", 0), ("TEST2", 1), ("TEST3", 0)])])
+    methods = []
+
+    async def handler(request):
+        methods.append(request.method)
+        if request.method == "PUT":
+            return httpx.Response(200, content=b"<ResponseStatus><statusCode>1</statusCode></ResponseStatus>")
+        return httpx.Response(200, content=next(reads))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        hass = SimpleNamespace(async_add_executor_job=lambda fn, *args: asyncio.to_thread(fn, *args))
+        with pytest.raises(web.HTTPBadGateway):
+            await explorer.update_recorder_plate(hass, device, "TEST2", 1)
+    assert methods == ["GET", "GET", "PUT", "GET"]
+
+
 async def test_recorder_plate_update_rejects_concurrent_changes():
     from aiohttp import web
 
