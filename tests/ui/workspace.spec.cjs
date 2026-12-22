@@ -2,6 +2,22 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("plate review bursts share one refresh per camera", async ({page}) => {
+  await configureFixture(page);
+  await page.goto("/hik-assistant");
+  const panel = page.locator("hik-assistant-panel");
+  await expect(page.getByRole("button", {name:"View North entrance live"})).toBeVisible();
+  const calls = await panel.evaluate(async element => {
+    const calls = [];
+    element.refreshPlateLabels = async (entry, channel) => { calls.push([entry, channel]); };
+    for (let i = 0; i < 20; i++) element.queuePlateLabelRefresh("recorder", 1);
+    element.queuePlateLabelRefresh("recorder", 2);
+    await new Promise(resolve => setTimeout(resolve, 650));
+    return calls;
+  });
+  expect(calls).toEqual([["recorder", 1], ["recorder", 2]]);
+});
+
 test("indexed event browsing filters labels and continues to the next page", async ({page}, info) => {
   await openPanel(page);
   const requests = [];
@@ -97,6 +113,31 @@ test("stream diagnostics distinguish observed encrypted audio", async ({page}) =
   await page.getByRole("button", {name:"Settings", exact:true}).click();
   await page.getByRole("button", {name:"Check stream configuration"}).click();
   await expect(page.getByText("Audio: Encrypted audio detected; decoding is unsupported · PCMU")).toBeVisible();
+});
+
+test("stream diagnostics test the selected video without displaying codes", async ({page}, info) => {
+  await configureFixture(page);
+  let tested;
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const body = route.request().postDataJSON();
+    if (body?.action === "stream_status") return route.fulfill({json:{encryptionEnabled:true,
+      codeConfigured:true, codeSource:"camera", streams:[{id:"101", codec:"H.264", enabled:true}]}});
+    if (body?.action === "stream_test") {
+      tested = body;
+      return route.fulfill({json:{state:"decoded", frames:3}});
+    }
+    return route.continue();
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Settings", exact:true}).click();
+  await page.getByRole("button", {name:"Check stream configuration"}).click();
+  await page.getByRole("button", {name:"Test video · 101"}).click();
+  await expect(page.getByText("Video decoded · 3 frames")).toBeVisible();
+  expect(tested.stream).toBe("101");
+  expect(tested).not.toHaveProperty("verification_code");
+  if (process.env.CAPTURE_UI === "1" && info.project.name !== "tablet") {
+    await page.screenshot({path:path.join("docs/ui/screenshots", `stream-test-${info.project.name}.png`)});
+  }
 });
 
 test("search controls initialize on demand and remain available after camera navigation", async ({page}) => {

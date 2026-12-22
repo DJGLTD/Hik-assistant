@@ -710,12 +710,13 @@ class HikAssistantPanel extends HTMLElement {
       const multiGroup = this.showingPlates && this.multiPlateGroups?.has(`${mark.entry_id}:${Number(mark.channel)}`);
       const liveGroup = this.plateLive?.channels.has(`${mark.entry_id}:${Number(mark.channel)}`);
       if (multiGroup || liveGroup)
-        this.refreshPlateLabels(mark.entry_id, Number(mark.channel)).catch(() => {});
+        this.queuePlateLabelRefresh(mark.entry_id, Number(mark.channel));
       if (mark.entry_id === this.entry.value) this.refreshRecorderPlateList?.(mark).catch(() => {});
       if (mark.entry_id === this.entry.value && Number(mark.channel) === Number(this.channel.value)) {
         this.status.textContent = "Review marks updated";
         if (this.showingMarks) this.search("marks").catch(() => {});
-        if (this.showingPlates && !multiGroup && !liveGroup) this.refreshPlateLabels().catch(() => {});
+        if (this.showingPlates && !multiGroup && !liveGroup)
+          this.queuePlateLabelRefresh(mark.entry_id, Number(mark.channel));
       }
     }, "hik_assistant_plate_mark").then(unsubscribe => {
       if (this.isConnected) this.unsubscribe = unsubscribe; else unsubscribe();
@@ -3264,8 +3265,29 @@ class HikAssistantPanel extends HTMLElement {
     await this.api("nvr_mark", {plate, group, scope, entry, channel});
     return true;
   }
+  queuePlateLabelRefresh(entry, channel) {
+    const key = `${entry}:${channel}`;
+    const timers = this.plateLabelTimers ||= new Map();
+    if (timers.has(key)) return;
+    timers.set(key, setTimeout(() => {
+      timers.delete(key);
+      if (this.isConnected && !document.hidden)
+        this.refreshPlateLabels(entry, channel).catch(() => {});
+    }, 500));
+  }
   async refreshPlateLabels(entry = this.entry.value, channel = Number(this.channel.value)) {
-    const data = await this.api("marks", {entry, channel});
+    const key = `${entry}:${channel}`;
+    const requests = this.plateLabelRequests ||= new Map();
+    // A refresh requested during an older read needs a fresh read after it.
+    if (requests.has(key)) {
+      await requests.get(key).catch(() => {});
+      if (requests.has(key)) return requests.get(key);
+    }
+    const request = this.api("marks", {entry, channel});
+    requests.set(key, request);
+    let data;
+    try { data = await request; }
+    finally { if (requests.get(key) === request) requests.delete(key); }
     const group = this.multiPlateGroups?.get(`${entry}:${channel}`);
     const live = this.plateLive?.channels.get(`${entry}:${channel}`);
     if (!this.showingPlates || (!group && !live && (this.entry.value !== entry || Number(this.channel.value) !== channel))) return;
@@ -3785,8 +3807,10 @@ class HikAssistantPanel extends HTMLElement {
       if (!await loadCameras) throw new Error("Could not load cameras.");
       if (!camera.value) throw new Error("Select a camera.");
       const split = camera.value.lastIndexOf(":");
+      const selection = camera.value;
       const status = await this.api("stream_status", {entry:camera.value.slice(0, split),
         channel:Number(camera.value.slice(split + 1))});
+      if (camera.value !== selection) return;
       output.replaceChildren();
       const enabled = status.encryptionEnabled === null ? "Unknown" :
         status.encryptionEnabled ? "Enabled" : "Disabled";
@@ -3802,6 +3826,26 @@ class HikAssistantPanel extends HTMLElement {
             encrypted:"Encrypted audio detected; decoding is unsupported"};
           this.el("small", "Audio: " + (labels[stream.audio.state] || "Unknown") +
             (stream.audio.codec ? " · " + stream.audio.codec : ""), output);
+        }
+        if (stream.enabled) {
+          const result = this.el("p", "", output);
+          const button = this.button(output, "Test video · " + stream.id, async () => {
+            if (camera.value !== selection) return;
+            button.disabled = true;
+            result.textContent = "Checking video frames…";
+            try {
+              const test = await this.api("stream_test", {entry:selection.slice(0, split),
+                channel:Number(selection.slice(split + 1)), stream:stream.id});
+              const messages = {decoded:"Video decoded", relay_rejected:"Recorder rejected the relay",
+                timeout:"Timed out waiting for video", no_frames:"No decodable video frames",
+                ffmpeg_unavailable:"FFmpeg unavailable"};
+              result.textContent = (messages[test.state] || "Test failed") +
+                (test.frames ? " · " + test.frames + " frames" : "");
+            } catch (error) {
+              result.textContent = "Test unavailable. Try again.";
+              throw error;
+            } finally { button.disabled = false; }
+          });
         }
       }
     });
@@ -4058,6 +4102,8 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    for (const timer of this.plateLabelTimers?.values() || []) clearTimeout(timer);
+    this.plateLabelTimers?.clear();
     clearTimeout(this.viewerEventRefreshTimer);
     this.viewerEventRefreshTimer = null;
     this.stopPlateLive();

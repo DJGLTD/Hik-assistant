@@ -39,7 +39,7 @@ ACTION_PERMISSIONS = {
     "search": "acusearch", "search_status": "acusearch", "capture": "acusearch",
     "events": "playback", "viewer_events": "playback", "access_revision": "playback",
     "access_events": "playback", "access_frame": "playback", "recordings": "playback", "play": "playback",
-    "stream_status": "live", "live": "live", "native_live": "live",
+    "stream_status": "live", "stream_test": "live", "live": "live", "native_live": "live",
     "plates": "anpr", "marks": "anpr", "mark": "mark", "nvr_mark": "plate_list", "mark_and_nvr": "plate_list",
     "nvr_plate_list": "plate_list",
     "ptz": "ptz", "ptz_status": "ptz", "ptz_preset": "ptz",
@@ -1086,6 +1086,7 @@ class Explorer:
         self.preview_retry = {}
         self.preview_audit = OrderedDict()
         self.preview_limit = asyncio.Semaphore(2)
+        self.stream_tests = asyncio.Semaphore(2)
         self.ptz_locks = {}
         self.event_cache = {}
 
@@ -1937,6 +1938,21 @@ class ExplorerView(HomeAssistantView):
                 if not user.is_admin:
                     raise web.HTTPForbidden()
                 return web.json_response(await stream_diagnostics(device, entry, camera))
+            if action == "stream_test":
+                if not user.is_admin:
+                    raise web.HTTPForbidden()
+                stream = next((s for s in camera.streams if str(s.id) == str(body.get("stream"))
+                               and s.enabled), None)
+                if not stream:
+                    raise ValueError("Select an enabled camera stream")
+                if ex.stream_tests.locked():
+                    raise web.HTTPTooManyRequests(reason="Stream tests are busy. Try again shortly.")
+                from .stream_probe import probe_stream
+
+                async with ex.stream_tests:
+                    result = await probe_stream(ex.hass, device, entry, camera, stream)
+                ex.audit(user, "stream_test", entry.entry_id, channel, f"Stream {stream.id} · {result['state']}")
+                return web.json_response(result)
             if action == "seek_status":
                 status, report = await asyncio.gather(seek_capabilities(device, channel, overview=True),
                                                       cached_seek_channels(ex, entry.entry_id, device))

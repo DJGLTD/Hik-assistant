@@ -200,6 +200,8 @@ For streams that report audio enabled, the compatibility player converts clear c
 
 Administrators can open **Stream diagnostics** in the Hik Assistant dashboard to check the NVR's reported encryption setting, whether a verification code is configured for the selected camera, and any recorded relay failure. The check never displays verification codes. The NVR setting may differ from a directly connected camera's setting.
 
+Use **Test video** beside an enabled stream to check whether FFmpeg can decode three frames through an isolated relay. The test ends after 30 seconds and does not retain footage. A successful result confirms video decoding for that stream at the time of the test. Audio and browser playback require separate checks.
+
 After opening a live stream, check its audio status in Stream diagnostics. The relay reports the advertised codec and whether it observed clear or encrypted audio packets. A clear packet confirms transport only, and does not establish that the browser decoded or played sound. Encrypted audio is currently dropped.
 
 For local troubleshooting, `python -m scripts.probe_stream_audio` accepts a JSON connection configuration on standard input. Supply credentials securely through a local process, without placing them in shell history. The optional `decode` flag checks audio decoding with FFmpeg and reports volume levels without saving media.
