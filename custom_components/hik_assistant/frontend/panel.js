@@ -318,8 +318,8 @@ class HikAssistantPanel extends HTMLElement {
       .split-actions button { display:inline-flex; align-items:center; gap:6px; font-size:14px }
       .timeline-panel { background:var(--hik-raised); padding:16px; border-radius:13px }
       .timeline { background:var(--hik-bg); border-radius:10px; height:96px }
-      .timeline-actions { display:grid; align-items:stretch; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px;
-        width:min(100%,360px); margin:12px auto 0 }
+      .timeline-actions { display:grid; align-items:stretch; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,1fr) minmax(0,.8fr); gap:6px;
+        width:min(100%,360px); margin:12px auto 0; box-sizing:border-box }
       .timeline-actions button { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px;
         min-height:52px; min-width:0; margin:0; padding:5px 3px; white-space:nowrap }
       .timeline-actions .hik-icon { width:19px; height:19px }
@@ -528,12 +528,12 @@ class HikAssistantPanel extends HTMLElement {
     const timelineActions = this.el("div", undefined, this.timelinePanel); timelineActions.className = "timeline-actions";
     timelineActions.setAttribute("role", "group"); timelineActions.setAttribute("aria-label", "Playback controls");
     const back = this.button(timelineActions, "Back 10 seconds", () => this.shiftTimeline(-10));
-    this.setButtonIcon(back, "Back 10 seconds"); back.querySelector("span").textContent = "10s";
+    this.setButtonIcon(back, "Back 10 seconds"); back.querySelector("span").textContent = "−10s";
     this.timelinePlayButton = this.button(timelineActions, "Play", () => this.toggleTimelinePlayback());
     this.timelinePlayButton.className = "timeline-play";
     this.setButtonIcon(this.timelinePlayButton, "Play");
     const forward = this.button(timelineActions, "Forward 10 seconds", () => this.shiftTimeline(10));
-    this.setButtonIcon(forward, "Forward 10 seconds"); forward.querySelector("span").textContent = "10s";
+    this.setButtonIcon(forward, "Forward 10 seconds"); forward.querySelector("span").textContent = "+10s";
     this.speedButton = this.button(timelineActions, "1×", () => {
       const rates = [1, 2, 4, 0.5];
       this.speedIndex = ((this.speedIndex || 0) + 1) % rates.length;

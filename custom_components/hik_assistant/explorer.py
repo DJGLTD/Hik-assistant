@@ -22,6 +22,7 @@ from homeassistant.components.http.const import KEY_HASS_REFRESH_TOKEN_ID, KEY_H
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
+from homeassistant.loader import async_get_integration
 from homeassistant.util import slugify
 
 from .const import DOMAIN
@@ -2354,8 +2355,10 @@ async def setup_explorer(hass):
         StaticPathConfig("/hik-assistant-static", hass.config.path("custom_components", DOMAIN, "frontend"), False)
     ])
     from homeassistant.components import frontend
-    frontend.add_extra_js_url(hass, "/hik-assistant-static/realtime.js")
-    frontend.add_extra_js_url(hass, "/hik-assistant-static/camera-card.js")
+    integration = await async_get_integration(hass, DOMAIN)
+    revision = quote(str(integration.version or "dev"), safe="")
+    frontend.add_extra_js_url(hass, f"/hik-assistant-static/realtime.js?v={revision}")
+    frontend.add_extra_js_url(hass, f"/hik-assistant-static/camera-card.js?v={revision}")
     await panel_custom.async_register_panel(hass, frontend_url_path="hik-assistant",
-        webcomponent_name="hik-assistant-panel", module_url="/hik-assistant-static/panel.js",
+        webcomponent_name="hik-assistant-panel", module_url=f"/hik-assistant-static/panel.js?v={revision}",
         sidebar_title="Hik Assistant", sidebar_icon="mdi:cctv", require_admin=False)
