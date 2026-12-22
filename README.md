@@ -59,7 +59,7 @@ When [AK Access Control](https://github.com/DJGLTD/AK_Access_ctrl) is configured
 
 Linked events appear in the camera's event history and as orange markers and a browsable list on its recording timeline. Select an event to review its recording. The integration attempts to save a recorded JPEG for new linked events after the NVR indexes them. Images appear in the list when available. Older events can be retrieved on demand while their recordings remain available. A missing recording, unsupported playback or unavailable FFmpeg can prevent image retrieval. The recorder may return a nearby keyframe.
 
-New paired access events are checked every five seconds independently of background image backfill. Slow recorder exports therefore do not delay forwarding new events to the presence notification workflow.
+New paired access events are checked every five seconds independently of background image backfill. AK call and non-key access signals also trigger an immediate history refresh, with short retries for events still being recorded. Other event types continue to use the periodic check. Slow recorder exports therefore do not delay forwarding new events to the presence notification workflow.
 
 Hik Assistant retains up to 5,000 paired event summaries for 30 days, including across Home Assistant restarts. Removing a link immediately hides its events from that camera. Recorded images have a separate bounded cache.
 

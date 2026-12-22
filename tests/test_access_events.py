@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 from datetime import UTC, datetime, timedelta
 import asyncio
+from contextlib import suppress
 import json
 from unittest.mock import AsyncMock, Mock
 
@@ -11,6 +12,40 @@ import pytest
 from custom_components.hik_assistant.access_events import (
     AccessFrames, access_event_types, access_signature, history_events, linked_events, normalize_event,
 )
+
+
+async def test_ak_live_hint_refreshes_paired_history_without_waiting_for_poll(hass, monkeypatch):
+    now = datetime.now(UTC).timestamp()
+    events = [raw(_key="old", _t=now - 10)]
+    hass.data["akuvox_ac"] = {"access_history": SimpleNamespace(snapshot=lambda: events)}
+    camera = SimpleNamespace(name="Gate camera")
+    entry = SimpleNamespace(entry_id="nvr", domain="hik_assistant", runtime_data=SimpleNamespace(
+        get_camera_by_id=lambda channel: camera))
+    monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda _: entry)
+    links = [{"device": "door", "entry": "nvr", "channel": 2}]
+    frames = AccessFrames(hass, SimpleNamespace(data={"access_links": links}))
+    await frames.setup()
+    received = []
+    from custom_components.hik_assistant.const import HIKVISION_EVENT
+    unsubscribe = hass.bus.async_listen(HIKVISION_EVENT, lambda event: received.append(event.data))
+    try:
+        hass.bus.async_fire("akuvox_inbound_call", {"entry_id": "unpaired"})
+        await asyncio.sleep(0.05)
+        assert frames.hint_task is None
+        events.append(raw(_key="new", _t=now))
+        hass.bus.async_fire("akuvox_non_key_access_granted", {"entry_id": "door", "PIN": "secret"})
+        await asyncio.sleep(0.05)
+        assert len(received) == 1
+        assert received[0]["access_event_id"] == normalize_event(events[1])["id"]
+        assert "PIN" not in received[0]
+        frames.notify_new_access_events(links, now)
+        assert len(received) == 1
+    finally:
+        unsubscribe()
+        frames.stop()
+        if frames.hint_task:
+            with suppress(asyncio.CancelledError):
+                await frames.hint_task
 
 
 def raw(**changes):
@@ -123,7 +158,7 @@ def test_archive_retains_only_paired_events_and_respects_retention(hass, monkeyp
 
 async def test_archive_restored_without_ak(hass, monkeypatch):
     event = normalize_event(raw())
-    frames = AccessFrames(hass, SimpleNamespace())
+    frames = AccessFrames(hass, SimpleNamespace(data={"access_links": []}))
     monkeypatch.setattr(frames.store, "async_load", AsyncMock(return_value={}))
     monkeypatch.setattr(frames.event_store, "async_load", AsyncMock(return_value={event["id"]: event}))
     monkeypatch.setattr("custom_components.hik_assistant.access_events.async_track_time_interval",

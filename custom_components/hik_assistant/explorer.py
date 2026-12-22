@@ -1642,6 +1642,10 @@ class ExplorerView(HomeAssistantView):
                         return web.json_response({"event": event, "image": image})
                     ex.data["access_links"] = cleaned
                     ex.access_frames.last_archive = None
+                    from time import time
+                    # Do not replay history when pairing, and accept subsequent
+                    # live events immediately rather than after the next poll.
+                    ex.access_frames.notify_new_access_events(cleaned, time())
                     ex.audit(user, action, "", 0)
                 return web.json_response({
                     "installed": bool(ex.hass.config_entries.async_entries(AK_DOMAIN)) or AK_DOMAIN in ex.hass.data,

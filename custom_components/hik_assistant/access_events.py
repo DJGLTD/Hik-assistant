@@ -6,7 +6,10 @@ from datetime import UTC, datetime, timedelta
 import hashlib
 import logging
 import math
-from time import monotonic
+from time import monotonic, time
+
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import callback
 
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
@@ -15,6 +18,7 @@ from .const import HIKVISION_EVENT
 
 _LOGGER = logging.getLogger(__name__)
 AK_DOMAIN = "akuvox_ac"
+AK_EVENT_HINTS = ("akuvox_non_key_access_granted", "akuvox_inbound_call")
 MAX_FRAMES = 100
 MAX_BYTES = 32 * 1024 * 1024
 MAX_EVENTS = 5000
@@ -111,7 +115,49 @@ class AccessFrames:
     async def setup(self):
         self.frames = await self.store.async_load() or {}
         self.events = await self.event_store.async_load() or {}
+        # Establish the baseline before listening so a new event arriving during
+        # startup is not mistaken for retained history.
+        self.notify_new_access_events(self.explorer.data.get("access_links", []), time())
         self.unsub = async_track_time_interval(self.hass, self.tick, timedelta(seconds=5))
+        self.hint_task = None
+        self.hint_pending = False
+        self.closed = False
+        self.hint_unsubs = [self.hass.bus.async_listen(kind, self.access_hint) for kind in AK_EVENT_HINTS]
+        self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self.stop)
+
+    @callback
+    def access_hint(self, event):
+        """Use AK's live signals to refresh paired history promptly."""
+        device = event.data.get("entry_id")
+        if self.closed or not device or not any(link.get("device") == device
+                                 for link in self.explorer.data.get("access_links", [])):
+            return
+        self.hint_pending = True
+        if self.hint_task is None or self.hint_task.done():
+            self.hint_task = self.hass.async_create_background_task(
+                self.refresh_from_hint(), "Hik Assistant access event refresh")
+
+    async def refresh_from_hint(self):
+        """Allow AK history to be ingested and deduplicate through the normal path."""
+        while self.hint_pending:
+            self.hint_pending = False
+            for delay in (0, 0.5, 2):
+                if delay:
+                    await asyncio.sleep(delay)
+                self._history_cache = None
+                self.notify_new_access_events(self.explorer.data.get("access_links", []), time())
+
+    @callback
+    def stop(self, _event=None):
+        """Release listeners and pending refresh work on Home Assistant shutdown."""
+        if self.closed:
+            return
+        self.closed = True
+        self.unsub()
+        for unsubscribe in self.hint_unsubs:
+            unsubscribe()
+        if self.hint_task:
+            self.hint_task.cancel()
 
     def history(self, start=None, end=None):
         """Combine retained linked events with AK's current history."""
