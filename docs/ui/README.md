@@ -20,6 +20,8 @@ AcuSeek loads the recorder's example descriptions when the mode or language chan
 
 Search by attributes loads the selected target's options from the recorder. Build description generates editable search text from the selected attributes. Options are validated against the recorder before generation. Custom text attributes such as license plates remain available through ANPR search.
 
+AcuSeek offers the languages advertised by the selected recorder and reloads examples when the language changes. Attribute descriptions use the selected language. Search execution still depends on the recorder's AI model availability.
+
 ## Screenshots
 
 All footage below is synthetic and the Home Assistant instance is an isolated test fixture.

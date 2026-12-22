@@ -357,12 +357,14 @@ async def test_seek_capabilities_reads_consent_and_limits():
 async def test_seek_limits_are_bounded_and_cached_per_recorder(monkeypatch):
     async def handler(request):
         return httpx.Response(200, json={"AsynSearchByTextTaskCap": {
-            "channelList": {"@max": 4}, "text": {"@max": 80}}})
+            "channelList": {"@max": 4}, "text": {"@max": 80},
+            "language": {"@opt": ["English", "French", "French", "../../bad", None]}}})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
                                  get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
-        assert await explorer.seek_limits(device) == {"maxChannels": 4, "maxText": 80}
+        assert await explorer.seek_limits(device) == {"maxChannels": 4, "maxText": 80,
+                                                     "languages": ["English", "French"]}
     fetch = AsyncMock(return_value={"maxChannels": 4, "maxText": 80})
     monkeypatch.setattr(explorer, "seek_limits", fetch)
     state = SimpleNamespace(seek_limit_cache={})

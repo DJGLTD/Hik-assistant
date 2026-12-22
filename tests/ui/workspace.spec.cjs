@@ -509,6 +509,32 @@ test("AcuSeek applies recorder input limits", async ({page}) => {
   await expect(page.getByText("2 cameras selected · Up to 2 per search")).toBeVisible();
 });
 
+test("AcuSeek offers recorder languages and reloads localized examples", async ({page}) => {
+  await configureFixture(page);
+  const languages = [];
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action === "seek_limits")
+      return route.fulfill({json:{maxChannels:4, maxText:80, languages:["English", "French"]}});
+    if (body?.action === "seek_examples") {
+      languages.push(body.language);
+      return route.fulfill({json:{examples:[{key:1, text:body.language === "French" ? "Personne en blanc" : "Person in White"}]}});
+    }
+    return route.continue();
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
+  const language = page.getByLabel("AcuSeek language");
+  await expect(language.locator('option[value="French"]')).toHaveCount(1);
+  await language.selectOption("French");
+  const examples = page.getByLabel("Recorder search examples");
+  await expect(examples).toBeEnabled();
+  await examples.selectOption("1");
+  await expect(page.getByLabel("AcuSeek description")).toHaveValue("Personne en blanc");
+  expect(languages).toContain("French");
+});
+
 test("intelligent camera selection respects search permissions", async ({page}) => {
   await openPanel(page);
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();

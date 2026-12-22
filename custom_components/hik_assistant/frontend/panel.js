@@ -1737,6 +1737,12 @@ class HikAssistantPanel extends HTMLElement {
     if (this.searchMode === "AcuSeek" && d && this.seekLimitsEntry !== d.id) {
       this.seekLimitsEntry = d.id;
       this.seekLimits = {maxChannels:32, maxText:256};
+      const previousLanguage = this.seekLanguage.value;
+      this.setSeekLanguages(["English"]);
+      if (previousLanguage !== this.seekLanguage.value) {
+        this.clearSeekAttributes();
+        this.loadSeekExamples();
+      }
       this.text.maxLength = 256;
       const camera = d.cameras.find(c => c.permissions?.includes("acuseek"));
       if (camera) this.loadSeekLimits(d.id, Number(camera.id));
@@ -1763,6 +1769,16 @@ class HikAssistantPanel extends HTMLElement {
   searchCameraLimit() {
     return this.searchMode === "AcuSeek" ? (this.seekLimits?.maxChannels || 32) : 32;
   }
+  setSeekLanguages(languages) {
+    const valid = Array.isArray(languages) ? [...new Set(languages.slice(0, 64).filter(
+      value => typeof value === "string" && /^[A-Za-z][A-Za-z _-]{0,39}$/.test(value)))] : [];
+    const previous = this.seekLanguage.value;
+    this.seekLanguage.replaceChildren();
+    for (const language of valid.length ? valid : ["English"]) {
+      this.el("option", language.replace(/([a-z])([A-Z])/g, "$1 $2"), this.seekLanguage).value = language;
+    }
+    if ([...this.seekLanguage.options].some(option => option.value === previous)) this.seekLanguage.value = previous;
+  }
   async loadSeekLimits(entry, channel) {
     try {
       const limits = await this.api("seek_limits", {entry, channel});
@@ -1771,6 +1787,14 @@ class HikAssistantPanel extends HTMLElement {
           Number.isInteger(limits.maxText) && limits.maxText > 0 && limits.maxText <= 256) {
         this.seekLimits = limits;
         this.text.maxLength = limits.maxText;
+        if (Array.isArray(limits.languages)) {
+          const previousLanguage = this.seekLanguage.value;
+          this.setSeekLanguages(limits.languages);
+          if (previousLanguage !== this.seekLanguage.value) {
+            this.clearSeekAttributes();
+            this.loadSeekExamples();
+          }
+        }
         this.updateSearchCameraCount();
       }
     } catch { /* Keep the standard limits when the recorder cannot report them. */ }

@@ -348,7 +348,13 @@ async def seek_limits(device):
             return max(1, min(default, int(value)))
         except (TypeError, ValueError):
             return default
-    return {"maxChannels": bounded("channelList", 32), "maxText": bounded("text", 256)}
+    languages = limits.get("language", {}).get("@opt", [])
+    if not isinstance(languages, list):
+        languages = []
+    languages = list(dict.fromkeys(v for v in languages[:64] if isinstance(v, str)
+                     and re.fullmatch(r"[A-Za-z][A-Za-z _-]{0,39}", v)))
+    return {"maxChannels": bounded("channelList", 32), "maxText": bounded("text", 256),
+            "languages": languages or ["English"]}
 
 
 async def cached_seek_limits(explorer, entry_id, device):
