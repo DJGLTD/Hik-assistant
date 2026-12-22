@@ -54,6 +54,37 @@ def test_unknown_user_defaults_to_admin_only():
     assert permitted({}, SimpleNamespace(id="a", is_admin=True), 1, "live", "127.0.0.1")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("permissions,allowed", [
+    (["live"], False), (["anpr"], False), (["playback"], True),
+])
+async def test_retained_event_images_require_playback(permissions, allowed):
+    """A live grant cannot retrieve historical notification images."""
+    from aiohttp import web
+
+    user = SimpleNamespace(id="alice", is_admin=False)
+
+    class Request(dict):
+        remote = "203.0.113.1"
+        headers = {}
+
+    request = Request({explorer.KEY_HASS_USER: user})
+    ex = SimpleNamespace(
+        data={"policy": {"users": {"alice": {"rec:1": {"remote": permissions}}}}},
+        snapshots=SimpleNamespace(get=lambda token: {"entry": "rec", "channel": 1, "image": b"jpeg"}),
+        audit=Mock(),
+    )
+    view = explorer.ExplorerSnapshotView(ex)
+    if allowed:
+        response = await view.get(request, "token")
+        assert response.body == b"jpeg"
+        ex.audit.assert_called_once()
+    else:
+        with pytest.raises(web.HTTPForbidden):
+            await view.get(request, "token")
+        ex.audit.assert_not_called()
+
+
 @pytest.mark.parametrize("header", ["Forwarded", "X-Forwarded-For", "x-real-ip", "X-Forwarded-Proto"])
 def test_forwarded_requests_never_receive_direct_network_permissions(header):
     policy = {"local_networks": ["192.168.1.0/24"], "users": {

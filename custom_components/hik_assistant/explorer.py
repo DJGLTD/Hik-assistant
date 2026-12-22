@@ -1745,8 +1745,9 @@ class ExplorerSnapshotView(HomeAssistantView):
         if not ref:
             raise web.HTTPNotFound()
         user = request[KEY_HASS_USER]
-        if not any(permitted(ex.data["policy"], user, ref["channel"], p, policy_address(request), ref["entry"])
-                   for p in ("live", "playback", "anpr")):
+        # Retained event images reveal historical footage, even when requested
+        # from a notification. Apply the same policy as recording playback.
+        if not permitted(ex.data["policy"], user, ref["channel"], "playback", policy_address(request), ref["entry"]):
             raise web.HTTPForbidden()
         ex.audit(user, "snapshot_view", ref["entry"], ref["channel"])
         return web.Response(body=ref["image"], content_type="image/jpeg", headers={"Cache-Control": "no-store"})
