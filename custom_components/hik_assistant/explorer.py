@@ -707,6 +707,22 @@ async def human_picture_model(device, image, image_url, rect):
     return model
 
 
+async def human_search_sync_supported(device):
+    """Use synchronous human search only when the recorder advertises it."""
+    try:
+        response = await device._session.get(device.get_isapi_url("Intelligent/humanRecognition/capabilities?format=json"),
+            auth=device._auth_method, timeout=15, follow_redirects=False)
+        if response.status_code in (401, 403):
+            image_search_json(response)
+        if response.is_error:
+            return False
+        data = response.json()
+        return (isinstance(data, dict) and data.get("statusCode", 1) == 1
+                and data.get("isSupportSync") is True)
+    except (httpx.HTTPError, ValueError):
+        return False
+
+
 async def picture_search(device, ref, channels, start, end, similarity=60):
     """Run the recorder web client's asynchronous picture search task."""
     kind = str(ref["target"]["type"]).lower()
@@ -739,6 +755,22 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
     choice = [{"channelID": str(c)} for c in channels]
     result_limit = SEARCH_RESULT_LIMIT
     model = await human_picture_model(device, image, image_url, rect) if kind == "human" else None
+    if model and await human_search_sync_supported(device):
+        payload = {**times, "choiceChannel": choice, "similarity": similarity / 100,
+                   "modelData": model, "modelMaxNum": min(result_limit, 1000), "sortType": "similarity"}
+        response = await device._session.post(device.get_isapi_url(paths[kind] + "/sync?format=json"),
+            auth=device._auth_method, timeout=90, follow_redirects=False, json=payload)
+        result = image_search_json(response)
+        rows = result.get("targetInfo") or []
+        if isinstance(rows, dict):
+            rows = [rows]
+        if not isinstance(rows, list):
+            raise DeviceSearchError("Recorder returned an invalid picture search page.")
+        limit = min(result_limit, 1000)
+        result["targetInfo"] = rows[:limit]
+        result["resultLimit"] = limit
+        result["resultLimitReached"] = int(result.get("totalMatches", len(rows))) > limit
+        return result
     if kind == "human":
         if model:
             payload = {**times, "choiceChannel": choice, "maxResults": 30,

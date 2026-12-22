@@ -14,6 +14,7 @@ Use the recorder's origin and a channel you are authorized to search.
 python -m scripts.probe_acuseek --host http://RECORDER --username USER --channel 1 --mode text
 python -m scripts.probe_acuseek --host http://RECORDER --username USER --channel 1 --mode image-check
 python -m scripts.probe_acuseek --host http://RECORDER --username USER --channel 1 --mode model-check
+python -m scripts.probe_acuseek --host http://RECORDER --username USER --channel 1 --mode human-capabilities
 python -m scripts.probe_acuseek --host http://RECORDER --username USER --channel 1 --mode human-check --minutes 1440
 python -m scripts.probe_acuseek --host http://RECORDER --username USER --channel 1 --mode picture
 ```
@@ -38,6 +39,11 @@ On the tested recorder, the model endpoint returned `invalidContent` and the
 direct-picture search returned `analysisEnginesAbnormaError`. Successful human
 picture matching on that firmware remains unverified. The human-check probe
 reports each stage without printing pictures or model data.
+
+When the recorder advertises synchronous person search, the integration uses
+the synchronous endpoint after modelling. Otherwise it uses the asynchronous
+task workflow. The tested recorder advertised both modes. Matching still needs
+a successful model response before either mode can be verified on hardware.
 
 The automated tests cover the modelling sequence, authenticated image retrieval,
 redirect rejection, result paging and cleanup. They use synthetic responses.

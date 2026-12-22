@@ -984,6 +984,8 @@ async def test_human_search_uses_model_data_and_releases_task(binary):
             else:
                 assert json.loads(body)["URL"] == "http://recorder/picture?id=1"
             return httpx.Response(200, json={"statusCode": 1, "errorCode": 1, "modelData": "private-model"})
+        if path.endswith("/capabilities"):
+            return httpx.Response(200, json={"isSupportSync": False})
         if path.endswith("/searchByPic") and request.method == "POST":
             payload = json.loads(await request.aread())
             assert payload["modelData"] == "private-model" and payload["similarity"] == 0.75
@@ -1003,6 +1005,32 @@ async def test_human_search_uses_model_data_and_releases_task(binary):
         ref = {"target": {"type": "human"}, **({"image": b"picture-data"} if binary else {"path": "/picture?id=1"})}
         result = await explorer.picture_search(device, ref, [1], start, start.replace(minute=1), 75)
     assert result["targetInfo"] == [] and calls[-1][0] == "DELETE"
+
+
+async def test_human_search_uses_advertised_sync_mode():
+    calls = []
+
+    async def handler(request):
+        path = request.url.path
+        calls.append(path)
+        if path.endswith("/humanModel"):
+            return httpx.Response(200, json={"modelData": "private-model"})
+        if path.endswith("/capabilities"):
+            return httpx.Response(200, json={"isSupportSync": True})
+        assert path.endswith("/searchByPic/sync")
+        body = json.loads(await request.aread())
+        assert body["modelData"] == "private-model" and body["similarity"] == 0.8
+        assert body["choiceChannel"] == [{"channelID": "2"}]
+        return httpx.Response(200, json={"targetInfo": [{"monitorPointIndexCode": "2"}], "totalMatches": 1})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        start = parse_time("2026-01-01T12:00:00Z")
+        result = await explorer.picture_search(device, {"image": b"picture", "target": {"type": "human"}},
+                                               [2], start, start.replace(minute=1), 80)
+    assert len(calls) == 3 and result["targetInfo"][0]["monitorPointIndexCode"] == "2"
+    assert not result["resultLimitReached"]
 
 
 async def test_human_model_permission_failure_does_not_fall_back():
