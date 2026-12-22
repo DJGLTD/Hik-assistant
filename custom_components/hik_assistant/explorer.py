@@ -124,26 +124,35 @@ def policy_address(request):
     return request.remote
 
 
-def permitted(policy, user, channel, permission, address, entry=""):
-    """Evaluate a channel permission using the request peer address."""
-    if permission not in PERMISSIONS:
-        return False
-    if user.is_admin:
-        return True
-    rule = policy.get("users", {}).get(user.id)
-    if rule is None:
-        return False
+def is_local_peer(policy, address):
+    """Determine the connection scope once per request."""
     try:
         peer = ipaddress.ip_address(address)
         if isinstance(peer, ipaddress.IPv6Address) and peer.ipv4_mapped:
             peer = peer.ipv4_mapped
         local_networks = [ipaddress.ip_network(n, strict=False) for n in policy.get("local_networks", [])]
         proxies = [ipaddress.ip_network(n, strict=False) for n in policy.get("proxy_networks", [])]
-        local = any(peer in network for network in local_networks) and not any(peer in network for network in proxies)
+        return any(peer in network for network in local_networks) and not any(peer in network for network in proxies)
     except (ValueError, TypeError):
-        local = False
+        return False
+
+
+def channel_permissions(policy, user, channel, local, entry=""):
+    """Return the permissions for one channel and an already resolved scope."""
+    if user.is_admin:
+        return PERMISSIONS.copy()
+    rule = policy.get("users", {}).get(user.id) or {}
     scopes = rule.get(f"{entry}:{channel}", {})
-    return permission in scopes.get("local" if local else "remote", [])
+    return PERMISSIONS.intersection(scopes.get("local" if local else "remote", []))
+
+
+def permitted(policy, user, channel, permission, address, entry=""):
+    """Evaluate a channel permission using the request peer address."""
+    if permission not in PERMISSIONS:
+        return False
+    if user.is_admin:
+        return True
+    return permission in channel_permissions(policy, user, channel, is_local_peer(policy, address), entry)
 
 
 def parse_time(value):
@@ -1619,16 +1628,18 @@ class ExplorerView(HomeAssistantView):
                 return web.json_response({"ok": True})
             if action == "devices":
                 devices = []
+                policy = ex.data["policy"]
+                local = False if user.is_admin else is_local_peer(policy, policy_address(request))
                 for entry in ex.hass.config_entries.async_entries(DOMAIN):
                     device = getattr(entry, "runtime_data", None)
                     if not device or not hasattr(device, "cameras"):
                         continue
-                    cameras = [{"id": c.id, "name": c.name,
-                                "permissions": sorted(p for p in PERMISSIONS if
-                                    permitted(ex.data["policy"], user, c.id, p, policy_address(request), entry.entry_id))}
-                               for c in device.cameras
-                               if any(permitted(ex.data["policy"], user, c.id, p, policy_address(request), entry.entry_id)
-                                      for p in PERMISSIONS)]
+                    cameras = []
+                    for camera in device.cameras:
+                        permissions = channel_permissions(policy, user, camera.id, local, entry.entry_id)
+                        if permissions:
+                            cameras.append({"id": camera.id, "name": camera.name,
+                                            "permissions": sorted(permissions)})
                     if cameras:
                         devices.append({"id": entry.entry_id, "name": entry.title, "cameras": cameras})
                 return web.json_response({"devices": devices, "user_id": user.id})

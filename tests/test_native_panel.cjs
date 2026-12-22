@@ -4,6 +4,15 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 
+test("preview retries respect backoff and denied access", () => {
+  const {panel} = setup();
+  assert.equal(panel.tileRefreshDue({}), true);
+  assert.equal(panel.tileRefreshDue({retryAt:Date.now() + 60000}), false);
+  assert.equal(panel.tileRefreshDue({retryAt:Date.now() - 1}), true);
+  assert.equal(panel.tileRefreshDue({denied:true}), false);
+  assert.equal(panel.tileRefreshDue({loadedAt:Date.now()}), false);
+});
+
 test("unchanged event refreshes leave the history untouched", async () => {
   const {panel} = setup();
   panel.viewer = {hidden:false};

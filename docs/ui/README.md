@@ -20,6 +20,10 @@ Timeline event pages load progressively while the timeline remains open. The rec
 
 The camera event list retains existing rows and thumbnails when new events arrive. Unchanged refreshes skip DOM updates. Camera capability requests are shared for the same Home Assistant connection and entity state for up to one minute, reducing repeat requests when switching cameras. Access checks still run when opening each stream.
 
+Camera discovery starts while the panel is being constructed. The recorder API resolves the connection scope once per discovery request and evaluates each camera's permissions once. Failed preview requests retry with bounded backoff when the camera is near the viewport. The grid refreshes immediately when the app becomes visible again.
+
+A local synthetic benchmark of permission processing for 64 cameras and a non-admin user took approximately 4.0 ms per discovery pass before this change and 0.03 ms afterwards. This measures policy processing alone and excludes network and recorder time.
+
 Recent events are inserted at the top without sorting or reconciling the retained history when their timestamps permit it. Event polling pauses while the page is hidden and refreshes on return. Multi-camera state updates are coalesced per animation frame. Native live sessions and player loading start in parallel, with capability checks running as soon as the session opens.
 
 In one isolated desktop Chromium run with 1,000 synthetic history rows, inserting one new event took 0.2 ms of synchronous work. A subsequent full history reconciliation took 0.8 ms. These figures exclude painting, network and recorder time and are not device latency measurements.

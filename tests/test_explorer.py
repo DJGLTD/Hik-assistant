@@ -1968,3 +1968,18 @@ async def test_anpr_alert_is_forwarded_without_a_sensor():
     assert await view.process_plate_event(xml, "192.0.2.2")
     assert not fired
     assert len(recorded) == 1
+
+
+def test_channel_permissions_match_individual_checks():
+    from custom_components.hik_assistant.explorer import (
+        PERMISSIONS, channel_permissions, is_local_peer,
+    )
+
+    policy = {"local_networks": ["192.168.1.0/24"], "proxy_networks": ["192.168.1.2/32"],
+              "users": {"alice": {"rec:1": {"local": ["live", "playback"], "remote": ["live"]}}}}
+    for user in (SimpleNamespace(id="alice", is_admin=False),
+                 SimpleNamespace(id="missing", is_admin=False),
+                 SimpleNamespace(id="admin", is_admin=True)):
+        for address in ("192.168.1.1", "192.168.1.2", "203.0.113.1", None):
+            allowed = channel_permissions(policy, user, 1, is_local_peer(policy, address), "rec")
+            assert allowed == {p for p in PERMISSIONS if permitted(policy, user, 1, p, address, "rec")}

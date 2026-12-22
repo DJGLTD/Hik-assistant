@@ -123,6 +123,8 @@ class HikAssistantPanel extends HTMLElement {
     return input;
   }
   async init() {
+    // Overlap the device request with construction of the panel.
+    const devicesRequest = this.api("devices").then(data => ({data}), error => ({error}));
     const root = this.shadowRoot;
     const style = this.el("style", undefined, root);
     style.textContent = `
@@ -739,13 +741,16 @@ class HikAssistantPanel extends HTMLElement {
       if (this.isConnected) this.unsubscribePlates = unsubscribe; else unsubscribe();
     }).catch(() => {});
     await this.run(async () => {
-      const info = await this.api("devices");
+      const {data:info, error} = await devicesRequest;
+      if (error) throw error;
       this.devices = info.devices;
       this.el("p", "User ID: " + info.user_id, controls);
       for (const d of this.devices) this.el("option", d.name, this.entry).value = d.id;
       this.channels();
       this.renderGrid();
-      this.previewTimer = setInterval(() => this.refreshTiles(), 3600000);
+      this.previewTimer = setInterval(() => this.refreshTiles(), 15000);
+      this.onPreviewVisibility = () => { if (!document.hidden) this.refreshTiles(); };
+      document.addEventListener("visibilitychange", this.onPreviewVisibility);
       this.panelPath = location.pathname;
       this.onLocationChanged = () => this.run(() => this.handleNotificationLink());
       window.addEventListener("location-changed", this.onLocationChanged);
@@ -962,7 +967,7 @@ class HikAssistantPanel extends HTMLElement {
           if (!tile) continue;
           tile.nearViewport = entry.isIntersecting;
           if (!entry.isIntersecting) tile.controller?.abort();
-          else if (!tile.loadedAt || Date.now() - tile.loadedAt >= 3600000) this.queueTile(tile);
+          else if (this.tileRefreshDue(tile)) this.queueTile(tile);
         }
       }, {rootMargin:"150px"});
       for (const tile of this.tiles) this.tileObserver.observe(tile.tile);
@@ -988,8 +993,13 @@ class HikAssistantPanel extends HTMLElement {
         const rect = tile.tile.getBoundingClientRect();
         near = rect.bottom >= -150 && rect.top <= window.innerHeight + 150;
       }
-      if (near && (!tile.loadedAt || Date.now() - tile.loadedAt >= 3600000)) this.queueTile(tile);
+      if (near && this.tileRefreshDue(tile)) this.queueTile(tile);
     }
+  }
+  tileRefreshDue(tile) {
+    const now = Date.now();
+    return !tile.denied && (!tile.retryAt || now >= tile.retryAt) &&
+      (!tile.loadedAt || now - tile.loadedAt >= 3600000);
   }
   queueTile(tile) {
     if (!tile || tile.pending || !this.isConnected || this.grid.hidden) return;
@@ -1020,16 +1030,24 @@ class HikAssistantPanel extends HTMLElement {
     const controller = tile.controller = new AbortController();
     try {
       const response = await this._hass.fetchWithAuth(`/api/hik_assistant/explorer/preview/${encodeURIComponent(tile.entry)}/${tile.channel}`, {signal:controller.signal});
-      if (!response.ok) throw new Error();
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) tile.denied = true;
+        throw new Error();
+      }
       const blob = await response.blob();
       if (!tile.tile.isConnected || controller.signal.aborted) return;
       const url = URL.createObjectURL(blob);
       if (tile.url) URL.revokeObjectURL(tile.url);
       tile.url = url; tile.loadedAt = Date.now(); tile.img.src = url;
+      tile.failures = 0; tile.retryAt = 0;
       const stamp = new Date(response.headers.get("X-Preview-Time"));
       tile.time.textContent = isNaN(stamp) ? "Preview" : stamp.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
     } catch (_) {
-      if (!controller.signal.aborted) tile.time.textContent = "Preview unavailable";
+      if (!controller.signal.aborted) {
+        tile.time.textContent = "Preview unavailable";
+        tile.failures = (tile.failures || 0) + 1;
+        tile.retryAt = Date.now() + Math.min(300000, 15000 * 2 ** Math.min(tile.failures - 1, 5));
+      }
     } finally {
       tile.cancelled = controller.signal.aborted;
       if (tile.controller === controller) tile.controller = null;
@@ -3589,6 +3607,7 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    if (this.onPreviewVisibility) document.removeEventListener("visibilitychange", this.onPreviewVisibility);
     if (this.onViewerVisibility) document.removeEventListener("visibilitychange", this.onViewerVisibility);
     cancelAnimationFrame(this.cardUpdateFrame);
     this.cardUpdateFrame = 0;
