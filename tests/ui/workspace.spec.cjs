@@ -402,7 +402,9 @@ test("hidden grids cancel previews and release their request slots", async ({pag
     panel.tiles = nodes;
     for (const tile of nodes) panel.queueTile(tile);
     panel.setGridVisible(false);
-    await new Promise(resolve => setTimeout(resolve, 0));
+    // Wait for fetch rejection and the queue's finally handlers to settle.
+    for (let i = 0; panel.tileActive && i < 200; i++)
+      await new Promise(resolve => setTimeout(resolve, 10));
     const result = {started, aborted, active:panel.tileActive, queued:panel.tileQueue.length};
     panel._hass = original;
     panel.tiles = originalTiles;

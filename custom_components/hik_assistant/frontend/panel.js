@@ -988,7 +988,9 @@ class HikAssistantPanel extends HTMLElement {
   }
   cancelTileLoads() {
     clearTimeout(this.previewTimer);
-    for (const tile of this.tiles || []) tile.controller?.abort();
+    // Requests may outlive a grid rebuild. Track them independently of the
+    // current tile list so hiding the grid cancels every in-flight download.
+    for (const controller of this.tileControllers || []) controller.abort();
     for (const tile of this.tileQueue || []) tile.pending = false;
     this.tileQueue = [];
   }
@@ -1051,6 +1053,7 @@ class HikAssistantPanel extends HTMLElement {
     if (!tile.tile.isConnected) return;
     tile.cancelled = false;
     const controller = tile.controller = new AbortController();
+    (this.tileControllers ||= new Set()).add(controller);
     try {
       const response = await this._hass.fetchWithAuth(`/api/hik_assistant/explorer/preview/${encodeURIComponent(tile.entry)}/${tile.channel}`, {signal:controller.signal});
       if (!response.ok) {
@@ -1078,6 +1081,7 @@ class HikAssistantPanel extends HTMLElement {
         tile.retryAt = Date.now() + Math.min(300000, 15000 * 2 ** Math.min(tile.failures - 1, 5));
       }
     } finally {
+      this.tileControllers.delete(controller);
       tile.cancelled = controller.signal.aborted;
       if (tile.controller === controller) tile.controller = null;
     }
