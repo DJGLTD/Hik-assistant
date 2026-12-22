@@ -458,6 +458,33 @@ async def test_seek_capabilities_reads_independent_endpoints_concurrently():
     assert result["version"] == "V1"
 
 
+async def test_seek_channel_report_is_shared_and_scoped_to_recorder():
+    calls = []
+    async def handler(request):
+        calls.append(request.url.path)
+        await asyncio.sleep(0)
+        return httpx.Response(200, json={"enabled": True, "channelList": [1, "2", "invalid"]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        service = SimpleNamespace(seek_channel_cache={})
+        first, second = await asyncio.gather(explorer.cached_seek_channels(service, "rec", device),
+                                             explorer.cached_seek_channels(service, "rec", device))
+        assert first == second == {"enabled": True, "channels": {1, 2}}
+        assert len(calls) == 1
+        await explorer.cached_seek_channels(service, "other", device)
+        assert len(calls) == 2
+
+
+async def test_seek_channel_report_unavailable_does_not_hide_other_status():
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(403))) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        service = SimpleNamespace(seek_channel_cache={})
+        assert await explorer.cached_seek_channels(service, "rec", device) is None
+
+
 async def test_seek_limits_are_bounded_and_cached_per_recorder(monkeypatch):
     async def handler(request):
         return httpx.Response(200, json={"AsynSearchByTextTaskCap": {

@@ -2253,7 +2253,10 @@ class HikAssistantPanel extends HTMLElement {
         const detail = engines === null ? "NVR engine status unavailable" :
           engines.length ? engines.map(e => (e.mode || "Unknown mode") + " (" + (e.state || "unknown") + ")").join(", ") :
           "No NVR engine reported; camera-side AI may still be enabled";
-        lines.push(camera.name + ": " + detail);
+        const report = status.textSearchEnabled === false ? " · Recorder reports text search disabled" :
+          status.channelReported === false ? " · Camera absent from recorder's text-search channel list" :
+          status.channelReported === true ? " · Camera listed for text search" : "";
+        lines.push(camera.name + ": " + detail + report);
         if (status.lastSearch) {
           const last = status.lastSearch;
           const when = new Date(last.time).toLocaleString();

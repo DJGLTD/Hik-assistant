@@ -438,6 +438,38 @@ async def seek_capabilities(device, channel):
             "maxText": limits.get("text", {}).get("@max", 256), "engines": engines}
 
 
+async def seek_text_channels(device):
+    """Read the recorder's text-search channel report without changing configuration."""
+    if not device._auth_method:
+        await device._detect_auth_method()
+    response = await device._session.get(device.get_isapi_url("ContentMgmt/PicSearchByText?format=json"),
+                                         auth=device._auth_method, timeout=15, follow_redirects=False)
+    response.raise_for_status()
+    data = response.json()
+    if not isinstance(data, dict) or type(data.get("enabled")) is not bool:
+        raise ValueError("Invalid text search channel report")
+    channels = data.get("channelList")
+    if not isinstance(channels, list):
+        return {"enabled": data["enabled"], "channels": None}
+    return {"enabled": data["enabled"], "channels": {int(c) for c in channels[:4096] if str(c).isdigit()}}
+
+
+async def cached_seek_channels(explorer, entry_id, device):
+    """Coalesce the recorder-wide report across simultaneous camera diagnostics."""
+    cache = explorer.seek_channel_cache
+    current = cache.get(entry_id)
+    if not current or (current[1].done() and monotonic() >= current[0]):
+        task = asyncio.create_task(seek_text_channels(device))
+        task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        cache[entry_id] = (monotonic() + 30, task)
+    else:
+        task = current[1]
+    try:
+        return await asyncio.shield(task)
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        return None
+
+
 async def seek_examples(device, language):
     """Read the recorder's localized AcuSeek example terms."""
     if not isinstance(language, str) or not re.fullmatch(r"[A-Za-z][A-Za-z _-]{0,39}", language):
@@ -958,6 +990,7 @@ class Explorer:
         self.live_preview_locks = {}
         self.plate_locks = {}
         self.seek_limit_cache = {}
+        self.seek_channel_cache = {}
         self.seek_outcomes = {}
         self.search_jobs = SearchJobs()
         self.foreground_searches = {}
@@ -1322,6 +1355,9 @@ class Explorer:
     async def close_entry(self, entry):
         """Revoke viewing sessions for an unloaded recorder."""
         self.entry_generations[entry] = self.entry_generations.get(entry, 0) + 1
+        report = self.seek_channel_cache.pop(entry, None)
+        if report and not report[1].done():
+            report[1].cancel()
         self.recorded_previews.close_entry(entry)
         self.clips.close_entry(entry)
         for token, session in list(self.active.items()):
@@ -1762,7 +1798,11 @@ class ExplorerView(HomeAssistantView):
                     raise web.HTTPForbidden()
                 return web.json_response(await stream_diagnostics(device, entry, camera))
             if action == "seek_status":
-                status = await seek_capabilities(device, channel)
+                status, report = await asyncio.gather(seek_capabilities(device, channel),
+                                                      cached_seek_channels(ex, entry.entry_id, device))
+                status["textSearchEnabled"] = report["enabled"] if report else None
+                status["channelReported"] = (channel in report["channels"]
+                    if report and report["channels"] is not None else None)
                 status["lastSearch"] = ex.seek_outcome(user, entry.entry_id, channel)
                 return web.json_response(status)
             if action == "seek_limits":
