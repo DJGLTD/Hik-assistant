@@ -2,6 +2,33 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("ANPR searches cameras independently and scopes review marks", async ({page}) => {
+  await openPanel(page);
+  const writes = [];
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action === "plates") {
+      if (body.channel === 3) return route.fulfill({status:502, json:{error:"Camera offline"}});
+      return route.fulfill({json:{result:[{licensePlate:"TEST" + body.channel,
+        picTime:"2026-12-21T12:00:00Z"}], nextPage:null}});
+    }
+    if (body?.action === "mark") { writes.push(body); return route.fulfill({json:{ok:true}}); }
+    if (body?.action === "marks") return route.fulfill({json:{marks:{TEST2:"Reviewed"}}});
+    return route.continue();
+  });
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByRole("button", {name:"ANPR", exact:true}).click();
+  await page.getByRole("button", {name:"Select all cameras"}).click();
+  await page.getByRole("button", {name:"Search plates", exact:true}).click();
+  await expect(page.getByText("Camera search unavailable: Camera offline")).toBeVisible();
+  const card = page.locator("article").filter({hasText:"TEST2"});
+  await card.getByLabel("Review label").fill("Reviewed");
+  await card.getByRole("button", {name:"Save mark", exact:true}).click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toMatchObject({channel:2, plate:"TEST2", label:"Reviewed"});
+  await expect(page.locator("article").filter({hasText:"TEST1"})).toBeVisible();
+});
+
 test("simultaneous players share one HLS library load", async ({page}) => {
   await openPanel(page);
   const result = await page.evaluate(async () => {
@@ -687,7 +714,12 @@ test("multi-camera layout and selection", async ({page}, info) => {
   await expect.poll(() => page.locator(".live-grid hik-assistant-camera").evaluateAll(
     cards => cards.filter(c => c.shadowRoot?.querySelector("video")?.readyState > 1).length
   ), {timeout:30000}).toBeGreaterThanOrEqual(2);
+  await page.locator(".live-grid hik-assistant-camera").evaluateAll(cards => {
+    cards.forEach(card => { card.retainedPlayerTest = true; });
+  });
   await page.getByLabel("Cameras per page").selectOption("8");
+  expect(await page.locator(".live-grid hik-assistant-camera").evaluateAll(
+    cards => cards.every(card => card.retainedPlayerTest))).toBe(true);
   await expect.poll(() => page.locator(".live-grid hik-assistant-camera").evaluateAll(
     cards => cards.filter(c => c.shadowRoot?.querySelector("video")?.readyState > 1).length
   ), {timeout:30000}).toBeGreaterThanOrEqual(2);

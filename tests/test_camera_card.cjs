@@ -4,6 +4,28 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 
+test("simultaneous cards share device discovery without caching permissions", async () => {
+  const source = fs.readFileSync(path.join(__dirname,
+    "../custom_components/hik_assistant/frontend/camera-card.js"), "utf8");
+  const request = vm.runInNewContext(source + ";requestHikAssistantDevices", {
+    HTMLElement:class {}, customElements:{get:() => null, define:() => {}}, window:{}, WeakMap, Map
+  });
+  let calls = 0, finish;
+  const hass = {connection:{}, user:{id:"one"}, fetchWithAuth:() => {
+    calls++;
+    return new Promise(resolve => { finish = () => resolve({ok:true, json:async () => ({devices:[]})}); });
+  }};
+  const pending = Array.from({length:16}, () => request({...hass}));
+  assert.ok(pending.every(item => item === pending[0]));
+  assert.equal(calls, 1);
+  finish();
+  await Promise.all(pending);
+  const next = request(hass);
+  assert.equal(calls, 2);
+  finish();
+  await next;
+});
+
 function loadCard(window = {}, overrides = {}) {
   const classes = {};
   const context = {

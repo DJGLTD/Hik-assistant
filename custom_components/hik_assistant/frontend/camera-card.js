@@ -1,4 +1,26 @@
 /* Authenticated Lovelace preview for Hik Assistant cameras. */
+// Share only in-flight requests. Permissions are checked again on every refresh.
+const hikAssistantDeviceRequests = new WeakMap();
+function requestHikAssistantDevices(hass) {
+  const connection = hass.connection || hass;
+  const user = hass.user?.id || "";
+  let requests = hikAssistantDeviceRequests.get(connection);
+  if (!requests) {
+    requests = new Map();
+    hikAssistantDeviceRequests.set(connection, requests);
+  }
+  if (!requests.has(user)) {
+    const request = hass.fetchWithAuth("/api/hik_assistant/explorer", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({action:"devices"})
+    }).then(async response => {
+      if (!response.ok) throw new Error("Camera request failed");
+      return response.json();
+    }).finally(() => requests.delete(user));
+    requests.set(user, request);
+  }
+  return requests.get(user);
+}
 class HikAssistantCameraCard extends HTMLElement {
   constructor() {
     super();
@@ -54,7 +76,7 @@ class HikAssistantCameraCard extends HTMLElement {
     this.clearPreview();
     this.caption.textContent = config.name || "Hik Assistant camera";
     if (!config.entity && !config.entry) this.message.textContent = "Select a camera in card settings";
-    this.refresh();
+    this.scheduleRefresh();
   }
   set hass(hass) {
     const changed = this.userId !== hass.user?.id;
@@ -62,20 +84,30 @@ class HikAssistantCameraCard extends HTMLElement {
     this.userId = hass.user?.id;
     const state = hass.states[this.nativeEntity];
     if (this.nativePlayer && this.nativePlayer.stateObj !== state) this.nativePlayer.stateObj = state;
-    if (changed) { this.clearPreview(); this.refresh(); }
+    if (changed) { this.clearPreview(); this.scheduleRefresh(); }
   }
   connectedCallback() {
     this.visible = !window.IntersectionObserver;
     if (window.IntersectionObserver) {
       this.observer = new IntersectionObserver(entries => {
         this.visible = entries.some(entry => entry.isIntersecting);
-        if (this.visible) this.refresh(); else this.stopLive();
+        if (this.visible) this.scheduleRefresh(); else this.stopLive();
       });
       this.observer.observe(this);
     }
-    this.refresh();
+    this.scheduleRefresh();
     clearInterval(this.timer);
-    this.timer = setInterval(() => this.refresh(), 60000);
+    this.timer = setInterval(() => {
+      if (this.visible && (!this.token || this.config?.mode === "preview")) this.scheduleRefresh();
+    }, 60000);
+  }
+  scheduleRefresh() {
+    if (this.refreshScheduled) return;
+    this.refreshScheduled = true;
+    queueMicrotask(() => {
+      this.refreshScheduled = false;
+      if (this.isConnected && this.visible) this.refresh();
+    });
   }
   disconnectedCallback() {
     this.observer?.disconnect();
@@ -110,7 +142,7 @@ class HikAssistantCameraCard extends HTMLElement {
         if (!resolved.ok) throw new Error();
         camera = await resolved.json();
       } else {
-        const available = await this.request("devices");
+        const available = await requestHikAssistantDevices(this._hass);
         const device = available.devices.find(item => item.id === camera.entry);
         const selected = device?.cameras.find(item => item.id === camera.channel);
         if (!selected?.permissions.includes("live")) throw new Error();

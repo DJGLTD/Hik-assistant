@@ -26,6 +26,8 @@ In a local desktop Chromium fixture with 10,000 synthetic events, 30 synchronous
 
 Camera previews load near the viewport with up to four concurrent browser requests. The recorder refreshes cached previews in the background with two concurrent captures. Existing previews remain available during refresh and retain their capture timestamps. Timeline recordings appear as soon as the recording search returns, with event layers loaded independently. A time index limits marker rendering to the visible range and cached formatters reduce work during scrubbing.
 
+Dashboard camera cards coalesce simultaneous device discovery requests for the same Home Assistant connection and user. Discovery results are not retained after the request completes. Card initialization is scheduled once per microtask and offscreen cards defer work until visible. Changing the live grid layout retains overlapping players so their streams do not reconnect.
+
 One local Chromium benchmark rendered 30 timeline frames with 10,000 synthetic events in 43 ms after the changes and 96 ms before. This measures synchronous rendering in the isolated fixture, excluding recorder and network latency. Results vary by device and event density.
 
 Intelligent search renders results in batches of 50. The recorder adapter collects up to 5,000 matches and explains when the limit is reached or the recorder stops returning pages early.
@@ -108,6 +110,8 @@ The activity view shows the last playback position reported by the panel. Playba
 Camera navigation cancels pending preview requests when the grid is hidden or a tile leaves the viewport. Returning to the grid reuses loaded previews and resumes visible requests. Stream sessions are released in the background so recorder cleanup does not delay navigation or the next player. Native camera players receive a state update only when their entity state changes.
 
 Concurrent camera-history requests share the recorder's first event page for up to three seconds. Each response still receives its own permission-scoped image references. Camera navigation cancels obsolete history requests and offscreen event rows defer layout and painting. The panel and camera cards share one HLS library load when several players start together.
+
+ANPR can search up to 32 permitted cameras on one recorder. Results appear independently by camera with separate pagination, retry and review actions. Recorder requests are limited to four concurrent searches. Plate-list writes retain the selected camera and explicit confirmation.
 
 These changes reduce dashboard work and navigation waits. Recorder startup, stream negotiation and network latency still determine time to first video.
 
