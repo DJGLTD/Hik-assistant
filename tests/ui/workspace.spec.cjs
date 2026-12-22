@@ -7,11 +7,14 @@ test("notification clips open directly and expired clips fall back to recordings
   const token = "12345678-1234-1234-1234-123456789abc";
   const time = new Date().toISOString();
   let expired = false, recordings = 0;
+  const activity = [];
   await page.route("**/api/hik_assistant/explorer/clip/**", route => expired
     ? route.fulfill({status:404}) : route.fetch({url:"http://127.0.0.1:8124/api/hik_assistant/stream/clip.mp4"})
       .then(response => route.fulfill({response})));
   await page.route("**/api/hik_assistant/explorer", route => {
-    if (route.request().postDataJSON()?.action === "recordings") recordings++;
+    const body = route.request().postDataJSON();
+    if (body?.action === "recordings") recordings++;
+    if (["clip_watch", "heartbeat", "watch_end"].includes(body?.action)) activity.push(body);
     return route.continue();
   });
   const url = "/hik-assistant?" + new URLSearchParams({
@@ -23,7 +26,9 @@ test("notification clips open directly and expired clips fall back to recordings
   await expect.poll(() => page.locator(".stage video").evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
   await expect(page.getByRole("button", {name:"Live view", exact:true})).toBeVisible();
   expect(recordings).toBe(0);
+  await expect.poll(() => activity.some(item => item.action === "heartbeat" && item.playing)).toBe(true);
   await page.getByRole("button", {name:"‹ Cameras"}).click();
+  await expect.poll(() => activity.some(item => item.action === "watch_end")).toBe(true);
   expired = true;
   await page.reload();
   await expect.poll(() => recordings).toBeGreaterThan(0);

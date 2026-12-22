@@ -1343,6 +1343,22 @@ class ExplorerView(HomeAssistantView):
         try:
             body = await request.json()
             action = body["action"]
+            if action == "clip_watch":
+                clip_id = body.get("clip")
+                if not isinstance(clip_id, str) or len(clip_id) != 36:
+                    raise web.HTTPNotFound()
+                ref = ex.clips.get(clip_id)
+                if not ref:
+                    raise web.HTTPNotFound()
+                _, entry_id, channel, _, stamp = ref
+                if body.get("entry") != entry_id or str(body.get("channel")) != str(channel):
+                    raise web.HTTPNotFound()
+                address = policy_address(request)
+                if not permitted(ex.data["policy"], user, channel, "playback", address, entry_id):
+                    raise web.HTTPForbidden()
+                token = ex.watch(user, entry_id, channel, "playback", None, "Notification review",
+                                 f"Event {stamp}" if stamp else "Notification clip", address=address)
+                return web.json_response({"token": token})
             if action == "active_viewers":
                 if not user.is_admin:
                     raise web.HTTPForbidden()

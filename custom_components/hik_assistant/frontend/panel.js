@@ -2302,11 +2302,17 @@ class HikAssistantPanel extends HTMLElement {
       if (!response.ok) return false;
       const blob = await response.blob();
       if (cancelled()) throw new DOMException("Navigation changed", "AbortError");
+      const session = await this.api("clip_watch", {clip:token});
+      if (cancelled()) {
+        this.api("watch_end", {token:session.token}).catch(() => {});
+        throw new DOMException("Navigation changed", "AbortError");
+      }
       this.showViewer("clip");
       this.viewCamera = {entry:this.entry.value, channel:Number(this.channel.value)};
       this.timelinePanel.hidden = true;
       if (this.stagePreview) this.stagePreview.hidden = true;
       this.clipUrl = URL.createObjectURL(blob);
+      this.token = session.token;
       this.video.hidden = false;
       this.video.controls = true;
       this.video.muted = true;
@@ -2316,6 +2322,10 @@ class HikAssistantPanel extends HTMLElement {
       this.video.src = this.clipUrl;
       this.badge.textContent = "● Event clip";
       this.stopViewing.hidden = false;
+      this.video.onplaying = () => this.reportPlayback(session.token, true);
+      this.video.onpause = () => this.reportPlayback(session.token, false);
+      this.video.onended = () => this.endWatch();
+      this.heartbeat = setInterval(() => this.reportPlayback(session.token, !this.video.paused), 10000);
       this.video.play()?.catch(() => {});
       return true;
     } catch (_) {

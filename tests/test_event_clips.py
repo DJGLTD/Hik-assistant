@@ -184,6 +184,37 @@ async def test_clip_selection_must_match_its_camera():
     assert (await explorer.ExplorerClipView(ex).get(request, token)).status == 200
 
 
+async def test_clip_watch_tracks_authorized_playback_only():
+    cache = event_clips.EventClips()
+    token = cache.put(b"\x00\x00\x00\x0cftypisom", "rec", 2, "2026-01-01T12:00:00Z")
+    ex = SimpleNamespace(clips=cache, data={"policy": {}}, watch=Mock(return_value="watch-token"))
+    user = SimpleNamespace(id="admin", is_admin=True)
+
+    class Request(dict):
+        remote = "192.0.2.1"
+        headers = {}
+        body = {"action": "clip_watch", "clip": token, "entry": "rec", "channel": 2}
+
+        async def json(self):
+            return self.body
+
+    request = Request({explorer.KEY_HASS_USER: user})
+    view = explorer.ExplorerView(ex)
+    response = await view.post(request)
+    assert response.status == 200
+    ex.watch.assert_called_once_with(user, "rec", 2, "playback", None, "Notification review",
+                                     "Event 2026-01-01T12:00:00+00:00", address="192.0.2.1")
+    ex.watch.reset_mock()
+    request.body = {**request.body, "channel": 3}
+    with pytest.raises(web.HTTPNotFound):
+        await view.post(request)
+    request.body = {**request.body, "channel": 2}
+    request[explorer.KEY_HASS_USER] = SimpleNamespace(id="guest", is_admin=False)
+    with pytest.raises(web.HTTPForbidden):
+        await view.post(request)
+    ex.watch.assert_not_called()
+
+
 @pytest.mark.parametrize(("audio", "audio_failure"), [(False, False), (True, False), (True, True)])
 async def test_capture_exports_decodable_video(monkeypatch, tmp_path, audio, audio_failure):
     """Exercise the export with synthetic footage and a mocked recorder."""

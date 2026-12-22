@@ -31,6 +31,7 @@ class Explorer(HomeAssistantView):
         today = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
         results = {
             "devices": {"devices": DEVICES, "user_id": "test"},
+            "clip_watch": {"token": "synthetic-clip-watch"},
             "events": {"result": [{"time": today, "type": "peopleDetection"}]},
             "viewer_events": {"result": [
                 {"time": (now - timedelta(minutes=minutes)).isoformat(), "type": kind, "source": source}
