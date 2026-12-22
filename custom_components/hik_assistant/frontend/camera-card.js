@@ -60,7 +60,8 @@ class HikAssistantCameraCard extends HTMLElement {
     const changed = this.userId !== hass.user?.id;
     this._hass = hass;
     this.userId = hass.user?.id;
-    if (this.nativePlayer) this.nativePlayer.stateObj = hass.states[this.nativeEntity];
+    const state = hass.states[this.nativeEntity];
+    if (this.nativePlayer && this.nativePlayer.stateObj !== state) this.nativePlayer.stateObj = state;
     if (changed) { this.clearPreview(); this.refresh(); }
   }
   connectedCallback() {

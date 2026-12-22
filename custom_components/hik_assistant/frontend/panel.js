@@ -7,7 +7,8 @@ class HikAssistantPanel extends HTMLElement {
   }
   set hass(value) {
     this._hass = value;
-    if (this.nativePlayer) this.nativePlayer.stateObj = value.states[this.nativeEntity];
+    const state = value?.states[this.nativeEntity];
+    if (this.nativePlayer && this.nativePlayer.stateObj !== state) this.nativePlayer.stateObj = state;
     for (const card of this.multiCards || []) card.hass = value;
     if (!this.initialized && value) {
       this.initialized = true;
@@ -856,6 +857,7 @@ class HikAssistantPanel extends HTMLElement {
     });
   }
   renderGrid() {
+    this.cancelTileLoads();
     this.tileObserver?.disconnect();
     for (const tile of this.tiles || []) if (tile.url) URL.revokeObjectURL(tile.url);
     this.grid.replaceChildren();
@@ -888,47 +890,79 @@ class HikAssistantPanel extends HTMLElement {
     if (window.IntersectionObserver) {
       const lookup = new WeakMap(this.tiles.map(tile => [tile.tile, tile]));
       this.tileObserver = new IntersectionObserver(entries => {
-        for (const entry of entries) if (entry.isIntersecting) {
+        for (const entry of entries) {
           const tile = lookup.get(entry.target);
-          if (tile && (!tile.loadedAt || Date.now() - tile.loadedAt >= 3600000)) this.queueTile(tile);
+          if (!tile) continue;
+          tile.nearViewport = entry.isIntersecting;
+          if (!entry.isIntersecting) tile.controller?.abort();
+          else if (!tile.loadedAt || Date.now() - tile.loadedAt >= 3600000) this.queueTile(tile);
         }
       }, {rootMargin:"150px"});
       for (const tile of this.tiles) this.tileObserver.observe(tile.tile);
     } else this.refreshTiles();
   }
+  setGridVisible(visible) {
+    if (!this.grid || this.grid.hidden === !visible) return;
+    this.grid.hidden = !visible;
+    if (!visible) this.cancelTileLoads();
+    else requestAnimationFrame(() => this.refreshTiles());
+  }
+  cancelTileLoads() {
+    for (const tile of this.tiles || []) tile.controller?.abort();
+    for (const tile of this.tileQueue || []) tile.pending = false;
+    this.tileQueue = [];
+  }
   refreshTiles() {
     if (document.hidden || this.grid.hidden) return;
     for (const tile of this.tiles || []) {
       const rect = tile.tile.getBoundingClientRect();
-      if (rect.bottom >= -150 && rect.top <= window.innerHeight + 150) this.queueTile(tile);
+      if (rect.bottom >= -150 && rect.top <= window.innerHeight + 150 &&
+          (!tile.loadedAt || Date.now() - tile.loadedAt >= 3600000)) this.queueTile(tile);
     }
   }
   queueTile(tile) {
-    if (!tile || tile.pending || !this.isConnected) return;
+    if (!tile || tile.pending || !this.isConnected || this.grid.hidden) return;
     tile.pending = true;
     (this.tileQueue ||= []).push(tile);
     const drain = () => {
       while ((this.tileActive || 0) < 4 && this.tileQueue.length && this.isConnected) {
         const next = this.tileQueue.shift();
+        if (!next.tile.isConnected || this.grid.hidden || next.nearViewport === false) {
+          next.pending = false;
+          continue;
+        }
         this.tileActive = (this.tileActive || 0) + 1;
-        this.loadTile(next).finally(() => { next.pending = false; this.tileActive--; drain(); });
+        this.loadTile(next).finally(() => {
+          next.pending = false; this.tileActive--; drain();
+          if (next.cancelled && next.nearViewport && !this.grid.hidden && next.tile.isConnected) {
+            next.cancelled = false;
+            this.queueTile(next);
+          }
+        });
       }
     };
     drain();
   }
   async loadTile(tile) {
     if (!tile.tile.isConnected) return;
+    tile.cancelled = false;
+    const controller = tile.controller = new AbortController();
     try {
-      const response = await this._hass.fetchWithAuth(`/api/hik_assistant/explorer/preview/${encodeURIComponent(tile.entry)}/${tile.channel}`);
+      const response = await this._hass.fetchWithAuth(`/api/hik_assistant/explorer/preview/${encodeURIComponent(tile.entry)}/${tile.channel}`, {signal:controller.signal});
       if (!response.ok) throw new Error();
       const blob = await response.blob();
-      if (!tile.tile.isConnected) return;
+      if (!tile.tile.isConnected || controller.signal.aborted) return;
       const url = URL.createObjectURL(blob);
       if (tile.url) URL.revokeObjectURL(tile.url);
       tile.url = url; tile.loadedAt = Date.now(); tile.img.src = url;
       const stamp = new Date(response.headers.get("X-Preview-Time"));
       tile.time.textContent = isNaN(stamp) ? "Preview" : stamp.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
-    } catch (_) { tile.time.textContent = "Preview unavailable"; }
+    } catch (_) {
+      if (!controller.signal.aborted) tile.time.textContent = "Preview unavailable";
+    } finally {
+      tile.cancelled = controller.signal.aborted;
+      if (tile.controller === controller) tile.controller = null;
+    }
   }
   revealImmersive(target) {
     if (this.immersiveTarget !== target) return;
@@ -970,7 +1004,7 @@ class HikAssistantPanel extends HTMLElement {
       this.multiView.replaceChildren();
       this.multiView.hidden = true;
     }
-    if (this.grid) this.grid.hidden = false;
+    this.setGridVisible(true);
   }
   async openMultiView(entry) {
     const device = this.devices?.find(d => d.id === entry);
@@ -982,7 +1016,7 @@ class HikAssistantPanel extends HTMLElement {
     await this.endWatch();
     if (generation !== this.multiGeneration) return;
     this.viewer.hidden = true;
-    this.grid.hidden = true;
+    this.setGridVisible(false);
     this.multiView.hidden = false;
     this.multiView.replaceChildren();
     this.el("h2", device.name + " · Live grid", this.multiView);
@@ -1075,7 +1109,7 @@ class HikAssistantPanel extends HTMLElement {
       .find(c => String(c.id) === this.channel.value);
     if (!camera) return;
     if (this.multiView && !this.multiView.hidden) this.closeMultiView();
-    this.grid.hidden = true; this.viewer.hidden = false;
+    this.setGridVisible(false); this.viewer.hidden = false;
     if (this.orientationMedia?.matches && !this.immersiveTarget) {
       this.autoImmersive = true;
       this.enterImmersive(this.viewer, false);
@@ -1145,11 +1179,12 @@ class HikAssistantPanel extends HTMLElement {
     clearInterval(this.accessEventTimer);
     this.historyObserver?.disconnect();
     this.viewerHistory = null;
-    await this.endWatch();
-    this.viewer.hidden = true; this.grid.hidden = false;
+    const cleanup = this.endWatch();
+    this.viewer.hidden = true; this.setGridVisible(true);
     if (this.stagePreview) this.stagePreview.hidden = true;
     this.stage.classList.remove("rotated"); this.ptzPanel.hidden = true;
     this.timelinePanel.hidden = true;
+    await cleanup;
   }
   async loadTimeline() {
     const entry = this.entry.value, channel = Number(this.channel.value);
@@ -1716,16 +1751,18 @@ class HikAssistantPanel extends HTMLElement {
     this.searchArea.hidden = this.activeTool !== "Smart Search";
     if (this.activeTool === "Smart Search") this.refreshRecorderPlateList?.().catch(() => {});
     this.results.hidden = this.activeTool !== "Smart Search" && this.activeTool !== "Playback";
-    if (navigate && this.grid) this.grid.hidden = !!this.activeTool;
+    if (navigate && this.grid) this.setGridVisible(!this.activeTool);
     if (navigate && !title) {
       if (!this.multiView.hidden) this.closeMultiView();
       if (!this.viewer.hidden) return this.closeViewer();
     }
     if (this.activeTool && !this.multiView.hidden) this.closeMultiView();
     if (this.activeTool && !this.viewer.hidden) {
-      return this.closeViewer().then(() => { if (this.activeTool) this.grid.hidden = true; });
+      const closing = this.closeViewer();
+      this.setGridVisible(false);
+      return closing;
     }
-    if (this.activeTool && this.grid) this.grid.hidden = true;
+    if (this.activeTool && this.grid) this.setGridVisible(false);
   }
   setSearchMode(mode) {
     this.searchMode = mode;
@@ -2556,8 +2593,11 @@ class HikAssistantPanel extends HTMLElement {
       const token = this.token;
       this.token = null;
       this.updatePlaybackControls();
-      await this.playbackReports?.catch(() => {});
-      await this.api("watch_end", {token}).catch(() => {});
+      // Release the recorder session in the background so navigation and the
+      // next stream can start while the previous request finishes.
+      const reports = this.playbackReports;
+      Promise.resolve(reports).catch(() => {})
+        .then(() => this.api("watch_end", {token})).catch(() => {});
     }
   }
   checkLiveEdge(token) {
@@ -3057,6 +3097,7 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this.cancelTileLoads();
     this.tileObserver?.disconnect();
     this.tileQueue = [];
     this.timelineResizeObserver?.disconnect();

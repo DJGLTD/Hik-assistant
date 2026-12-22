@@ -99,6 +99,10 @@ For legacy entries with native camera entities enabled, Home Assistant Repairs o
 
 The activity view shows the last playback position reported by the panel. Playback starts and buffered seeks record the selected time in the audit history. Position reports are approximate and update with the viewing heartbeat.
 
+Camera navigation cancels pending preview requests when the grid is hidden or a tile leaves the viewport. Returning to the grid reuses loaded previews and resumes visible requests. Stream sessions are released in the background so recorder cleanup does not delay navigation or the next player. Native camera players receive a state update only when their entity state changes.
+
+These changes reduce dashboard work and navigation waits. Recorder startup, stream negotiation and network latency still determine time to first video.
+
 Event thumbnails use the recorder's picture when available. When it is missing or cannot be retrieved, the integration attempts to decode a frame from the recording at the event time. This requires playback permission and a retained recording. Concurrent extraction is limited and recent results are cached.
 
 Incoming camera events without a supplied picture also queue a background recording-frame capture. Recent events retry while the recorder indexes footage. Successful images are retained with their camera and timestamp and can appear immediately in event history. Captures are bounded and cancelled when the recorder unloads. Images remain subject to playback permissions. If the recording is missing or capture capacity is exhausted, history can still try on demand.

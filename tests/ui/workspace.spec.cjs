@@ -2,6 +2,64 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("hidden grids cancel previews and release their request slots", async ({page}) => {
+  await configureFixture(page);
+  await page.goto("/hik-assistant");
+  await expect(page.getByRole("button", {name:"View North entrance live"})).toBeVisible();
+  const result = await page.locator("hik-assistant-panel").evaluate(async panel => {
+    const original = panel._hass;
+    let started = 0, aborted = 0;
+    panel._hass = Object.create(original);
+    panel._hass.fetchWithAuth = (_, {signal}) => new Promise((resolve, reject) => {
+      started++;
+      signal.addEventListener("abort", () => { aborted++; reject(new Error("aborted")); }, {once:true});
+    });
+    const nodes = Array.from({length:6}, () => {
+      const tile = document.createElement("button");
+      panel.shadowRoot.append(tile);
+      return {tile, img:document.createElement("img"), time:document.createElement("span"),
+        entry:"fixture", channel:1, nearViewport:true};
+    });
+    panel.cancelTileLoads();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const originalTiles = panel.tiles;
+    panel.tiles = nodes;
+    for (const tile of nodes) panel.queueTile(tile);
+    panel.setGridVisible(false);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const result = {started, aborted, active:panel.tileActive, queued:panel.tileQueue.length};
+    panel._hass = original;
+    panel.tiles = originalTiles;
+    for (const item of nodes) item.tile.remove();
+    panel.setGridVisible(true);
+    return result;
+  });
+  expect(result).toEqual({started:4, aborted:4, active:0, queued:0});
+});
+
+test("stream cleanup does not delay returning to cameras", async ({page}) => {
+  await configureFixture(page);
+  await page.goto("/hik-assistant");
+  await expect(page.getByRole("button", {name:"View North entrance live"})).toBeVisible();
+  const result = await page.locator("hik-assistant-panel").evaluate(async panel => {
+    const original = panel.api;
+    let release, requested = false;
+    panel.api = (action, ...args) => action === "watch_end"
+      ? (requested = true, new Promise(resolve => { release = resolve; }))
+      : original.call(panel, action, ...args);
+    panel.token = "synthetic-session";
+    panel.viewer.hidden = false;
+    panel.setGridVisible(false);
+    await panel.closeViewer();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const result = {visible:!panel.grid.hidden, requested};
+    release?.({});
+    panel.api = original;
+    return result;
+  });
+  expect(result).toEqual({visible:true, requested:true});
+});
+
 test("dashboard defers settings and reuses timeline layers while dragging", async ({page}) => {
   await configureFixture(page);
   await page.goto("/hik-assistant");
