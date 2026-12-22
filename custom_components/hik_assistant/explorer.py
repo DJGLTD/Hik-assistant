@@ -1369,7 +1369,9 @@ class Explorer:
 
     async def live_worker(self, entry, device, channel, stream, convert):
         """Share one live producer per recorder, channel and stream configuration."""
-        key = (entry.entry_id, channel, stream.id, bool(convert), bool(getattr(stream, "audio", False)))
+        # Some recorders omit Audio.enabled while still sending an audio track.
+        # Convert optional audio in that case so browser streams can play it.
+        key = (entry.entry_id, channel, stream.id, bool(convert), getattr(stream, "audio", None) is not False)
         generation = self.entry_generations.get(entry.entry_id, 0)
         lock = self.live_worker_locks.setdefault(key, asyncio.Lock())
         async with lock:
@@ -2072,7 +2074,7 @@ class ExplorerView(HomeAssistantView):
                                  address=policy_address(request))
                 return web.json_response({"entity_id": entity_id, "token": token,
                                           "quality": stream_quality(selected_stream),
-                                          "audio": bool(getattr(selected_stream, "audio", False)),
+                                          "audio": getattr(selected_stream, "audio", None),
                                           "hasSub": any(getattr(s, "type_id", None) == 2 and s.enabled for s in camera.streams)})
             if action == "live":
                 if not camera.streams:
@@ -2091,7 +2093,7 @@ class ExplorerView(HomeAssistantView):
                 ex.audit(user, action, entry.entry_id, channel)
                 ex.active[token]["low_latency"] = body.get("lowLatency") is True
                 return web.json_response({"url": ex.stream_url(token), "token": token,
-                                          "quality": stream_quality(stream), "audio": bool(getattr(stream, "audio", False)),
+                                          "quality": stream_quality(stream), "audio": getattr(stream, "audio", None),
                                           "hasSub": any(getattr(s, "type_id", None) == 2 and s.enabled for s in camera.streams)})
             if action == "viewer_events":
                 # Explicit windows allow the viewer to page through older history.

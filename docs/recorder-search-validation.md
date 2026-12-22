@@ -86,3 +86,11 @@ Assistant to the same timezone when the recorder omits its offset. Ambiguous or
 nonexistent daylight-saving times cannot be matched safely to a recording.
 Invalid or missing times do not trigger recorded-frame or clip extraction. ANPR
 history retains the receipt time with `time_source: received` in this case.
+
+## Audio metadata validation
+
+On the authorized test recorder, two streams advertised PCMU over RTSP and
+decoded successfully with nonzero audio levels. Their ISAPI channel responses
+contained audio codec information but omitted `Audio.enabled`. The integration
+now treats that flag as unknown and enables optional audio conversion for the
+compatibility player. Browser and Companion playback still require device testing.

@@ -369,6 +369,7 @@ class ISAPIClient:
             stream_info = (await self.request(GET, f"Streaming/channels/{stream_id}")).get("StreamingChannel")
             if not stream_info:
                 continue
+            audio_enabled = deep_get(stream_info, "Audio.enabled")
             streams.append(
                 CameraStreamInfo(
                     id=int(stream_info["id"]),
@@ -379,7 +380,7 @@ class ISAPIClient:
                     codec=deep_get(stream_info, "Video.videoCodecType"),
                     width=deep_get(stream_info, "Video.videoResolutionWidth", 0),
                     height=deep_get(stream_info, "Video.videoResolutionHeight", 0),
-                    audio=str_to_bool(deep_get(stream_info, "Audio.enabled", "false")),
+                    audio=str_to_bool(str(audio_enabled)) if audio_enabled is not None else None,
                 )
             )
         return streams

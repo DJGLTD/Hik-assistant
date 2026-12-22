@@ -1650,6 +1650,19 @@ async def test_live_workers_are_shared_until_last_viewer_leaves():
     assert not ex.live_workers and not ex.streams
 
 
+@pytest.mark.parametrize("audio,convert_audio", [(None, True), (True, True), (False, False)])
+async def test_live_worker_preserves_optional_audio(audio, convert_audio):
+    from types import SimpleNamespace
+
+    ex = explorer.Explorer.__new__(explorer.Explorer)
+    ex.entry_generations, ex.live_worker_locks, ex.live_workers = {}, {}, {}
+    ex.play = AsyncMock(return_value=Mock())
+    device = SimpleNamespace(async_stream_source=AsyncMock(return_value="source"))
+    await ex.live_worker(SimpleNamespace(entry_id="rec"), device, 1,
+                         SimpleNamespace(id=101, audio=audio), False)
+    ex.play.assert_awaited_once_with("source", transcode=False, audio=convert_audio)
+
+
 async def test_live_worker_opened_after_unload_is_closed():
     ex = explorer.Explorer.__new__(explorer.Explorer)
     ex.entry_generations, ex.live_worker_locks, ex.live_workers = {}, {}, {}
