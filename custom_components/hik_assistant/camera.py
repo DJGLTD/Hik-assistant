@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import httpx
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.core import HomeAssistant
@@ -109,7 +110,7 @@ class HikvisionCamera(Camera):
             image = await self.device.get_camera_image(self.stream_info, width, height)
             if image and image.startswith(b"\xff\xd8\xff"):
                 return image
-        except (OSError, TimeoutError):
+        except (OSError, TimeoutError, httpx.HTTPError):
             _LOGGER.debug("Snapshot request failed for %s", self.entity_id)
 
         # Some devices return an ISAPI error document instead of an image.
@@ -120,6 +121,6 @@ class HikvisionCamera(Camera):
                 image = await self.device.get_camera_image(self.stream_info, width, height)
                 if image and image.startswith(b"\xff\xd8\xff"):
                     return image
-            except (OSError, TimeoutError):
+            except (OSError, TimeoutError, httpx.HTTPError):
                 _LOGGER.debug("Alternate snapshot request failed for %s", self.entity_id)
-        return None
+        return await self.device.live_frames.frame(self.stream_info, self.channel_id, width)

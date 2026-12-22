@@ -1217,8 +1217,9 @@ class Explorer:
             if not camera or not camera.streams:
                 raise ValueError("Camera snapshot unavailable")
             stream = camera.streams[-1]
+            from .live_frames import preview_image
             async with self.preview_limit:
-                image = await asyncio.wait_for(device.get_camera_image(stream, 640, 360), 30)
+                image = await preview_image(device, stream, channel, 640, 360)
             if not image or not image.startswith(b"\xff\xd8") or len(image) > 8 * 1024 * 1024:
                 raise ValueError("Camera did not return a JPEG snapshot")
             stamp = datetime.now(UTC).isoformat()
@@ -1238,7 +1239,8 @@ class Explorer:
             camera = device.get_camera_by_id(channel)
             if not camera or not camera.streams:
                 raise ValueError("Camera unavailable")
-            image = await asyncio.wait_for(device.get_camera_image(camera.streams[-1], 1280, 720), 15)
+            from .live_frames import preview_image
+            image = await preview_image(device, camera.streams[-1], channel, 1280, 720)
             if not image or not image.startswith(b"\xff\xd8") or len(image) > 8 * 1024 * 1024:
                 raise ValueError("Invalid camera image")
             self.live_previews[key] = (monotonic(), image)

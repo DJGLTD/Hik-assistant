@@ -1,5 +1,7 @@
 # Hik Assist interface
 
+When camera JPEG endpoints fail, previews can recover a still from the authenticated live stream. Concurrent requests share extraction, with two FFmpeg workers at most and a short retry cooldown. This requires a working stream and Home Assistant FFmpeg. Hardware latency remains dependent on the recorder.
+
 The built-in WebRTC player starts signalling as soon as the authorized live session opens. The panel and camera cards skip the generic Home Assistant capability request for this player. The generic player still checks capabilities, and signalling failures retain the compatibility fallback. Actual startup time depends on the recorder and network.
 
 The panel uses Home Assistant's sidebar, authentication and theme variables. The interface remains a native custom element with a shadow root and uses the existing explorer API. Camera cards share the existing live player and permission checks.

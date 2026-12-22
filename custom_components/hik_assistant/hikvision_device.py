@@ -109,6 +109,8 @@ class HikvisionDevice(ISAPIClient):
 
         self.events_info: list[EventInfo] = []
         self.live_relays = {}
+        from .live_frames import LiveFrames
+        self.live_frames = LiveFrames(hass, self)
         self.registry_device_id = None
 
     async def async_stream_source(self, stream, channel=None):
@@ -162,6 +164,7 @@ class HikvisionDevice(ISAPIClient):
 
     async def async_close_relays(self):
         """Close local stream listeners on unload."""
+        await self.live_frames.close()
         await asyncio.gather(*(relay.close() for relay in self.live_relays.values()))
         self.live_relays.clear()
 
