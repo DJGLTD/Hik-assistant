@@ -209,8 +209,12 @@ class H264Decryptor:
         data = self.nal(data)[1:]
         result = []
         at = 0
-        for f, offset, end in parts:
-            count = min(end - offset - 2, len(data) - at)
+        for index, (f, offset, end) in enumerate(parts):
+            # Removing the wrapper header can leave the final fragment empty.
+            # Reserve one byte for each remaining RTP packet so sequence and
+            # end-of-unit flags stay intact even at a fragmentation boundary.
+            remaining_parts = len(parts) - index - 1
+            count = min(end - offset - 2, len(data) - at - remaining_parts)
             if count <= 0:
                 raise LiveError("Invalid encrypted H.264 fragmentation")
             payload = f[4 + offset : 4 + offset + 2] + data[at : at + count]

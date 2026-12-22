@@ -43,6 +43,22 @@ def test_hevc_vps_rejects_incorrect_verification_code():
         H265Decryptor("WRONG1").nal(wrapped)
 
 
+def test_h264_wrapper_removal_preserves_short_final_fragment():
+    plain = b"\x65" + bytes(range(1, 32))
+    cipher = Cipher(algorithms.AES(cipher_key("ABCDEF")), modes.ECB()).encryptor()  # noqa: S305
+    wrapped = cipher.update(plain) + cipher.finalize()
+    decoder = H264Decryptor("ABCDEF")
+    frames = []
+    for index, piece in enumerate((wrapped[:16], wrapped[16:31], wrapped[31:])):
+        flags = 5 | (128 if index == 0 else 0) | (64 if index == 2 else 0)
+        frames.extend(decoder.feed(interleaved(b"\x7c" + bytes([flags]) + piece,
+                                                index, encrypted=index == 0)))
+    payloads = [rtp_payload(frame) for frame in frames]
+    assert len(payloads) == 3
+    assert all(len(payload) > 2 for payload in payloads)
+    assert plain[:1] + b"".join(payload[2:] for payload in payloads) == plain
+
+
 @pytest.mark.parametrize("codec,encoder,decryptor", [
     ("h264", "libx264", H264Decryptor), ("hevc", "libx265", H265Decryptor),
 ])
