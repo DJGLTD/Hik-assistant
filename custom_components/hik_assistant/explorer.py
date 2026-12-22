@@ -2242,6 +2242,7 @@ class ExplorerView(HomeAssistantView):
                                      position=parse_time(body["eventTime"]) if body.get("eventTime") else playback_from)
                     return web.json_response({"url": ex.stream_url(token), "token": token,
                                               "playbackStart": playback_from.isoformat(),
+                                              "playbackEnd": end.isoformat(),
                                               "offset": max(0, (parse_time(body["eventTime"]) - playback_from).total_seconds())
                                               if body.get("eventTime") else 0})
                 for item in result:

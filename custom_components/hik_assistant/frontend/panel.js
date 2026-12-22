@@ -3399,6 +3399,7 @@ class HikAssistantPanel extends HTMLElement {
   async endWatch() {
     this.playbackOrigin = null;
     this.playbackBufferToken = null;
+    clearTimeout(this.playbackBoundaryTimer);
     this.liveAttempt = (this.liveAttempt || 0) + 1;
     clearInterval(this.liveEdgeTimer);
     clearInterval(this.heartbeat);
@@ -3410,7 +3411,7 @@ class HikAssistantPanel extends HTMLElement {
     }
     if (this.video) {
       this.video.hidden = false;
-      this.video.onplaying = this.video.onpause = this.video.onended = this.video.ontimeupdate = null;
+      this.video.onplaying = this.video.onpause = this.video.onended = this.video.ontimeupdate = this.video.onwaiting = null;
       this.video.pause();
       if (this.clipUrl) {
         this.video.controls = false;
@@ -3458,7 +3459,41 @@ class HikAssistantPanel extends HTMLElement {
       if (this.token === token) this.endWatch();
     });
   }
-  async watch({url, token, playbackStart, offset = 0}, kind = "live") {
+  async continuePlayback(token, playbackEnd) {
+    if (this.continuingPlayback === token) return;
+    const entry = this.entry.value, channel = Number(this.channel.value);
+    const generation = this.timelineSeekGeneration;
+    const end = Date.parse(playbackEnd);
+    const current = () => this.token === token && this.viewerKind === "playback" && !this.timelinePanel.hidden &&
+      this.entry.value === entry && Number(this.channel.value) === channel && this.timelineSeekGeneration === generation;
+    if (!current()) return;
+    this.continuingPlayback = token;
+    this.video.onended = null;
+    if (!Number.isFinite(end) || end >= Date.now() - 1000) {
+      await this.endWatch();
+      this.badge.textContent = "End of recording";
+      if (this.continuingPlayback === token) this.continuingPlayback = null;
+      return;
+    }
+    this.badge.textContent = "Loading next recording…";
+    try {
+      const stream = await this.api("play", {entry, channel, start:new Date(end).toISOString(),
+        end:new Date(Math.min(Date.now(), end + 3600000)).toISOString(), eventTime:new Date(end).toISOString()});
+      if (!current()) {
+        if (stream.token) await this.api("watch_end", {token:stream.token}).catch(() => {});
+        return;
+      }
+      await this.watch(stream, "playback");
+    } catch (_) {
+      if (current()) {
+        await this.endWatch();
+        this.badge.textContent = "End of recording · seek to another time";
+      }
+    } finally {
+      if (this.continuingPlayback === token) this.continuingPlayback = null;
+    }
+  }
+  async watch({url, token, playbackStart, playbackEnd, offset = 0}, kind = "live") {
     await this.endWatch();
     if (kind === "playback" && this.stagePreview) this.stagePreview.hidden = true;
     this.showViewer(kind);
@@ -3479,13 +3514,31 @@ class HikAssistantPanel extends HTMLElement {
     }
     this.stopViewing.hidden = false;
     this.video.onplaying = () => {
+      clearTimeout(this.playbackBoundaryTimer);
       if (kind === "playback") this.playbackBufferToken = token;
       this.reportPlayback(token, true);
     };
+    this.video.onwaiting = kind === "playback" && playbackEnd ? () => {
+      clearTimeout(this.playbackBoundaryTimer);
+      const remaining = Date.parse(playbackEnd) - (this.playbackOrigin + this.video.currentTime * 1000);
+      if (remaining >= 0 && remaining <= 2000) {
+        this.playbackBoundaryTimer = setTimeout(() => {
+          if (this.token === token && !this.video.paused && !this.video.seeking && !this.timelineDragging && !this.timelineSeeking)
+            void this.continuePlayback(token, playbackEnd);
+        }, 5000);
+      }
+    } : null;
     this.video.onpause = () => this.reportPlayback(token, false);
     this.video.ontimeupdate = kind === "playback" && playbackStart ? () => {
       if (this.timelineDragging || this.timelineSeeking) return;
       const moment = this.playbackOrigin + this.video.currentTime * 1000;
+      // Home Assistant's HLS playlists can remain live after the RTSP file ends.
+      // Advance near the requested boundary even if the browser never emits ended.
+      if (playbackEnd && !this.video.paused && !this.video.seeking &&
+          moment >= Date.parse(playbackEnd) - 250) {
+        void this.continuePlayback(token, playbackEnd);
+        return;
+      }
       const seconds = (moment - this.timelineStart) / 1000;
       if (!Number.isFinite(seconds) || seconds < 0 || seconds >= 86400) return;
       this.timelineSlider.value = Math.floor(seconds);
@@ -3496,7 +3549,8 @@ class HikAssistantPanel extends HTMLElement {
     } : null;
     this.badge.textContent = kind === "live" ? "Connecting" : "Playback";
     this.heartbeat = setInterval(() => this.reportPlayback(token, !this.video.paused), 10000);
-    this.video.onended = () => this.endWatch();
+    this.video.onended = kind === "playback" && playbackEnd
+      ? () => this.continuePlayback(token, playbackEnd) : () => this.endWatch();
     if (this.hls) this.hls.destroy();
     if (!window.Hls) {
       try {

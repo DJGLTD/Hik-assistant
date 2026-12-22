@@ -980,6 +980,39 @@ test("timeline adds recording pages without blocking the first track", async ({p
   await expect(page.getByText("Loading more recordings…")).toBeHidden();
 });
 
+test("playback continues at the next segment and releases abandoned sessions", async ({page}) => {
+  await openPanel(page);
+  await page.getByRole("button", {name:"View North entrance live"}).click();
+  await page.locator(".toolbar").getByRole("button", {name:"Playback", exact:true}).click();
+  const result = await page.locator("hik-assistant-panel").evaluate(async p => {
+    p.token = "current";
+    p.viewerKind = "playback";
+    p.timelinePanel.hidden = false;
+    const calls = [];
+    p.api = async (action, data) => {
+      calls.push({action, data});
+      if (action === "play") return {token:"next"};
+      return {};
+    };
+    p.watch = async stream => calls.push({action:"watch", token:stream.token});
+    const end = "2020-01-01T01:00:00.000Z";
+    await p.continuePlayback("current", end);
+    p.api = async (action, data) => {
+      calls.push({action, data});
+      if (action === "play") { p.token = "new-user-seek"; return {token:"abandoned"}; }
+      return {};
+    };
+    await p.continuePlayback("current", end);
+    p.token = "new-current";
+    await p.continuePlayback("new-current", end);
+    return calls;
+  });
+  expect(result[0].action).toBe("play");
+  expect(result[0].data.eventTime).toBe("2020-01-01T01:00:00.000Z");
+  expect(result[1]).toEqual({action:"watch", token:"next"});
+  expect(result[3]).toEqual({action:"watch_end", data:{token:"abandoned"}});
+});
+
 test("timeline indexes only events in the visible time range", async ({page}) => {
   await openPanel(page);
   const panel = page.locator("hik-assistant-panel");
