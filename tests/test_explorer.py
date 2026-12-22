@@ -1317,6 +1317,27 @@ async def test_plate_history_reports_channel_fallback(monkeypatch):
     assert device.request.await_args.args[1] == "Traffic/channels/2/vehicleDetect/plates"
 
 
+async def test_plate_history_initial_page_can_use_channel_fallback(monkeypatch):
+    monkeypatch.setattr(explorer, "recorder_plates", AsyncMock(side_effect=explorer.DeviceSearchError("denied")))
+    device = SimpleNamespace(request=AsyncMock(return_value="<Plates><Plate><plateNo>TEST</plateNo></Plate></Plates>"))
+    start = parse_time("2026-01-01T12:00:00Z")
+    rows, page, warning = await explorer.plate_history(device, 2, start, start.replace(minute=1), {"offset": 0})
+    assert rows == [{"plateNo": "TEST"}]
+    assert page is None and "channel history only" in warning
+
+
+async def test_plate_history_reports_vehicle_records_without_plate_numbers(monkeypatch):
+    monkeypatch.setattr(explorer, "json_request", AsyncMock(return_value={"EventSearchResult": {
+        "totalMatches": 2, "Targets": [
+            {"channel": 2, "vehicleMatchResult": {"plateNo": ""}},
+            {"channel": 2, "vehicleMatchResult": {"plateNo": "TEST"}},
+        ]}}))
+    start = parse_time("2026-01-01T12:00:00Z")
+    rows, page, warning = await explorer.plate_history(object(), 2, start, start.replace(minute=1))
+    assert [row["licensePlate"] for row in rows] == ["TEST"]
+    assert page is None and "without plate numbers" in warning
+
+
 async def test_plate_history_reports_both_sources_unavailable(monkeypatch):
     monkeypatch.setattr(explorer, "recorder_plates", AsyncMock(side_effect=explorer.DeviceSearchError("denied")))
     device = SimpleNamespace(request=AsyncMock(side_effect=OSError()))

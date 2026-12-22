@@ -78,6 +78,22 @@ checks the entire returned list after an import and does not retry uncertain wri
 Hikvision documents the recorder-wide GET and PUT workflow in its
 [ANPR integration guide](https://www.hikvisioneurope.com/eu/portal/portal/Technology%20Partner%20Program/02-Solutioins%20of%20Hikvision%20product%20integration/ANPR%20Camera%20Integration%20Solution%20for%207%20series.pdf).
 
+## ANPR history validation
+
+Run `python -m scripts.probe_anpr_history --host <origin> --username <user> --channel <number>`
+to check the same paged history used by the panel. Add `--discover` to check
+advertised channels or `--schema` for field names and counts. `--channel-history`
+checks the separate channel endpoint. The probe prompts for a password or reads
+`HIK_PROBE_PASSWORD` and does not print plates or images.
+
+The authorized recorder returned 47 vehicle records for one channel in the
+last day. All had empty plate numbers. The channel-history endpoint rejected
+the request on that channel. This verifies the index response shape, while a
+successful plate detection and image retrieval still require an ANPR-enabled
+source with captured plate data. The panel now explains when vehicle records
+contain no plate numbers and can try channel history when the initial index
+request fails.
+
 # Incoming event timestamps
 
 Alerts with an explicit UTC offset retain their device time. Offset-free timestamps

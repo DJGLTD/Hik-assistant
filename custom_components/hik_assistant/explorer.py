@@ -601,7 +601,7 @@ async def seek_description(device, target, language, selections):
     return text
 
 
-async def recorder_plates(device, channel, start, end, page=None):
+async def recorder_plates(device, channel, start, end, page=None, *, stats=None):
     """Search recorder event history using the web client's event API."""
     description = {
         "searchID": str(UUID(page["id"])) if page and page.get("id") else str(uuid4()),
@@ -627,6 +627,8 @@ async def recorder_plates(device, channel, start, end, page=None):
             vehicle = target.get("vehicleMatchResult") or {}
             plate = vehicle.get("plateNo")
             if not plate:
+                if stats is not None:
+                    stats["withoutPlate"] = stats.get("withoutPlate", 0) + 1
                 continue
             item = {"licensePlate": plate, "picTime": target.get("alarmStartTime") or target.get("startTime", ""),
                     "vehicleType": vehicle.get("vehicleType"), "vehicleColor": vehicle.get("vehicleColor")}
@@ -649,11 +651,15 @@ async def recorder_plates(device, channel, start, end, page=None):
 
 async def plate_history(device, channel, start, end, page=None):
     """Search the index, falling back to channel history when it is unavailable."""
+    stats = {}
     try:
-        rows, next_page = await recorder_plates(device, channel, start, end, page or {})
-        return rows, next_page, None
+        rows, next_page = await recorder_plates(device, channel, start, end, page or {}, stats=stats)
+        warning = ("The recorder returned vehicle detections without plate numbers. "
+                   "Check the camera's ANPR capture settings and plate recognition support."
+                   if stats.get("withoutPlate") else None)
+        return rows, next_page, warning
     except (httpx.HTTPError, DeviceSearchError, ValueError, KeyError, TypeError) as err:
-        if page:
+        if page and page.get("offset", 0):
             raise
         _LOGGER.debug("Recorder ANPR index unavailable (%s)", type(err).__name__)
     root = ET.Element("AfterTime", version="2.0", xmlns=NAMESPACE)
