@@ -3568,6 +3568,7 @@ class HikAssistantPanel extends HTMLElement {
         const select = (label, options, value) => {
           const wrapper = this.el("label", label, row);
           const field = this.el("select", undefined, wrapper);
+          field.setAttribute("aria-label", label);
           for (const [id, name] of options) this.el("option", name, field).value = id;
           if (value !== undefined) field.value = String(value);
           return field;
