@@ -1236,6 +1236,7 @@ class Explorer:
     def close_entry(self, entry):
         """Revoke viewing sessions for an unloaded recorder."""
         self.recorded_previews.close_entry(entry)
+        self.clips.close_entry(entry)
         for token, session in list(self.active.items()):
             if session["entry"] == entry:
                 del self.active[token]

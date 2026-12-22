@@ -15,6 +15,77 @@ import pytest
 from custom_components.hik_assistant import event_clips, explorer
 
 
+async def test_concurrent_clip_exports_share_work_and_survive_one_cancel(monkeypatch):
+    clips = event_clips.EventClips()
+    started, finish = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def capture(hass, device, channel, stamp):
+        calls.append((channel, stamp))
+        started.set()
+        await finish.wait()
+        return b"clip"
+
+    monkeypatch.setattr(clips, "_capture", capture)
+    device = SimpleNamespace(entry=SimpleNamespace(entry_id="rec"))
+    first = asyncio.create_task(clips.capture(None, device, 1, "2026-01-01T12:00:00Z"))
+    second = asyncio.create_task(clips.capture(None, device, 1, "2026-01-01T12:00:00+00:00"))
+    await asyncio.wait_for(started.wait(), 2)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    finish.set()
+    assert await second == b"clip"
+    assert calls == [(1, "2026-01-01T12:00:00+00:00")]
+    assert not clips.pending
+
+
+async def test_unloading_recorder_cancels_only_its_clip_exports(monkeypatch):
+    clips = event_clips.EventClips()
+    started = asyncio.Queue()
+
+    async def capture(hass, device, channel, stamp):
+        await started.put(device.entry.entry_id)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(clips, "_capture", capture)
+    devices = [SimpleNamespace(entry=SimpleNamespace(entry_id=name)) for name in ("a", "b")]
+    tasks = [asyncio.create_task(clips.capture(None, device, 1, "2026-01-01T12:00:00Z"))
+             for device in devices]
+    assert {await asyncio.wait_for(started.get(), 2) for _ in tasks} == {"a", "b"}
+    clips.close_entry("a")
+    with pytest.raises(asyncio.CancelledError):
+        await tasks[0]
+    assert not tasks[1].done()
+    clips.close_entry("b")
+    with pytest.raises(asyncio.CancelledError):
+        await tasks[1]
+    assert not clips.pending
+
+
+async def test_last_cancelled_waiter_stops_export(monkeypatch):
+    clips = event_clips.EventClips()
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def capture(*args):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(clips, "_capture", capture)
+    device = SimpleNamespace(entry=SimpleNamespace(entry_id="rec"))
+    waiter = asyncio.create_task(clips.capture(None, device, 1, "2026-01-01T12:00:00Z"))
+    await asyncio.wait_for(started.wait(), 2)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    await asyncio.wait_for(stopped.wait(), 2)
+    assert not clips.pending
+    assert not clips.waiters
+
+
 async def test_recent_clip_waits_for_recorder_index(monkeypatch):
     moment = datetime.now(UTC) - timedelta(seconds=2)
     raw = """<root><searchMatchItem><startTime>2020-01-01T00:00:00Z</startTime>
@@ -243,7 +314,7 @@ async def test_capture_exports_decodable_video(monkeypatch, tmp_path, audio, aud
     raw = """<root><searchMatchItem><startTime>2026-01-01T12:00:00Z</startTime>
     <endTime>2026-01-01T12:00:04Z</endTime><playbackURI>rtsp://nvr/Streaming/tracks/101</playbackURI>
     </searchMatchItem></root>"""
-    device = SimpleNamespace(request=AsyncMock(return_value=raw),
+    device = SimpleNamespace(entry=SimpleNamespace(entry_id="rec"), request=AsyncMock(return_value=raw),
         async_playback_source=AsyncMock(return_value=(str(source), relay)),
         device_info=SimpleNamespace(ip_address="192.0.2.1"), rtsp_port_forced=554,
         username="test", password="test")

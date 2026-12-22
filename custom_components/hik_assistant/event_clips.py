@@ -92,6 +92,8 @@ class EventClips:
     def __init__(self, store=None):
         self.entries = OrderedDict()
         self.exports = asyncio.Semaphore(2)
+        self.pending = {}
+        self.waiters = {}
         self.store = store
         self.views = OrderedDict()
 
@@ -173,6 +175,52 @@ class EventClips:
         return previous is None or now - previous > 60
 
     async def capture(self, hass, device, channel, stamp):
+        """Share an in-flight export for identical camera timestamps."""
+        normalized = clip_stamp(stamp)
+        if not normalized:
+            raise ValueError("Invalid event timestamp")
+        key = (device.entry.entry_id, int(channel), normalized)
+        task = self.pending.get(key)
+        if task is None:
+            if len(self.pending) >= MAX_ITEMS:
+                return None
+            async def bounded_capture():
+                async with asyncio.timeout(60):
+                    return await self._capture(hass, device, channel, normalized)
+
+            task = asyncio.create_task(bounded_capture())
+            self.pending[key] = task
+
+            def finished(done):
+                if self.pending.get(key) is done:
+                    self.pending.pop(key, None)
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(finished)
+        # One notification timing out must not cancel another's shared export.
+        self.waiters[task] = self.waiters.get(task, 0) + 1
+        try:
+            return await asyncio.shield(task)
+        finally:
+            count = self.waiters[task] - 1
+            if count:
+                self.waiters[task] = count
+            else:
+                self.waiters.pop(task)
+                if not task.done():
+                    if self.pending.get(key) is task:
+                        self.pending.pop(key)
+                    task.cancel()
+
+    def close_entry(self, entry_id):
+        """Cancel exports belonging to an unloaded recorder."""
+        for key, task in list(self.pending.items()):
+            if key[0] == entry_id:
+                task.cancel()
+                self.pending.pop(key, None)
+
+    async def _capture(self, hass, device, channel, stamp):
         """Export a short recording around the event using the playback relay."""
         from homeassistant.setup import async_setup_component
         from homeassistant.components.ffmpeg import get_ffmpeg_manager
