@@ -114,6 +114,14 @@ def notification_identity(entry, channel, event, stamp):
     return group, f"{group}-{sha256(identity.encode()).hexdigest()[:20]}"
 
 
+def notification_cooldown_key(channel, event):
+    """Keep different paired doors and access event types independent."""
+    key = (channel, str(event.get("event_id", "")), event.get("detection_target"))
+    if event.get("event_id") == "access":
+        return (*key, event.get("access_device_id"), event.get("event_label"))
+    return key
+
+
 def setup_presence(hass, entry, device):
     """Subscribe once per entry and remove the listener on unload."""
     last_sent = {}
@@ -133,7 +141,7 @@ def setup_presence(hass, entry, device):
             return
         cooldown = max(0, min(3600, int(options.get("notification_cooldown", 30))))
         now = monotonic()
-        event_key = (channel, event_id, event.data.get("detection_target"))
+        event_key = notification_cooldown_key(channel, event.data)
         recipients = [service for service in services
                       if now - last_sent.get((*event_key, service), float("-inf")) >= cooldown]
         if not recipients:

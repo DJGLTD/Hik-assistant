@@ -40,13 +40,12 @@ No recorder settings or plate lists were changed during these checks.
 
 ## Face-picture search
 
-The face search now requests a model from the recorder before submitting a
-model-data search. It rejects ambiguous or missing targets. The local tests
-cover both URL and multipart request paths. The test recorder returned HTTP 403
-for face-analysis capabilities and had no indexed face image in the checked
-interval, so successful hardware modelling and matching remain unverified.
-The diagnostic can be run with `--mode face-check`. It reports status without
-printing images or model data.
+Face search submits the picture directly through the recorder web client's
+`searchByPic` workflow. Local tests cover URL and multipart requests. The test
+recorder returned HTTP 403 for the earlier face-analysis capability check and
+had no indexed face image in the checked interval. Successful hardware matching
+remains unverified. Run `--mode face-check` to search an indexed face image.
+The diagnostic reports status without printing images or model data.
 
 # Recorder plate-list validation
 

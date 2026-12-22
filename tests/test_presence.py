@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from custom_components.hik_assistant.presence import (
-    all_away, notification_event_frame, notification_identity, notification_recorded_image, notification_services,
+    all_away, notification_cooldown_key, notification_event_frame, notification_identity, notification_recorded_image, notification_services,
     recorded_event_image, setup_presence,
 )
 
@@ -39,6 +39,15 @@ def test_notification_identity_preserves_individual_event_links():
     assert notification_identity("entry", 1, {"event_id": "person"}, "2026-01-01T12:00:00Z")[1] != tag
     assert notification_identity("entry", 1, {"access_event_id": "a"}, "same")[1] != notification_identity(
         "entry", 1, {"access_event_id": "b"}, "same")[1]
+
+
+def test_access_notification_cooldown_is_per_device_and_event_type():
+    event = {"event_id": "access", "access_device_id": "gate", "event_label": "Opened"}
+    key = notification_cooldown_key(1, event)
+    assert key == notification_cooldown_key(1, {**event, "access_event_id": "another"})
+    assert key != notification_cooldown_key(1, {**event, "access_device_id": "door"})
+    assert key != notification_cooldown_key(1, {**event, "event_label": "Denied"})
+    assert notification_cooldown_key(1, {"event_id": "motion"}) == (1, "motion", None)
 
 
 async def test_access_notification_shares_paired_frame_capture(monkeypatch):

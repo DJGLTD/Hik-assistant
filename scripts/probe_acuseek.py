@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from custom_components.hik_assistant.explorer import (
-    DeviceSearchError, face_picture_model, indexed_events, picture_search, recorder_picture, text_search,
+    DeviceSearchError, indexed_events, picture_search, recorder_picture, text_search,
 )
 
 
@@ -37,10 +37,6 @@ async def probe(args, password):
         }
         try:
             async with asyncio.timeout(args.timeout):
-                if args.mode == "face-check":
-                    response = await client.get(device.get_isapi_url("SDT/Face/pictureAnalysis/capabilities?format=json"),
-                                                auth=device._auth_method)
-                    print(f"Face analysis capability HTTP status: {response.status_code}")
                 if args.mode in ("picture", "image-check", "model-check", "face-check"):
                     events = await indexed_events(device, args.channel, end - timedelta(minutes=args.minutes), end)
                     if args.mode == "face-check":
@@ -48,12 +44,10 @@ async def probe(args, password):
                         if not face:
                             print("No indexed face image found in the requested interval.")
                             return 1
-                        path = face["image"]["filePath"]
-                        if not (path.startswith("/ISAPI/") or path == "/picture" or path.startswith("/picture?") or path.startswith("/picture/")):
-                            print("Unsupported indexed image path.")
-                            return 1
-                        await face_picture_model(device, None, device.host + path, {})
-                        print("Face modelling succeeded. No search or configuration change was submitted.")
+                        result = await picture_search(device, {
+                            "target": {"type": "face"}, "path": face["image"]["filePath"],
+                        }, [args.channel], end - timedelta(minutes=args.minutes), end)
+                        print(f"Face search completed. Matches: {result.get('totalMatches', 'unknown')}")
                         return 0
                     event = next((item for item in events if item.get("targetType") and item.get("image")), None)
                     if not event:
