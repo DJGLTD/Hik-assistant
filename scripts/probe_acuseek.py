@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from custom_components.hik_assistant.explorer import (
-    DeviceSearchError, indexed_events, picture_search, recorder_picture, text_search,
+    DeviceSearchError, indexed_events, picture_search, recorder_picture, seek_capabilities, text_search,
 )
 
 
@@ -52,6 +52,11 @@ async def probe(args, password):
         }
         try:
             async with asyncio.timeout(args.timeout):
+                if args.mode == "status":
+                    status = await seek_capabilities(device, args.channel, overview=True)
+                    print(f"Consent: {status['consent']}; linked camera engines: {len(status['engines'] or [])}")
+                    print(f"Recorder engines: {status['engineOverview']}")
+                    return 0
                 if args.mode == "human-capabilities":
                     response = await client.get(device.get_isapi_url("Intelligent/humanRecognition/capabilities?format=json"),
                                                 auth=device._auth_method)
@@ -148,7 +153,7 @@ def main():
     parser.add_argument("--host", required=True, help="Recorder origin, including http:// or https://")
     parser.add_argument("--username", required=True)
     parser.add_argument("--channel", type=int, required=True)
-    parser.add_argument("--mode", choices=("text", "picture", "image-check", "model-check", "face-check", "human-check",
+    parser.add_argument("--mode", choices=("text", "picture", "image-check", "model-check", "face-check", "human-check", "status",
                                            "human-capabilities"), default="text")
     parser.add_argument("--minutes", type=int, default=60)
     parser.add_argument("--timeout", type=int, default=90)

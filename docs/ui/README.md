@@ -204,3 +204,6 @@ Search activity includes the target type and similarity threshold. Image searche
 Smart Search offers indexed event browsing in AcuSeek mode when description search is unavailable. The event-type filter matches recorder event labels, such as motion or vehicle, for the first selected camera and date range. Browsing requires playback permission and supports subsequent result pages. Description search continues to use the recorder's AcuSeek model.
 
 Synthetic interface renders are available for [desktop](screenshots/indexed-events-desktop.png) and [mobile](screenshots/indexed-events-mobile.png).
+
+The recorder search status displays engine states and linked channel counts.
+Synthetic status renders are available for [desktop](screenshots/acuseek-engine-status-desktop.png) and [mobile](screenshots/acuseek-engine-status-mobile.png).

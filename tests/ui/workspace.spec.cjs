@@ -311,12 +311,13 @@ test("repeated event loads share work and navigation cancels stale requests", as
   expect(result).toEqual({calls:1, shared:true, cancelled:true});
 });
 
-test("AcuSeek status shows the caller's last recorder failure", async ({page}) => {
+test("AcuSeek status shows the caller's last recorder failure", async ({page}, info) => {
   await configureFixture(page);
   await page.route("**/api/hik_assistant/explorer", route => {
     if (route.request().postDataJSON()?.action !== "seek_status") return route.continue();
     return route.fulfill({json:{version:"V10.20.10", consent:"authorized", maxChannels:32, maxText:256,
       languages:["English"], engines:[{mode:"openSearch", state:"analyzing"}], channelReported:false,
+      engineOverview:[{mode:"openSearch", state:"analyzing", linkedChannels:0}],
       lastSearch:{time:"2026-12-21T12:00:00Z", status:"failed", message:"Recorder model unavailable."}}});
   });
   await page.goto("/hik-assistant");
@@ -325,6 +326,11 @@ test("AcuSeek status shows the caller's last recorder failure", async ({page}) =
   await page.getByRole("button", {name:"AcuSeek status"}).click();
   await expect(page.getByRole("status").filter({hasText:"Your last search: failed"})).toContainText("absent from recorder's text-search channel list");
   await expect(page.getByRole("status").filter({hasText:"Your last search: failed"})).toContainText("Recorder model unavailable.");
+  await expect(page.getByRole("status").filter({hasText:"Your last search: failed"})).toContainText("No channels are linked");
+  if (process.env.CAPTURE_UI === "1" && info.project.name !== "tablet") {
+    await page.getByRole("status").filter({hasText:"Your last search: failed"}).scrollIntoViewIfNeeded();
+    await page.screenshot({path:path.join("docs/ui/screenshots", `acuseek-engine-status-${info.project.name}.png`)});
+  }
 });
 
 test("event refresh preserves existing rows while inserting new events", async ({page}) => {

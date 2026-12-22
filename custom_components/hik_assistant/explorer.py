@@ -382,7 +382,23 @@ def analysis_engine_states(raw, channel):
     return states
 
 
-async def analysis_engines(device, channel):
+def analysis_engine_overview(raw):
+    """Summarize recorder-wide engine assignments without exposing device identifiers."""
+    root = ET.fromstring(raw)
+    result = []
+    for engine in root.iter():
+        if engine.tag.rsplit("}", 1)[-1] != "AnalysisEngine":
+            continue
+        fields = {node.tag.rsplit("}", 1)[-1]: node.text for node in engine if len(node) == 0}
+        safe = lambda value: value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,48}", value) else None
+        channels = {node.text for info in engine.iter() if info.tag.rsplit("}", 1)[-1] == "ChannelInfo"
+                    for node in info if node.tag.rsplit("}", 1)[-1] == "id" and node.text}
+        result.append({"mode": safe(fields.get("mode")), "state": safe(fields.get("state")),
+                       "linkedChannels": len(channels)})
+    return result
+
+
+async def analysis_engines(device, channel, *, overview=False):
     """Read the NVR's reported analysis engines for a channel."""
     if not device._auth_method:
         await device._detect_auth_method()
@@ -390,9 +406,10 @@ async def analysis_engines(device, channel):
         response = await device._session.get(device.get_isapi_url("Intelligent/analysisEngines"),
             auth=device._auth_method, timeout=15, follow_redirects=False)
         response.raise_for_status()
-        return analysis_engine_states(response.content, channel)
+        states = analysis_engine_states(response.content, channel)
+        return {"engines": states, "engineOverview": analysis_engine_overview(response.content)} if overview else states
     except (httpx.HTTPError, ValueError, ET.ParseError):
-        return None
+        return {"engines": None, "engineOverview": None} if overview else None
 
 
 async def stream_diagnostics(device, entry, camera):
@@ -460,7 +477,7 @@ async def cached_seek_limits(explorer, entry_id, device):
     return limits
 
 
-async def seek_capabilities(device, channel):
+async def seek_capabilities(device, channel, *, overview=False):
     """Read the recorder's AcuSeek limits and consent state without changing them."""
     if not device._auth_method:
         await device._detect_auth_method()
@@ -473,7 +490,7 @@ async def seek_capabilities(device, channel):
         get("ContentMgmt/AsynSearchByTextTask/capabilities"),
         get("System/InformedConsentMgr/AcuSeekAuthorizeParam"),
         get("Intelligent/AcuSeek/AcuSeekInfo"),
-        analysis_engines(device, channel),
+        analysis_engines(device, channel, overview=overview),
         return_exceptions=True,
     )
     if isinstance(cap, BaseException):
@@ -484,11 +501,12 @@ async def seek_capabilities(device, channel):
     if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", version):
         version = None
     if isinstance(engines, BaseException):
-        engines = None
+        engines = {"engines": None, "engineOverview": None} if overview else None
+    engine_status = engines if overview else {"engines": engines}
     return {"consent": state, "version": version, "languages": limits.get("language", {}).get("@opt", []),
             "types": limits.get("type", {}).get("@opt", []),
             "maxChannels": limits.get("channelList", {}).get("@max", 32),
-            "maxText": limits.get("text", {}).get("@max", 256), "engines": engines}
+            "maxText": limits.get("text", {}).get("@max", 256), **engine_status}
 
 
 async def seek_text_channels(device):
@@ -1910,7 +1928,7 @@ class ExplorerView(HomeAssistantView):
                     raise web.HTTPForbidden()
                 return web.json_response(await stream_diagnostics(device, entry, camera))
             if action == "seek_status":
-                status, report = await asyncio.gather(seek_capabilities(device, channel),
+                status, report = await asyncio.gather(seek_capabilities(device, channel, overview=True),
                                                       cached_seek_channels(ex, entry.entry_id, device))
                 status["textSearchEnabled"] = report["enabled"] if report else None
                 status["channelReported"] = (channel in report["channels"]
@@ -1920,7 +1938,7 @@ class ExplorerView(HomeAssistantView):
             if action == "seek_limits":
                 return web.json_response(await cached_seek_limits(ex, entry.entry_id, device))
             if action == "search_status":
-                return web.json_response({"engines": await analysis_engines(device, channel)})
+                return web.json_response(await analysis_engines(device, channel, overview=True))
             if action == "seek_examples":
                 return web.json_response({"examples": await seek_examples(device, body.get("language", "English"))})
             if action == "seek_attributes":

@@ -2410,6 +2410,16 @@ class HikAssistantPanel extends HTMLElement {
         else this.loadSeekExamples();
       }
     }
+    if (first?.engineOverview?.length) {
+      const summary = first.engineOverview.map(engine => {
+        const mode = engine.mode === "openSearch" ? "AcuSeek / open search" : (engine.mode || "Unknown mode");
+        return mode + " (" + (engine.state || "unknown") + ", " + engine.linkedChannels + " linked channels)";
+      });
+      lines.unshift("Recorder engines: " + summary.join(", "));
+      if (first.engineOverview.some(engine => engine.mode === "openSearch" && engine.linkedChannels === 0)) {
+        lines.push("Check Event Center → Engine Settings → AcuSeek on the recorder. No channels are linked to its open-search engine.");
+      }
+    }
     this.seekStatus.textContent = lines.join("\n");
   }
   range() {

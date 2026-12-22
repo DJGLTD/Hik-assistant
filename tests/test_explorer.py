@@ -621,6 +621,18 @@ def test_engine_states_are_scoped_to_channel():
     assert explorer.analysis_engine_states(raw, 2) == []
 
 
+def test_engine_overview_reports_unlinked_search_engine():
+    raw = b"<AnalysisEngineList><AnalysisEngine><mode>openSearch</mode><state>analyzing</state>" \
+          b"</AnalysisEngine><AnalysisEngine><mode>VMDHumanVehicle</mode><state>analyzing</state>" \
+          b"<ChannelInfoList><ChannelInfo><id>1</id></ChannelInfo><ChannelInfo><id>1</id></ChannelInfo>" \
+          b"</ChannelInfoList></AnalysisEngine></AnalysisEngineList>"
+    assert explorer.analysis_engine_overview(raw) == [
+        {"mode": "openSearch", "state": "analyzing", "linkedChannels": 0},
+        {"mode": "VMDHumanVehicle", "state": "analyzing", "linkedChannels": 1},
+    ]
+    assert explorer.analysis_engine_states(raw, 1) == [{"mode": "VMDHumanVehicle", "state": "analyzing"}]
+
+
 async def test_analysis_engines_unavailable_is_distinct_from_unassigned():
     async def handler(request):
         if request.url.host == "offline":

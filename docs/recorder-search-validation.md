@@ -122,3 +122,15 @@ On the authorized test recorder, one clear channel decoded 90 live and 90 record
 Run `python -m scripts.probe_event_media --host <origin> --username <user> --channel <number>` with the integration dependencies and FFmpeg installed. The probe prompts for the password or reads `HIK_PROBE_PASSWORD`. It selects an indexed recording and exercises the integration's frame and notification clip extraction. It reports byte counts without retaining footage. Use `--encrypted` to prompt for a stream verification code.
 
 On the authorized recorder, a clear channel produced a 97,692-byte JPEG and a 2,167,319-byte bitrate-limited MP4. The probe used a recording timestamp selected from the index, not an actual alarm. Push delivery and encrypted event media remain unverified on hardware.
+
+## Recorder search engine assignments
+
+The authorized recorder reported an analyzing open-search engine with zero linked
+channels and a separate motion/person/vehicle engine with one linked channel.
+The recorder's Event Center showed AcuSeek unchecked and AcuSearch unavailable.
+The panel displays the reported engine assignments alongside the selected
+camera's search status. These reports alone cannot establish feature availability.
+
+An administrator can review Event Center → Engine Settings on the recorder.
+Changing engine assignments can interrupt an existing analysis task or consume
+limited resources. No recorder settings were changed during this check.
