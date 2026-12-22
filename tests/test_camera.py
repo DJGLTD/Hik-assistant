@@ -152,14 +152,19 @@ async def test_native_h264_camera_converts_optional_audio(hass, init_integration
     entity = get_camera_from_entity_id(hass, "camera.hik_assistant_ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101")
     monkeypatch.setattr(entity, "stream_info", SimpleNamespace(codec="H.264", audio=audio))
     monkeypatch.setattr(entity.device, "async_stream_source", AsyncMock(return_value="rtsp://127.0.0.1/test"))
-    monkeypatch.setattr("homeassistant.setup.async_setup_component", AsyncMock(return_value=True))
-    monkeypatch.setitem(sys.modules, "homeassistant.components.ffmpeg", SimpleNamespace(
-        get_ffmpeg_manager=MagicMock(return_value=SimpleNamespace(binary="ffmpeg"))))
+    def setup_ffmpeg(*args):
+        monkeypatch.setitem(sys.modules, "homeassistant.components.ffmpeg", SimpleNamespace(
+            get_ffmpeg_manager=MagicMock(return_value=SimpleNamespace(binary="ffmpeg"))))
+        return True
+
+    setup = AsyncMock(side_effect=setup_ffmpeg)
+    monkeypatch.setattr("homeassistant.setup.async_setup_component", setup)
     converter = SimpleNamespace(start=AsyncMock(return_value="http://127.0.0.1/converted"), close=AsyncMock())
     factory = MagicMock(return_value=converter)
     monkeypatch.setattr("custom_components.hik_assistant.transcode.TranscodeRelay", factory)
     assert await entity.stream_source() == "http://127.0.0.1/converted"
     assert await entity.stream_source() == "http://127.0.0.1/converted"
+    setup.assert_awaited_once_with(hass, "ffmpeg", {})
     factory.assert_called_once_with("ffmpeg", "rtsp://127.0.0.1/test", copy_video=True)
 
 

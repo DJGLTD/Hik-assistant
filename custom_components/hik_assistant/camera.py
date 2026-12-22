@@ -80,12 +80,13 @@ class HikvisionCamera(Camera):
             if not transcode and not may_have_audio(self.stream_info):
                 return source
             if self._native_converter is None:
-                from homeassistant.components.ffmpeg import get_ffmpeg_manager
                 from homeassistant.setup import async_setup_component
                 from .transcode import TranscodeRelay
 
                 if not await async_setup_component(self.hass, "ffmpeg", {}):
                     return None
+                from homeassistant.components.ffmpeg import get_ffmpeg_manager
+
                 converter = TranscodeRelay(
                     get_ffmpeg_manager(self.hass).binary,
                     source,
