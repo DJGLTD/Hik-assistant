@@ -1091,7 +1091,8 @@ async def test_camera_access_setting_is_admin_only_and_preserves_options():
                             options={"verification_code": "example"})
     update = Mock()
     ex = SimpleNamespace(hass=SimpleNamespace(config_entries=SimpleNamespace(
-        async_get_entry=lambda key: entry if key == "rec" else None, async_update_entry=update)), audit=Mock())
+        async_get_entry=lambda key: entry if key == "rec" else None, async_update_entry=update)),
+        data={"policy": {}}, audit=Mock())
 
     class Request(dict):
         async def json(self):
@@ -1106,6 +1107,40 @@ async def test_camera_access_setting_is_admin_only_and_preserves_options():
     assert response.status == 200
     update.assert_called_once_with(entry, options={"verification_code": "example", "panel_only": True})
     ex.audit.assert_called_once()
+
+
+async def test_access_enforcement_requires_confirmation_and_blocks_restore():
+    from aiohttp import web
+    from homeassistant.components.http.const import KEY_HASS_USER
+
+    entry = SimpleNamespace(entry_id="rec", domain=explorer.DOMAIN, runtime_data=object(),
+                            options={"verification_code": "example"})
+    update = Mock()
+    entries = SimpleNamespace(async_entries=lambda _: [entry], async_get_entry=lambda _: entry,
+                              async_update_entry=update)
+    ex = SimpleNamespace(hass=SimpleNamespace(config_entries=entries), data={"policy": {}},
+                         recheck_sessions=Mock(), audit=Mock())
+    class Request(dict):
+        def __init__(self, body):
+            super().__init__({KEY_HASS_USER: SimpleNamespace(is_admin=True)})
+            self.body = body
+
+        async def json(self):
+            return self.body
+
+    view = explorer.ExplorerView(ex)
+    policy = {"enforce_panel_only": True}
+    with pytest.raises(web.HTTPConflict):
+        await view.post(Request({"action": "save_policy", "policy": policy}))
+    update.assert_not_called()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("homeassistant.helpers.dispatcher.async_dispatcher_send", Mock())
+        response = await view.post(Request({"action": "save_policy", "policy": policy,
+                                            "restrict_recorders": ["rec"]}))
+    assert response.status == 200
+    update.assert_called_once_with(entry, options={"verification_code": "example", "panel_only": True})
+    with pytest.raises(web.HTTPConflict):
+        await view.post(Request({"action": "set_camera_access", "recorder": "rec", "panel_only": False}))
 
 
 def test_notification_selects_recording_containing_event():

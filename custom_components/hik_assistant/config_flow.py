@@ -19,7 +19,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, CONF_VERIFY_SSL
 from homeassistant.helpers import selector
 
-from . import HikvisionConfigEntry
+from . import HikvisionConfigEntry, access_enforced
 from .const import (
     CONF_ALARM_SERVER_HOST,
     CONF_SET_ALARM_SERVER,
@@ -130,6 +130,8 @@ class HikOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input=None):
         errors = {}
         if user_input is not None:
+            if not user_input.get("panel_only", False) and await access_enforced(self.hass):
+                errors["base"] = "access_enforced"
             configure = user_input.pop("configure_camera_codes", False)
             from .presence import notification_services
             selected = user_input.get("notify_services", [])

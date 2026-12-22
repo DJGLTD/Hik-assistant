@@ -53,7 +53,8 @@
     "error": {
       "no_cameras": "No cameras are available.",
       "code_required": "Enter a verification code.",
-      "invalid_notify_service": "Enter valid notify service names."
+      "invalid_notify_service": "Enter valid notify service names.",
+      "access_enforced": "Hik Assistant access enforcement requires restricted camera entities."
     }
   }
 }

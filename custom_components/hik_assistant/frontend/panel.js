@@ -321,10 +321,10 @@ class HikAssistantPanel extends HTMLElement {
       .timeline-actions { display:grid; align-items:stretch; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px;
         width:min(100%,360px); margin:12px auto 0 }
       .timeline-actions button { display:flex; align-items:center; justify-content:center; gap:4px;
-        min-height:44px; min-width:0; margin:0; padding:5px 3px; white-space:nowrap }
+        min-height:48px; min-width:0; margin:0; padding:5px 3px; white-space:nowrap }
       .timeline-actions .hik-icon { width:19px; height:19px }
-      .timeline-actions .timeline-play { flex-direction:column; gap:1px; min-height:48px }
-      .timeline-actions .timeline-play span { display:block; font-size:11px; line-height:1.1 }
+      .timeline-actions .timeline-play { gap:5px }
+      .timeline-actions .timeline-play span { font-size:13px; line-height:1.1 }
       .timeline-actions .timeline-play { background:var(--hik-accent); color:var(--text-primary-color,#fff); border-color:transparent }
       .timeline-actions .timeline-play .hik-icon { width:22px; height:22px }
       .timeline-actions .timeline-speed { font-weight:650; font-variant-numeric:tabular-nums }
@@ -333,6 +333,8 @@ class HikAssistantPanel extends HTMLElement {
       .plate-list label { display:flex; flex-direction:column; gap:5px; margin:8px 0; max-width:360px }
       .plate-list > select { display:block; margin:8px 0; width:min(100%,360px) }
       .plate-list-results { display:grid; gap:5px; margin-top:12px; max-width:540px }
+      .camera-access > label { display:flex; flex-direction:row; align-items:center; justify-content:flex-start; gap:10px }
+      .camera-access > label input[type=checkbox] { width:20px; height:20px; margin:0; flex:none }
       .plate-list-results p { margin:4px 0; color:var(--hik-muted); font-size:14px }
       .plate-list-results button { margin:0; text-align:left; overflow-wrap:anywhere }
       .timeline-hint { display:block; font-size:12px; color:var(--hik-muted); text-align:center; margin:6px 0 }
@@ -2583,15 +2585,23 @@ class HikAssistantPanel extends HTMLElement {
     editor.rows = 10;
     const cameraAccess = this.el("div", undefined, section);
     cameraAccess.className = "camera-access";
+    let enforceAccess, accessRecorders = [];
     this.button(section, "Load settings and activity", async () => {
       const data = await this.api("settings");
       editor.value = JSON.stringify(data.policy, null, 2);
       cameraAccess.replaceChildren();
       this.el("h3", "Camera access enforcement", cameraAccess);
       this.el("p", "Restricted mode removes standard Hik Assistant camera and image entities after the recorder integration reloads. Use the Hik Assistant camera card and sidebar for policy-controlled viewing.", cameraAccess);
+      const enforcementLabel = this.el("label", "Enforce Hik Assistant access on all recorders", cameraAccess);
+      enforceAccess = this.el("input", undefined, enforcementLabel);
+      enforceAccess.type = "checkbox";
+      enforcementLabel.prepend(enforceAccess);
+      enforceAccess.checked = !!data.policy.enforce_panel_only;
+      accessRecorders = data.recorders || [];
       for (const recorder of data.recorders || []) {
         const row = this.el("div", undefined, cameraAccess);
         row.className = "camera-access-row";
+        row.dataset.recorder = recorder.id;
         this.el("strong", recorder.name, row);
         this.el("span", recorder.panel_only ? " · Hik Assistant only" : " · Standard entities enabled", row);
         this.button(row, recorder.panel_only ? "Restore standard entities" : "Restrict to Hik Assistant", async () => {
@@ -2678,9 +2688,19 @@ class HikAssistantPanel extends HTMLElement {
     this.button(section, "Save access policy", async () => {
       if (!editor.value) throw new Error("Load settings first.");
       const policy = JSON.parse(editor.value);
-      delete policy.enforce_panel_only;
-      await this.api("save_policy", {policy});
-      this.status.textContent = "Access policy saved.";
+      policy.enforce_panel_only = !!enforceAccess?.checked;
+      const affected = policy.enforce_panel_only ? accessRecorders.filter(r => !r.panel_only) : [];
+      if (affected.length && !window.confirm(`Restrict and reload these recorder integrations: ${affected.map(r => r.name).join(", ")}? Standard camera and image cards may stop working.`)) return;
+      await this.api("save_policy", {policy, restrict_recorders:affected.map(r => r.id)});
+      for (const recorder of affected) {
+        recorder.panel_only = true;
+        const row = [...cameraAccess.querySelectorAll(".camera-access-row")].find(el => el.dataset.recorder === recorder.id);
+        if (row) {
+          row.children[1].textContent = " · Hik Assistant only";
+          row.querySelector("button").textContent = "Restore standard entities";
+        }
+      }
+      this.status.textContent = affected.length ? "Access policy saved. Recorder integrations are reloading." : "Access policy saved.";
     });
     this.el("h3", "Current viewers", section);
     this.viewerMonitorStatus = this.el("small", "Open Settings to monitor viewers.", section);

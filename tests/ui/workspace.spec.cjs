@@ -98,6 +98,34 @@ test("recorder access enforcement explains and saves the change", async ({page},
   expect(changes[0]).toMatchObject({recorder:"recorder", panel_only:true});
 });
 
+test("access policy enforcement confirms affected recorders", async ({page}) => {
+  await configureFixture(page);
+  let saved;
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action === "save_policy") {
+      saved = body;
+      return route.fulfill({json:{ok:true}});
+    }
+    if (body?.action !== "settings") return route.continue();
+    const response = await route.fetch();
+    const data = await response.json();
+    data.recorders = [{id:"recorder", name:"Test recorder", panel_only:false}];
+    return route.fulfill({response, json:data});
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Settings", exact:true}).click();
+  await page.getByRole("button", {name:"Load settings and activity"}).click();
+  await page.getByLabel("Enforce Hik Assistant access on all recorders").check();
+  page.once("dialog", async dialog => {
+    expect(dialog.message()).toContain("Test recorder");
+    await dialog.accept();
+  });
+  await page.getByRole("button", {name:"Save access policy"}).click();
+  await expect.poll(() => saved?.restrict_recorders).toEqual(["recorder"]);
+  expect(saved.policy.enforce_panel_only).toBe(true);
+});
+
 test("bottom navigation stays visible and resolves the user's default dashboard", async ({page}, info) => {
   await openPanel(page);
   await capture(page, "ha-bottom-nav", info.project.name);

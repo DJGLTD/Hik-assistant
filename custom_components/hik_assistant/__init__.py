@@ -42,6 +42,17 @@ PLATFORMS = [
 type HikvisionConfigEntry = ConfigEntry[HikvisionDevice]
 
 
+async def access_enforced(hass: HomeAssistant) -> bool:
+    """Read the shared policy before native camera platforms are loaded."""
+    explorer = hass.data.get(f"{DOMAIN}_explorer")
+    if explorer:
+        return bool(explorer.data.get("policy", {}).get("enforce_panel_only", False))
+    from homeassistant.helpers.storage import Store
+
+    data = await Store(hass, 1, f"{DOMAIN}.explorer").async_load() or {}
+    return bool(data.get("policy", {}).get("enforce_panel_only", False))
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the Hikvision component."""
 
@@ -52,6 +63,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) -> bool:
     """Set up integration from a config entry."""
+    if not entry.options.get("panel_only", False) and await access_enforced(hass):
+        hass.config_entries.async_update_entry(entry, options={**entry.options, "panel_only": True})
     device = HikvisionDevice(hass, entry)
     device.pending_initialization = True
     try:

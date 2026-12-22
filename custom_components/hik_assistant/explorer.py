@@ -1287,6 +1287,8 @@ class ExplorerView(HomeAssistantView):
                 restricted = body.get("panel_only")
                 if type(restricted) is not bool:
                     raise ValueError("Invalid camera access setting")
+                if not restricted and ex.data["policy"].get("enforce_panel_only", False):
+                    raise web.HTTPConflict(reason="Disable access enforcement before restoring standard entities.")
                 if bool(entry.options.get("panel_only", False)) != restricted:
                     ex.hass.config_entries.async_update_entry(
                         entry, options={**entry.options, "panel_only": restricted})
@@ -1344,6 +1346,15 @@ class ExplorerView(HomeAssistantView):
                         for scope in ("local", "remote"):
                             if not set(scopes.get(scope, [])).issubset(PERMISSIONS):
                                 raise ValueError("Invalid permission")
+                if policy.get("enforce_panel_only", False):
+                    entries = [entry for entry in ex.hass.config_entries.async_entries(DOMAIN)
+                               if not entry.options.get("panel_only", False)]
+                    approved = body.get("restrict_recorders", [])
+                    if not isinstance(approved, list) or set(approved) != {entry.entry_id for entry in entries}:
+                        raise web.HTTPConflict(reason="Confirm all recorder integrations before enforcing access.")
+                    for entry in entries:
+                        ex.hass.config_entries.async_update_entry(
+                            entry, options={**entry.options, "panel_only": True})
                 ex.data["policy"] = policy
                 ex.recheck_sessions()
                 from homeassistant.helpers.dispatcher import async_dispatcher_send
