@@ -22,12 +22,10 @@ from homeassistant.const import (
     ("2026-03-29T01:30:00", None),
     ("invalid", None), (None, None),
 ])
-def test_event_timestamp_respects_local_zone_and_clock_changes(monkeypatch, value, expected):
+def test_event_timestamp_respects_local_zone_and_clock_changes(value, expected):
     from zoneinfo import ZoneInfo
-    from custom_components.hik_assistant import notifications
 
-    monkeypatch.setattr(notifications.dt_util, "DEFAULT_TIME_ZONE", ZoneInfo("Europe/London"))
-    result = event_timestamp(value)
+    result = event_timestamp(value, zone=ZoneInfo("Europe/London"))
     assert (result.isoformat() if result else None) == expected
 
 

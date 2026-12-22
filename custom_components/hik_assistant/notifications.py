@@ -38,14 +38,14 @@ CONTENT_TYPE_TEXT_HTML = "text/html"
 CONTENT_TYPE_IMAGE = "image/jpeg"
 
 
-def event_timestamp(value):
+def event_timestamp(value, *, zone=None):
     """Resolve device timestamps using the HA timezone when the offset is absent."""
     if not isinstance(value, str) or not value or len(value) > 64:
         return None
     try:
         stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
         if stamp.tzinfo is None:
-            zone = dt_util.DEFAULT_TIME_ZONE
+            zone = zone or dt_util.DEFAULT_TIME_ZONE
             candidates = set()
             for fold in (0, 1):
                 local = stamp.replace(tzinfo=zone, fold=fold)
