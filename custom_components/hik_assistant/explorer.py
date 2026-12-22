@@ -26,7 +26,7 @@ from homeassistant.loader import async_get_integration
 from homeassistant.util import slugify
 
 from .const import DOMAIN
-from .event_snapshots import EventSnapshots
+from .event_snapshots import EventSnapshots, snapshot_stamp
 from .hikvision_device import recording_channel, verification_code_for_channel
 from .search_jobs import SearchBusyError, SearchJobs
 
@@ -942,11 +942,11 @@ class Explorer:
                 if key[0] == entry_id:
                     mapping.pop(key, None)
 
-    def snapshot(self, image, entry, channel):
+    def snapshot(self, image, entry, channel, stamp=None):
         """Keep event JPEGs available to authenticated mobile notifications."""
         if not image or not image.startswith(b"\xff\xd8") or len(image) > 8 * 1024 * 1024:
             return None
-        return self.snapshots.put(image, entry, channel)
+        return self.snapshots.put(image, entry, channel, stamp)
 
     def captured_image(self, image, user, entry, channel, kind):
         """Keep a short-lived recording frame bound to its viewer."""
@@ -1133,6 +1133,7 @@ class Explorer:
 
     def close_entry(self, entry):
         """Revoke viewing sessions for an unloaded recorder."""
+        self.recorded_previews.close_entry(entry)
         for token, session in list(self.active.items()):
             if session["entry"] == entry:
                 del self.active[token]
@@ -1199,9 +1200,18 @@ class Explorer:
 
     def attach_recorded_previews(self, events, user, entry, channel, permission):
         """Provide a recorded-frame fallback when the recorder supplies no picture."""
+        retained = self.snapshots.event_index(entry, channel)
         for event in events:
             stamp = event.get("time")
             if not stamp:
+                continue
+            snapshot = retained.get(snapshot_stamp(stamp))
+            if snapshot:
+                token = str(uuid4())
+                self.images[token] = {"user": user.id, "entry": entry, "channel": channel,
+                    "permission": permission, "snapshot": snapshot, "requires_playback": True,
+                    "expires": monotonic() + 300}
+                event["image"] = {"previewToken": token}
                 continue
             existing = event.get("image", {}).get("previewToken")
             if existing:
@@ -2065,6 +2075,11 @@ class ExplorerImageView(HomeAssistantView):
         if ref.get("requires_playback") and not permitted(
                 ex.data["policy"], user, ref["channel"], "playback", policy_address(request), ref["entry"]):
             raise web.HTTPForbidden()
+        if "snapshot" in ref:
+            snapshot = ex.snapshots.get(ref["snapshot"])
+            if not snapshot or snapshot["entry"] != ref["entry"] or snapshot["channel"] != ref["channel"]:
+                raise web.HTTPNotFound()
+            return web.Response(body=snapshot["image"], content_type="image/jpeg", headers={"Cache-Control": "no-store"})
         if "image" in ref:
             if not permitted(ex.data["policy"], user, ref["channel"], "playback", policy_address(request), ref["entry"]):
                 raise web.HTTPForbidden()

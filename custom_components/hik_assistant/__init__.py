@@ -137,6 +137,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) ->
     entry.async_on_unload(stop_previews)
     await refresh_previews()
     from .presence import setup_presence
+    from .event_capture import setup_event_capture
+    setup_event_capture(hass, entry, device, explorer)
     setup_presence(hass, entry, device)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     device.pending_initialization = False

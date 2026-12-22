@@ -2,13 +2,25 @@
 
 import base64
 import binascii
+from datetime import UTC, datetime
 from time import time
 from uuid import uuid4
 
 MAX_IMAGE = 8 * 1024 * 1024
 MAX_BYTES = 64 * 1024 * 1024
 MAX_ITEMS = 512
-RETENTION = 24 * 60 * 60
+RETENTION = 48 * 60 * 60
+
+
+def snapshot_stamp(value):
+    """Normalize timezone-aware event timestamps for exact matching."""
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return stamp.astimezone(UTC).isoformat() if stamp.tzinfo else None
+    except (ValueError, OverflowError):
+        return None
 
 
 class EventSnapshots:
@@ -53,7 +65,7 @@ class EventSnapshots:
             self.entries[token] = {**record, "size": len(image) // 4 * 3 - len(image) + len(image.rstrip("="))}
         self.cleanup()
 
-    def put(self, image, entry, channel):
+    def put(self, image, entry, channel, stamp=None):
         """Store a JPEG and return its unpredictable lookup token."""
         if not image.startswith(b"\xff\xd8") or len(image) > MAX_IMAGE:
             raise ValueError("Invalid event image")
@@ -61,10 +73,18 @@ class EventSnapshots:
         self.entries[token] = {
             "image": base64.b64encode(image).decode("ascii"), "size": len(image),
             "entry": entry, "channel": int(channel), "expires": time() + RETENTION,
+            "stamp": snapshot_stamp(stamp),
         }
         self._prune()
         self._save()
         return token
+
+    def event_index(self, entry, channel):
+        """Index retained event images without decoding their JPEG data."""
+        now = time()
+        return {record["stamp"]: token for token, record in self.entries.items()
+                if record.get("entry") == entry and record.get("channel") == channel
+                and record.get("stamp") and record["expires"] > now}
 
     def get(self, token):
         """Return the image and its camera metadata while it is retained."""

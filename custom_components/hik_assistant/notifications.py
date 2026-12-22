@@ -125,7 +125,7 @@ class EventNotificationsView(HomeAssistantView):
         if image:
             explorer = self.hass.data.get(f"{DOMAIN}_explorer")
             if explorer:
-                message["snapshot"] = explorer.snapshot(image, device.entry.entry_id, camera.id)
+                message["snapshot"] = explorer.snapshot(image, device.entry.entry_id, camera.id, moment.astimezone(UTC).isoformat())
         explorer = self.hass.data.get(f"{DOMAIN}_explorer")
         if explorer:
             explorer.record_plate(message)
@@ -286,7 +286,7 @@ class EventNotificationsView(HomeAssistantView):
         if image:
             explorer = self.hass.data.get(f"{DOMAIN}_explorer")
             if explorer:
-                message["snapshot"] = explorer.snapshot(image, device.entry.entry_id, alert.channel_id)
+                message["snapshot"] = explorer.snapshot(image, device.entry.entry_id, alert.channel_id, event_time)
         if alert.detection_target:
             message["detection_target"] = alert.detection_target
             message["region_id"] = alert.region_id

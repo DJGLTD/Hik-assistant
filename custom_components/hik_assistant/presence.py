@@ -53,10 +53,13 @@ async def notification_recorded_image(hass, entry, device, event, stamp):
                     return base64.b64decode(encoded, validate=True)
                 except (ValueError, binascii.Error):
                     raise ValueError("Invalid cached event frame") from None
+    previews = getattr(explorer, "recorded_previews", None)
+    if previews and not event.get("access_event_id"):
+        return await previews.frame(entry, event["channel_id"], stamp, retry=True)
     return await recorded_event_image(hass, device, event["channel_id"], stamp)
 
 
-async def notification_event_frame(hass, entry, device, event, stamp, delays=(0, 2, 5)):
+async def notification_event_frame(hass, entry, device, event, stamp, delays=(0, 5, 15, 30)):
     """Retry recent events while the recorder indexes their footage."""
     try:
         moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
@@ -213,7 +216,7 @@ def setup_presence(hass, entry, device):
             try:
                 if event.data.get("time"):
                     try:
-                        async with asyncio.timeout(15):
+                        async with asyncio.timeout(55):
                             image = await notification_event_frame(hass, entry, device, event.data, stamp)
                     except Exception:
                         _LOGGER.debug("CCTV event frame unavailable")
@@ -223,7 +226,7 @@ def setup_presence(hass, entry, device):
                         image = await device.get_camera_image(camera.streams[0], None, None)
                     current_snapshot = bool(image)
                 if image:
-                    token = explorer.snapshot(image, entry.entry_id, channel)
+                    token = explorer.snapshot(image, entry.entry_id, channel, None if current_snapshot else stamp)
                     if token:
                         url = "/api/hik_assistant/explorer/snapshot/" + token
                         updated = {**data, "image": url, "alert_once": True,
