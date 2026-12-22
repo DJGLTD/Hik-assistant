@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 import asyncio
+from datetime import UTC, datetime, timedelta
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,32 @@ from aiohttp import web
 import pytest
 
 from custom_components.hik_assistant import event_clips, explorer
+
+
+async def test_recent_clip_waits_for_recorder_index(monkeypatch):
+    moment = datetime.now(UTC) - timedelta(seconds=2)
+    raw = """<root><searchMatchItem><startTime>2020-01-01T00:00:00Z</startTime>
+    <endTime>2099-01-01T00:00:00Z</endTime><playbackURI>rtsp://nvr/Streaming/tracks/101</playbackURI>
+    </searchMatchItem></root>"""
+    sleep = AsyncMock()
+    monkeypatch.setattr(event_clips.asyncio, "sleep", sleep)
+    device = SimpleNamespace(request=AsyncMock(side_effect=["<root/>", raw]))
+    uri = await event_clips.find_clip_recording(device, 1, moment,
+                                                moment - timedelta(seconds=3), moment + timedelta(seconds=10))
+    assert uri == "rtsp://nvr/Streaming/tracks/101"
+    assert device.request.await_count == 2
+    assert 7 < sleep.await_args_list[0].args[0] <= 8
+    assert sleep.await_args_list[1].args == (3,)
+
+
+async def test_old_clip_does_not_wait_for_index(monkeypatch):
+    moment = datetime.now(UTC) - timedelta(days=1)
+    sleep = AsyncMock()
+    monkeypatch.setattr(event_clips.asyncio, "sleep", sleep)
+    device = SimpleNamespace(request=AsyncMock(return_value="<root/>"))
+    assert await event_clips.find_clip_recording(device, 1, moment, moment, moment) is None
+    device.request.assert_awaited_once()
+    sleep.assert_not_awaited()
 
 
 async def test_clips_expire_and_are_bounded(monkeypatch):

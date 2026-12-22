@@ -5,7 +5,7 @@ import base64
 import binascii
 from collections import OrderedDict
 from contextlib import suppress
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 import tempfile
 from time import time
@@ -15,6 +15,28 @@ MAX_CLIP = 8 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
 MAX_ITEMS = 64
 RETENTION = 48 * 3600
+
+
+async def find_clip_recording(device, channel, moment, start, end):
+    """Wait briefly for a recent event's post-roll and recorder indexing."""
+    from .explorer import recording_query, select_recording, xml_items
+    from .hikvision_device import recording_channel
+
+    age = (datetime.now(UTC) - moment).total_seconds()
+    recent = 0 <= age <= 120
+    if recent and age < 10:
+        await asyncio.sleep(10 - age)
+    for delay in (0, 3, 6, 10) if recent else (0,):
+        if delay:
+            await asyncio.sleep(delay)
+        raw = await device.request("POST", "ContentMgmt/search", present="xml",
+                                   data=recording_query(channel, start, end))
+        rows = [row for row in xml_items(raw, "searchMatchItem")
+                if recording_channel(row.get("playbackURI")) == channel]
+        uri = select_recording(rows, moment.isoformat())
+        if uri:
+            return uri
+    return None
 
 
 class EventClips:
@@ -96,21 +118,17 @@ class EventClips:
         """Export a short recording around the event using the playback relay."""
         from homeassistant.setup import async_setup_component
         from homeassistant.components.ffmpeg import get_ffmpeg_manager
-        from .explorer import parse_time, recording_query, safe_rtsp, select_recording, xml_items
-        from .hikvision_device import recording_channel
+        from .explorer import parse_time, safe_rtsp
 
+        moment = parse_time(stamp)
+        start, end = moment - timedelta(seconds=3), moment + timedelta(seconds=10)
         async with self.exports:
             if not await async_setup_component(hass, "ffmpeg", {}):
                 return None
-            moment = parse_time(stamp)
-            start, end = moment - timedelta(seconds=3), moment + timedelta(seconds=10)
-            raw = await device.request("POST", "ContentMgmt/search", present="xml",
-                                       data=recording_query(channel, start, end))
-            rows = [row for row in xml_items(raw, "searchMatchItem")
-                    if recording_channel(row.get("playbackURI")) == channel]
-            uri = select_recording(rows, moment.isoformat())
-            if not uri:
-                return None
+        uri = await find_clip_recording(device, channel, moment, start, end)
+        if not uri:
+            return None
+        async with self.exports:
             source, relay = await device.async_playback_source(safe_rtsp(device, uri, start, end), channel)
             directory = None
             process = None

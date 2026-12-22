@@ -83,6 +83,8 @@ The activity view shows the last playback position reported by the panel. Playba
 
 Event thumbnails use the recorder's picture when available. When it is missing or cannot be retrieved, the integration attempts to decode a frame from the recording at the event time. This requires playback permission and a retained recording. Concurrent extraction is limited and recent results are cached.
 
+Presence notifications send the initial alert with an available image. When recorded video attachments are enabled, recent events wait for post-event footage and retry the recorder search while indexing catches up. The notification is updated under the same tag when a clip becomes available. Playback and live-view actions open the corresponding Hik Assistant view. Attachment display and expansion depend on the Companion app and platform, as described in the [Companion attachment documentation](https://companion.home-assistant.io/docs/notifications/notification-attachments/). Native notification behavior still needs device testing.
+
 Encrypted stream tests generate H.264 and HEVC footage, reassemble encrypted RTP fragments and compare decoded frames. An encrypted HEVC VPS can also detect an incorrect verification code using its reserved field. Real recorder encryption variants still require hardware validation.
 
 ## Tooling

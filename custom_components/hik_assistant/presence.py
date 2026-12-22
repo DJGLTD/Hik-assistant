@@ -222,7 +222,8 @@ def setup_presence(hass, entry, device):
             explorer = hass.data.get(f"{entry.domain}_explorer")
             if explorer and channel:
                 try:
-                    async with asyncio.timeout(25):
+                    # Allow post-roll, recorder indexing and a real-time export to finish.
+                    async with asyncio.timeout(65):
                         clip = await explorer.clips.capture(hass, device, channel, stamp)
                     if clip and entry.options.get("notification_video", False):
                         token = explorer.clips.put(clip, entry.entry_id, channel)
