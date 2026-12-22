@@ -177,7 +177,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) -
     ir.async_delete_issue(hass, DOMAIN, f"alarm_server_conflict_{entry.entry_id}")
     ir.async_delete_issue(hass, DOMAIN, f"native_camera_access_{entry.entry_id}")
     if explorer := hass.data.get(f"{DOMAIN}_explorer"):
-        explorer.close_entry(entry.entry_id)
+        await explorer.close_entry(entry.entry_id)
     await device.async_close_relays()
     if device.alarm_server_owned:
         with suppress(Exception):

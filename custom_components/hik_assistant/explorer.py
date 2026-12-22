@@ -1233,7 +1233,7 @@ class Explorer:
                 registered.remove(worker)
         self.hass.async_create_task(stop())
 
-    def close_entry(self, entry):
+    async def close_entry(self, entry):
         """Revoke viewing sessions for an unloaded recorder."""
         self.recorded_previews.close_entry(entry)
         self.clips.close_entry(entry)
@@ -1242,6 +1242,7 @@ class Explorer:
                 del self.active[token]
                 self.close_stream(session["worker"])
                 self.audit_watch(session, "watch_end", reason="recorder_unloaded")
+        await self.search_jobs.close_entry(entry)
 
     def watch(self, user, entry, channel, kind, worker, purpose="", media="", playback_range=None, position=None, address=None):
         token = str(uuid4())

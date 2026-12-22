@@ -80,3 +80,47 @@ def test_completed_search_remains_available_until_consumed():
         assert jobs.get(token, "alice") is None
 
     asyncio.run(run())
+
+
+async def test_completed_searches_do_not_block_new_jobs_and_retention_is_bounded():
+    jobs = SearchJobs()
+
+    async def search():
+        return {"matches": [1]}
+
+    tokens = []
+    for _ in range(20):
+        token = jobs.start("alice", search, {})
+        tokens.append(token)
+        await jobs.get(token, "alice")["task"]
+    assert len(jobs.jobs) <= 4
+    assert jobs.get(tokens[0], "alice") is None
+    assert jobs.get(tokens[-1], "alice")["task"].result() == {"matches": [1]}
+    jobs.close()
+
+
+async def test_recorder_unload_drains_search_cleanup_and_preserves_other_recorders():
+    jobs = SearchJobs()
+    started, cleaned = asyncio.Event(), asyncio.Event()
+
+    async def search():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            cleaned.set()
+
+    first = jobs.start("alice", search, {"entry": "a", "scopes": [("a", 1, "acusearch")]})
+    second = jobs.start("bob", search, {"entry": "b", "scopes": [("b", 1, "acusearch"),
+                                                                    ("a", 2, "playback")]})
+    third = jobs.start("carol", search, {"entry": "c", "scopes": [("c", 1, "acusearch")]})
+    await started.wait()
+    await jobs.close_entry("a")
+    assert cleaned.is_set()
+    assert jobs.get(first, "alice") is None
+    assert jobs.get(second, "bob") is None
+    remaining = jobs.get(third, "carol")["task"]
+    assert not remaining.done()
+    jobs.close()
+    await asyncio.gather(remaining, return_exceptions=True)
