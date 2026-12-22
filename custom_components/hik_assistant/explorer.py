@@ -765,6 +765,7 @@ class Explorer:
         self.plate_locks = {}
         self.seek_limit_cache = {}
         self.search_jobs = SearchJobs()
+        self.foreground_searches = {}
         self.plate_pages = {}
         self.preview_cache = {}
         self.preview_locks = {}
@@ -882,7 +883,8 @@ class Explorer:
     def save(self):
         self.store.async_delay_save(lambda: self.data, 1)
 
-    def start_search(self, user, factory, entry, channel, channels, permission, target=None, source=None, address=None):
+    def start_search(self, user, factory, entry, channel, channels, permission, target=None, source=None,
+                     address=None, detail=""):
         """Start a search with the permission scopes needed to retrieve it."""
         scopes = [(entry, c, permission) for c in channels]
         if source:
@@ -892,6 +894,7 @@ class Explorer:
         return self.search_jobs.start(user.id, factory, {
             "entry": entry, "channel": channel, "channels": channels,
             "permission": permission, "target": target, "scopes": scopes, "user": user, "address": address,
+            "detail": str(detail)[:512], "started_at": datetime.now(UTC).isoformat(),
         })
 
     def recheck_sessions(self):
@@ -959,6 +962,37 @@ class Explorer:
             session["played_seconds"] += monotonic() - since
             session["playing_since"] = None
             self.audit(session["user"], "watch_pause", session["entry"], session["channel"], self.watch_detail(session))
+
+    def active_viewers(self):
+        """Return the current authenticated panel sessions for the administrator monitor."""
+        self.prune()
+        viewers = []
+        for session in self.active.values():
+            entry = self.hass.config_entries.async_get_entry(session["entry"])
+            device = getattr(entry, "runtime_data", None)
+            camera = device.get_camera_by_id(session["channel"]) if device else None
+            viewers.append({"user": session["user"].name, "entry": session["entry"],
+                            "channel": session["channel"], "camera_name": camera.name if camera else None,
+                            "kind": session["kind"], "purpose": session["purpose"],
+                            "started": session["started_at"], "position": session.get("position"),
+                            "playing": session.get("playing_since") is not None,
+                            "viewing": self.watch_detail(session)})
+        return viewers
+
+    def active_searches(self):
+        """Summarize unfinished recorder searches for the administrator monitor."""
+        searches = []
+        jobs = [job for job in self.search_jobs.jobs.values() if not job["task"].done()]
+        jobs.extend(self.foreground_searches.values())
+        for job in jobs:
+            entry = self.hass.config_entries.async_get_entry(job["entry"])
+            device = getattr(entry, "runtime_data", None)
+            cameras = [device.get_camera_by_id(c) if device else None for c in job["channels"]]
+            searches.append({"user": job["user"].name, "entry": job["entry"], "channels": job["channels"],
+                             "camera_names": [c.name if c else str(n) for c, n in zip(cameras, job["channels"])],
+                             "permission": job["permission"], "detail": job.get("detail", ""),
+                             "started": job.get("started_at")})
+        return searches
 
     def close_stream(self, worker):
         """Stop a stream once its authenticated viewing session ends."""
@@ -1138,9 +1172,14 @@ class ExplorerView(HomeAssistantView):
     async def post(self, request):
         user = request[KEY_HASS_USER]
         ex = self.explorer
+        monitor_token = None
         try:
             body = await request.json()
             action = body["action"]
+            if action == "active_viewers":
+                if not user.is_admin:
+                    raise web.HTTPForbidden()
+                return web.json_response({"active": ex.active_viewers(), "searches": ex.active_searches()})
             if action in ("search_poll", "search_cancel"):
                 token = body.get("token")
                 job = ex.search_jobs.get(token, user.id)
@@ -1225,12 +1264,7 @@ class ExplorerView(HomeAssistantView):
             if action == "settings":
                 if not user.is_admin:
                     raise web.HTTPForbidden()
-                ex.prune()
-                active = [{"user": s["user"].name, "entry": s["entry"], "channel": s["channel"],
-                           "kind": s["kind"], "purpose": s["purpose"], "started": s["started_at"],
-                           "position": s.get("position"),
-                           "playing": s.get("playing_since") is not None, "viewing": ex.watch_detail(s)}
-                          for s in ex.active.values()]
+                active = ex.active_viewers()
                 cameras = []
                 recorders = []
                 for entry in ex.hass.config_entries.async_entries(DOMAIN):
@@ -1583,9 +1617,17 @@ class ExplorerView(HomeAssistantView):
                 detail = f"Image {image_ref.get('target', {}).get('imageUUID') if image_ref.get('target') else 'unknown'} · {detail}"
             if purpose := str(body.get("purpose") or "").strip()[:128]:
                 detail = f"{detail} · {purpose}"
+            search_detail = detail
             if action != "viewer_events":
                 for selected in channels:
                     ex.audit(user, action, entry.entry_id, selected, detail)
+            if action in ("plates", "seek", "search"):
+                monitor_token = str(uuid4())
+                ex.foreground_searches[monitor_token] = {
+                    "user": user, "entry": entry.entry_id, "channels": channels,
+                    "permission": permission, "detail": search_detail[:512],
+                    "started_at": datetime.now(UTC).isoformat(),
+                }
             if action in ("events", "viewer_events", "access_events"):
                 from .access_events import access_signature, linked_events
                 linked = linked_events(ex.access_frames.history(start.timestamp(), end.timestamp()),
@@ -1722,7 +1764,8 @@ class ExplorerView(HomeAssistantView):
                     payload["type"] = [body["type"]]
                 if body.get("background") is True:
                     token = ex.start_search(user, lambda: text_search(device, payload, similarity),
-                                            entry.entry_id, channel, channels, permission, address=policy_address(request))
+                                            entry.entry_id, channel, channels, permission,
+                                            address=policy_address(request), detail=search_detail)
                     return web.json_response({"status": "running", "token": token})
                 result = await text_search(device, payload, similarity)
             elif action == "search":
@@ -1744,7 +1787,7 @@ class ExplorerView(HomeAssistantView):
                 if body.get("background") is True:
                     token = ex.start_search(user, lambda: picture_search(device, ref, channels, start, end, similarity),
                                             entry.entry_id, channel, channels, permission, ref.get("target"), ref,
-                                            address=policy_address(request))
+                                            address=policy_address(request), detail=search_detail)
                     return web.json_response({"status": "running", "token": token})
                 result = await picture_search(device, ref, channels, start, end, similarity)
             else:
@@ -1770,6 +1813,9 @@ class ExplorerView(HomeAssistantView):
         except Exception as err:
             _LOGGER.warning("CCTV explorer request failed (%s)", type(err).__name__)
             return web.json_response({"error": "Device request failed or unsupported"}, status=502)
+        finally:
+            if monitor_token is not None:
+                ex.foreground_searches.pop(monitor_token, None)
 
 
 class ExplorerPreviewView(HomeAssistantView):

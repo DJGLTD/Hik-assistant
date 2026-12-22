@@ -1556,6 +1556,7 @@ class HikAssistantPanel extends HTMLElement {
   openTool(title, navigate = false) {
     if (navigate && this.status) this.status.textContent = "";
     this.activeTool = navigate ? title : title === this.activeTool ? null : title;
+    this.setViewerMonitor(this.activeTool === "Settings");
     for (const [name, button] of this.toolTabs) button.setAttribute("aria-pressed", String(name === this.activeTool));
     this.toolControls.hidden = !this.activeTool;
     this.settingsArea.hidden = this.activeTool !== "Settings";
@@ -2659,19 +2660,8 @@ class HikAssistantPanel extends HTMLElement {
       };
       render();
       this.activityCameras = data.cameras;
-      this.renderActive(data.active);
       this.auditOffset = 0;
       await this.loadActivity();
-      clearInterval(this.activityTimer);
-      this.activityTimer = setInterval(async () => {
-        if (!this.isConnected) return clearInterval(this.activityTimer);
-        const update = await this.api("settings").catch(() => null);
-        if (update) {
-          this.activityCameras = update.cameras;
-          this.renderActive(update.active);
-          if (!this.auditOffset) await this.loadActivity().catch(() => {});
-        }
-      }, 10000);
     });
     this.button(section, "Save access policy", async () => {
       if (!editor.value) throw new Error("Load settings first.");
@@ -2681,7 +2671,12 @@ class HikAssistantPanel extends HTMLElement {
       this.status.textContent = "Access policy saved.";
     });
     this.el("h3", "Current viewers", section);
-    this.activeViewers = this.el("div", "Load settings to view activity.", section);
+    this.viewerMonitorStatus = this.el("small", "Open Settings to monitor viewers.", section);
+    this.viewerMonitorStatus.className = "viewer-monitor-status";
+    this.viewerMonitorStatus.setAttribute("role", "status");
+    this.activeViewers = this.el("div", "", section);
+    this.el("h3", "Current searches", section);
+    this.activeSearches = this.el("div", "", section);
     this.el("h3", "Activity history", section);
     this.auditQuery = this.field(section, "Filter activity");
     this.auditQuery.onchange = () => this.run(async () => { this.auditOffset = 0; await this.loadActivity(); });
@@ -2706,12 +2701,42 @@ class HikAssistantPanel extends HTMLElement {
   cameraName(entry, channel) {
     return this.activityCameras?.find(c => c.key === `${entry}:${channel}`)?.name || `${entry} / ${channel}`;
   }
+  setViewerMonitor(enabled) {
+    clearTimeout(this.activityTimer);
+    const generation = this.viewerMonitorGeneration = (this.viewerMonitorGeneration || 0) + 1;
+    if (!enabled || !this.activeViewers) return;
+    const refresh = async () => {
+      if (!this.isConnected || generation !== this.viewerMonitorGeneration) return;
+      if (!document.hidden) {
+        try {
+          const data = await this.api("active_viewers");
+          if (generation !== this.viewerMonitorGeneration) return;
+          this.renderActive(data.active);
+          this.renderActiveSearches(data.searches || []);
+          this.viewerMonitorStatus.textContent = "Updated " + new Date().toLocaleTimeString();
+        } catch {
+          if (generation !== this.viewerMonitorGeneration) return;
+          this.viewerMonitorStatus.textContent = "Viewer updates unavailable. Retrying…";
+          this.activeViewers.replaceChildren();
+          this.activeSearches.replaceChildren();
+        }
+      }
+      if (generation === this.viewerMonitorGeneration) this.activityTimer = setTimeout(refresh, 10000);
+    };
+    refresh();
+  }
   renderActive(active) {
     this.activeViewers.replaceChildren();
     if (!active.length) this.el("p", "No active viewing sessions.", this.activeViewers);
-    for (const s of active) this.el("p", [s.user, this.cameraName(s.entry, s.channel),
+    for (const s of active) this.el("p", [s.user, s.camera_name || this.cameraName(s.entry, s.channel),
       s.playing ? "Playing" : "Paused or loading", s.started, s.viewing,
       s.position ? `Last position ${new Date(s.position).toLocaleString()}` : ""].filter(Boolean).join(" · "), this.activeViewers);
+  }
+  renderActiveSearches(searches) {
+    this.activeSearches.replaceChildren();
+    if (!searches.length) this.el("p", "No active background searches.", this.activeSearches);
+    for (const s of searches) this.el("p", [s.user, s.permission, (s.camera_names || []).join(", "),
+      s.started, s.detail].filter(Boolean).join(" · "), this.activeSearches);
   }
   async loadActivity() {
     const data = await this.api("audit_page", {offset:this.auditOffset, limit:100, query:this.auditQuery.value});
@@ -2747,7 +2772,7 @@ class HikAssistantPanel extends HTMLElement {
     }
     if (this.unsubscribe) this.unsubscribe();
     if (this.unsubscribePlates) this.unsubscribePlates();
-    clearInterval(this.activityTimer);
+    this.setViewerMonitor(false);
     clearInterval(this.previewTimer);
     if (this.onFullscreenChange) document.removeEventListener("fullscreenchange", this.onFullscreenChange);
     for (const tile of this.tiles || []) if (tile.url) URL.revokeObjectURL(tile.url);

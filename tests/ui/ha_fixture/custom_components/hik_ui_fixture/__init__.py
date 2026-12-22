@@ -45,6 +45,7 @@ class Explorer(HomeAssistantView):
             "play": {"url": "/api/hik_assistant/stream/play.m3u8", "token": "synthetic-play", "playbackStart": today},
             "ptz_status": {"supported": True, "presets": []},
             "settings": {"policy": {}, "active": [], "cameras": []},
+            "active_viewers": {"active": [], "searches": []},
         }
         return self.json(results.get(action, {"ok": True, "result": []}))
 

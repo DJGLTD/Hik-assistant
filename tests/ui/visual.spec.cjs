@@ -30,5 +30,6 @@ test("workspace visual layout", async ({page}, info) => {
   await expect(main).toHaveScreenshot("search.png", options);
   await page.getByRole("button", {name:"Settings",exact:true}).click();
   await expect(page.getByRole("heading", {name:"Access and activity"})).toBeVisible();
+  await expect(page.getByText("No active background searches.")).toBeVisible();
   await expect(main).toHaveScreenshot("settings.png", options);
 });

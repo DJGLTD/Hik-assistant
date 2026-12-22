@@ -38,6 +38,30 @@ async function capture(page, name, project) {
   }
 }
 
+test("current viewers updates when Settings opens without loading policy", async ({page}, info) => {
+  await configureFixture(page);
+  let polls = 0;
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action !== "active_viewers") return route.continue();
+    polls++;
+    return route.fulfill({json:{active:[{user:polls === 1 ? "Alex" : "Sam", camera_name:"North entrance", kind:"live",
+      playing:true, started:"2026-12-21T12:00:00Z", viewing:"Live monitoring"}],
+      searches:polls === 1 ? [{user:"Sam", permission:"acuseek", camera_names:["Gate"], detail:"Person"}] : []}});
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Settings", exact:true}).click();
+  await expect(page.getByText(/Alex · North entrance · Playing/)).toBeVisible();
+  await expect(page.getByText("Sam · acuseek · Gate · Person")).toBeVisible();
+  await expect(page.getByRole("status").filter({hasText:/Updated/})).toBeVisible();
+  expect(polls).toBeGreaterThan(0);
+  if (info.project.name === "desktop") {
+    await expect(page.getByText(/Sam · North entrance · Playing/)).toBeVisible({timeout:15000});
+    await page.getByRole("button", {name:"Cameras", exact:true}).click();
+    await expect(page.getByText(/Sam · North entrance · Playing/)).toBeHidden();
+  }
+});
+
 test("recorder access enforcement explains and saves the change", async ({page}, info) => {
   await configureFixture(page);
   const changes = [];
