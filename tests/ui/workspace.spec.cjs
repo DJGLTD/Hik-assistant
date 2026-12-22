@@ -2,6 +2,23 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("stale camera previews recheck promptly after background refresh", async ({page}) => {
+  await configureFixture(page);
+  let requests = 0;
+  await page.route("**/api/hik_assistant/explorer/preview/**", async route => {
+    if (!new URL(route.request().url()).pathname.endsWith("/1")) return route.continue();
+    const stale = ++requests === 1;
+    await route.fulfill({
+      contentType:"image/svg+xml",
+      headers:{"X-Preview-Time":new Date(stale ? Date.now() - 61000 : Date.now()).toISOString(),
+        "X-Preview-Refreshing":stale ? "1" : "0"},
+      body:'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9"/>'
+    });
+  });
+  await page.goto("/hik-assistant");
+  await expect.poll(() => requests, {timeout:5000}).toBeGreaterThanOrEqual(2);
+});
+
 test("live camera startup prioritizes video and cancels stale history", async ({page}) => {
   await configureFixture(page);
   await page.goto("/hik-assistant");

@@ -753,7 +753,6 @@ class HikAssistantPanel extends HTMLElement {
       for (const d of this.devices) this.el("option", d.name, this.entry).value = d.id;
       this.channels();
       this.renderGrid();
-      this.previewTimer = setInterval(() => this.refreshTiles(), 15000);
       this.onPreviewVisibility = () => { if (!document.hidden) this.refreshTiles(); };
       document.addEventListener("visibilitychange", this.onPreviewVisibility);
       this.panelPath = location.pathname;
@@ -976,6 +975,7 @@ class HikAssistantPanel extends HTMLElement {
           if (!entry.isIntersecting) tile.controller?.abort();
           else if (this.tileRefreshDue(tile)) this.queueTile(tile);
         }
+        this.scheduleTileRefresh();
       }, {rootMargin:"150px"});
       for (const tile of this.tiles) this.tileObserver.observe(tile.tile);
     } else this.refreshTiles();
@@ -987,6 +987,7 @@ class HikAssistantPanel extends HTMLElement {
     else requestAnimationFrame(() => this.refreshTiles());
   }
   cancelTileLoads() {
+    clearTimeout(this.previewTimer);
     for (const tile of this.tiles || []) tile.controller?.abort();
     for (const tile of this.tileQueue || []) tile.pending = false;
     this.tileQueue = [];
@@ -1002,6 +1003,20 @@ class HikAssistantPanel extends HTMLElement {
       }
       if (near && this.tileRefreshDue(tile)) this.queueTile(tile);
     }
+    this.scheduleTileRefresh();
+  }
+  scheduleTileRefresh() {
+    clearTimeout(this.previewTimer);
+    if (document.hidden || this.grid?.hidden || !this.isConnected) return;
+    const now = Date.now();
+    let next = Infinity;
+    for (const tile of this.tiles || []) {
+      if (tile.pending || tile.denied || tile.nearViewport === false) continue;
+      const due = Math.max(tile.retryAt || 0, tile.loadedAt ? tile.loadedAt + 60000 : 0);
+      if (due > now) next = Math.min(next, due);
+    }
+    if (Number.isFinite(next))
+      this.previewTimer = setTimeout(() => this.refreshTiles(), Math.max(50, next - now));
   }
   tileRefreshDue(tile) {
     const now = Date.now();
@@ -1026,6 +1041,7 @@ class HikAssistantPanel extends HTMLElement {
             next.cancelled = false;
             this.queueTile(next);
           }
+          this.scheduleTileRefresh();
         });
       }
     };
@@ -1049,7 +1065,11 @@ class HikAssistantPanel extends HTMLElement {
       tile.failures = 0; tile.retryAt = 0;
       const stamp = new Date(response.headers.get("X-Preview-Time"));
       tile.loadedAt = isNaN(stamp) ? Date.now() : Math.min(Date.now(), stamp.getTime());
-      if (Date.now() - tile.loadedAt >= 60000) tile.retryAt = Date.now() + 15000;
+      if (response.headers.get("X-Preview-Refreshing") === "1") {
+        // Recheck promptly when the server is replacing a stale preview.
+        tile.loadedAt = 0;
+        tile.retryAt = Date.now() + 1000;
+      } else if (Date.now() - tile.loadedAt >= 60000) tile.retryAt = Date.now() + 15000;
       tile.time.textContent = isNaN(stamp) ? "Preview" : stamp.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
     } catch (_) {
       if (!controller.signal.aborted) {
@@ -3853,7 +3873,7 @@ class HikAssistantPanel extends HTMLElement {
     if (this.unsubscribe) this.unsubscribe();
     if (this.unsubscribePlates) this.unsubscribePlates();
     this.setViewerMonitor(false);
-    clearInterval(this.previewTimer);
+    clearTimeout(this.previewTimer);
     if (this.onFullscreenChange) document.removeEventListener("fullscreenchange", this.onFullscreenChange);
     for (const tile of this.tiles || []) if (tile.url) URL.revokeObjectURL(tile.url);
     this.endWatch();

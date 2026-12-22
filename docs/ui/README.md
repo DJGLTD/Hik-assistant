@@ -6,6 +6,10 @@ The panel uses Home Assistant's sidebar, authentication and theme variables. The
 
 Camera tile hover, keyboard focus and touch prepare the browser player when data saving is off. Opening a camera prioritizes the live session. Event history starts on the first video frame or after 1.2 seconds if the stream is still connecting. Closing the viewer cancels the pending start.
 
+Visible camera previews refresh on a shared timer. When the recorder is refreshing a stale preview, the panel checks again after about one second. Hidden grids cancel preview requests and stop scheduling refreshes. Preview failures retain their backoff.
+
+Synthetic camera overview renders are available for [desktop](screenshots/ha-preview-speed-desktop.png) and [mobile](screenshots/ha-preview-speed-mobile.png).
+
 ANPR searches ending near the present receive new detections above the existing results. Updates preserve loaded pages and unsaved review labels. The panel retries briefly when recorder indexing lags and stops pending requests when leaving the search. Historical searches remain fixed to their selected range.
 
 Startup screenshots use synthetic footage [on desktop](screenshots/ha-startup-desktop.png) and [on mobile](screenshots/ha-startup-mobile.png). Real recorder startup latency depends on the camera, network and stream configuration.

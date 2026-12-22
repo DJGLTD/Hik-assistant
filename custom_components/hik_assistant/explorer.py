@@ -2321,8 +2321,12 @@ class ExplorerPreviewView(HomeAssistantView):
             raise web.HTTPServiceUnavailable() from None
         except Exception:
             raise web.HTTPServiceUnavailable() from None
-        return web.Response(body=image, content_type="image/jpeg",
-                            headers={"Cache-Control": "no-store", "X-Preview-Time": stamp})
+        cached = ex.preview_cache.get((entry, channel))
+        refreshing = bool(ex.preview_tasks.get((entry, channel)) or (cached and cached[2] != stamp))
+        return web.Response(body=image, content_type="image/jpeg", headers={
+            "Cache-Control": "no-store", "X-Preview-Time": stamp,
+            "X-Preview-Refreshing": "1" if refreshing else "0",
+        })
 
 
 class ExplorerImageView(HomeAssistantView):
