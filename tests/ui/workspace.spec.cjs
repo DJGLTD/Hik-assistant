@@ -385,6 +385,28 @@ test("camera alerts coalesce history refreshes for the selected viewer", async (
   expect(result).toEqual({count:1, afterClose:1, automatic:true});
 });
 
+test("access pairing saves the selected outcome", async ({page}) => {
+  await openPanel(page);
+  await page.locator("hik-assistant-panel").evaluate(panel => {
+    const original = panel.api.bind(panel);
+    panel.api = async (action, data) => {
+      if (action === "access_links") return {installed:true, devices:[{id:"door", name:"Gate"}],
+        event_types:[{device:"door", category:"access", type:"Card"}], links:[]};
+      if (action === "settings") return {cameras:[{key:"nvr:1", name:"Gate camera"}]};
+      if (action === "save_access_links") { panel.savedAccessLinks = data.links; return {}; }
+      return original(action, data);
+    };
+  });
+  await page.getByRole("button", {name:"Settings", exact:true}).click();
+  await page.getByRole("button", {name:"Load access links"}).click();
+  await page.getByRole("button", {name:"Add link"}).click();
+  await page.getByLabel("Outcome", {exact:true}).selectOption("denied");
+  await page.getByRole("button", {name:"Save links"}).click();
+  await expect.poll(() => page.locator("hik-assistant-panel").evaluate(p => p.savedAccessLinks)).toEqual([
+    {device:"door", entry:"nvr", channel:1, category:"all", type:"all", outcome:"denied"}
+  ]);
+});
+
 test("camera capability requests share work and invalidate on state changes", async ({page}) => {
   await openPanel(page);
   const result = await page.locator("hik-assistant-panel").evaluate(async panel => {

@@ -152,6 +152,19 @@ def test_links_require_matching_device_camera_category_and_type():
     assert linked_events(events, [{**link, "type": "all", "category": "all"}], "nvr", 2) == events
 
 
+def test_access_outcomes_distinguish_results_and_call_directions():
+    granted = normalize_event(raw(Result="Access granted"))
+    denied = normalize_event(raw(_key="denied", Result="Access denied"))
+    missed = normalize_event(raw(_key="call", _category="call", Type="Call", CallType="Missed"))
+    unknown = normalize_event(raw(_key="unknown", Result="unrecognized"))
+    assert [e["outcome"] for e in (granted, denied, missed, unknown)] == ["granted", "denied", "missed", "unknown"]
+    link = {"device": "door", "entry": "nvr", "channel": 2, "type": "Card"}
+    assert linked_events([granted, denied], [{**link, "outcome": "granted"}], "nvr", 2) == [granted]
+    assert linked_events([granted, denied], [link], "nvr", 2) == [granted, denied]
+    assert linked_events([missed], [{**link, "type": "Call", "outcome": "missed"}], "nvr", 2) == [missed]
+    assert "secret" not in str(granted)
+
+
 def test_access_signature_ignores_order_and_duplicates():
     first = normalize_event(raw())
     second = normalize_event(raw(_key="second"))

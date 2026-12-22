@@ -1628,7 +1628,7 @@ class ExplorerView(HomeAssistantView):
                 ex.attach_images(result, user, job["entry"], job["channel"], job["permission"], target, set(job["channels"]))
                 return web.json_response({"status": "complete", "result": result})
             if action in ("access_links", "save_access_links", "test_access_link"):
-                from .access_events import AK_DOMAIN, access_event_types, linked_events
+                from .access_events import ACCESS_OUTCOMES, AK_DOMAIN, access_event_types, linked_events
                 if not user.is_admin:
                     raise web.HTTPForbidden()
                 events = ex.access_frames.history()
@@ -1652,10 +1652,12 @@ class ExplorerView(HomeAssistantView):
                             raise ValueError("Unknown camera")
                         category = link.get("category", "all")
                         event_type = str(link.get("type") or "all")
-                        if category not in ("all", "access", "call", "system") or len(event_type) > 96:
+                        outcome = link.get("outcome") or "all"
+                        if (category not in ("all", "access", "call", "system") or len(event_type) > 96
+                                or outcome not in ("all", *ACCESS_OUTCOMES)):
                             raise ValueError("Invalid event filter")
                         item = {"device": link["device"], "entry": config.entry_id, "channel": channel,
-                                "category": category, "type": event_type}
+                                "category": category, "type": event_type, "outcome": outcome}
                         if item not in cleaned:
                             cleaned.append(item)
                     if action == "test_access_link":
@@ -2179,7 +2181,8 @@ class ExplorerView(HomeAssistantView):
                         ex.attach_images(result, user, entry.entry_id, channel, permission, require_playback=True)
                         ex.attach_recorded_previews(result, user, entry.entry_id, channel, permission)
                 for event in linked if not (body.get("page") or {}).get("offset") else []:
-                    result.append({"time": event["time"], "type": event["type"], "accessEventId": event["id"],
+                    label = event["type"] + (" · " + event["outcome"] if event.get("outcome", "unknown") != "unknown" else "")
+                    result.append({"time": event["time"], "type": label, "accessEventId": event["id"],
                                    "source": "AK Access Control", "deviceName": event["device_name"]})
                 return web.json_response({"result": result, "accessSignature": access_signature(linked),
                                           "nextPage": next_page})

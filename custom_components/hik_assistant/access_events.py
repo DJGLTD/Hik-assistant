@@ -23,6 +23,18 @@ MAX_FRAMES = 100
 MAX_BYTES = 32 * 1024 * 1024
 MAX_EVENTS = 5000
 EVENT_RETENTION = 30 * 86400
+ACCESS_OUTCOMES = ("granted", "denied", "dialed", "received", "missed", "forwarded")
+
+
+def event_outcome(raw):
+    """Recognize AK's explicit access results and call types without retaining raw data."""
+    result = str(raw.get("Result") or "").strip().casefold()
+    if result in ("access granted", "granted"):
+        return "granted"
+    if result in ("access denied", "denied"):
+        return "denied"
+    call = str(raw.get("CallType") or "").strip().casefold()
+    return call if call in ("dialed", "received", "missed", "forwarded") else "unknown"
 
 
 def normalize_event(raw):
@@ -45,6 +57,7 @@ def normalize_event(raw):
         "category": str(raw.get("_category") or "system")[:32],
         "type": str(raw.get("EventType") or raw.get("Type") or raw.get("Event")
                     or raw.get("EventCategory") or raw.get("Result") or "Access event")[:96],
+        "outcome": event_outcome(raw),
         "time": datetime.fromtimestamp(stamp, UTC).isoformat(),
         "stamp": stamp,
     }
@@ -73,15 +86,21 @@ def history_events(hass, start=None, end=None):
     return result
 
 
+def matches_link(event, link):
+    """Match a paired event, including its optional outcome filter."""
+    return (link.get("device") == event["device"]
+            and link.get("category", "all") in ("all", event["category"])
+            and link.get("type", "all") in ("all", event["type"])
+            and link.get("outcome", "all") in ("all", event.get("outcome", "unknown")))
+
+
 def linked_events(events, links, entry, channel):
     """Match explicitly paired devices and categories to one camera."""
     by_device = {}
     for link in links:
         if link.get("entry") == entry and link.get("channel") == channel:
             by_device.setdefault(link.get("device"), []).append(link)
-    return [event for event in events if any(
-        link.get("category", "all") in ("all", event["category"])
-        and link.get("type", "all") in ("all", event["type"])
+    return [event for event in events if any(matches_link(event, link)
         for link in by_device.get(event["device"], []))]
 
 
@@ -198,9 +217,7 @@ class AccessFrames:
         retained = {key: event for key, event in self.events.items()
                     if timestamp - EVENT_RETENTION <= event["stamp"] <= timestamp}
         for event in events:
-            if any(link.get("category", "all") in ("all", event["category"])
-                   and link.get("type", "all") in ("all", event["type"])
-                   for link in by_device.get(event["device"], [])):
+            if any(matches_link(event, link) for link in by_device.get(event["device"], [])):
                 retained[event["id"]] = event
         if len(retained) > MAX_EVENTS:
             retained = dict(sorted(retained.items(), key=lambda item: item[1]["stamp"],
@@ -279,7 +296,8 @@ class AccessFrames:
         current_links = set()
         for link in links:
             entry_id, channel = link.get("entry"), link.get("channel")
-            link_key = (entry_id, channel, link.get("device"), link.get("category", "all"), link.get("type", "all"))
+            link_key = (entry_id, channel, link.get("device"), link.get("category", "all"),
+                        link.get("type", "all"), link.get("outcome", "all"))
             current_links.add(link_key)
             for event in linked_events(recent, [link], entry_id, channel):
                 key = self.key(event["id"], entry_id, channel)
@@ -295,7 +313,9 @@ class AccessFrames:
                     continue
                 self.hass.bus.async_fire(HIKVISION_EVENT, {
                     "entry_id": entry_id, "channel_id": channel, "camera_name": camera.name,
-                    "event_id": "access", "event_label": event["type"], "time": event["time"],
+                    "event_id": "access", "event_label": event["type"] + (
+                        " · " + event["outcome"] if event.get("outcome", "unknown") != "unknown" else ""),
+                    "time": event["time"],
                     "access_event_id": event["id"], "access_device_id": event["device"],
                 })
         self.notification_links = current_links
@@ -306,7 +326,7 @@ class AccessFrames:
         timestamp = now.timestamp()
         link_signature = repr(sorted((str(link.get("device")), str(link.get("entry")),
                                       str(link.get("channel")), str(link.get("category")),
-                                      str(link.get("type"))) for link in links))
+                                      str(link.get("type")), str(link.get("outcome", "all"))) for link in links))
         if link_signature != self.last_links:
             self.last_archive = None
             self.last_links = link_signature

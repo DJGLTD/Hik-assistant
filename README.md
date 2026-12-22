@@ -55,7 +55,7 @@ HLS viewers attempt to catch up when playback falls substantially behind the pla
 
 ### AK Access Control event links
 
-When [AK Access Control](https://github.com/DJGLTD/AK_Access_ctrl) is configured in the same Home Assistant instance, open **Hik Assistant → Search, ANPR and settings → AK Access Control links**. Load access links, add a device and camera pair, and optionally restrict it by event category or type. **Test pairing** previews the latest matching event and its recorded image without saving the link. Save the links when satisfied. Add multiple pairs to associate a gate with several cameras.
+When [AK Access Control](https://github.com/DJGLTD/AK_Access_ctrl) is configured in the same Home Assistant instance, open **Hik Assistant → Search, ANPR and settings → AK Access Control links**. Load access links, add a device and camera pair, and optionally restrict it by event category, type or outcome. Outcomes include granted or denied access and call direction when AK reports them. Events without a recognized outcome match **All outcomes**. **Test pairing** previews the latest matching event and its recorded image without saving the link. Save the links when satisfied. Add multiple pairs to associate a gate with several cameras.
 
 Linked events appear in the camera's event history and as orange markers and a browsable list on its recording timeline. Select an event to review its recording. The integration attempts to save a recorded JPEG for new linked events after the NVR indexes them. Images appear in the list when available. Older events can be retrieved on demand while their recordings remain available. A missing recording, unsupported playback or unavailable FFmpeg can prevent image retrieval. The recorder may return a nearby keyframe.
 

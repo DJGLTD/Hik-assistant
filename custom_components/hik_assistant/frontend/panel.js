@@ -3577,6 +3577,9 @@ class HikAssistantPanel extends HTMLElement {
           link.entry ? link.entry + ":" + link.channel : undefined);
         const category = select("Category", ["all", "access", "call", "system"].map(v => [v, v]), link.category || "all");
         const type = select("Event type", [["all", "All types"]], "all");
+        const outcome = select("Outcome", [["all", "All outcomes"], ["granted", "Access granted"],
+          ["denied", "Access denied"], ["dialed", "Call dialed"], ["received", "Call received"],
+          ["missed", "Call missed"], ["forwarded", "Call forwarded"]], link.outcome || "all");
         const refreshTypes = (selected = "all") => {
           // Keep saved filters even when their events have aged out of history.
           const types = this.accessTypeChoices(data.event_types, device.value, category.value, selected);
@@ -3593,7 +3596,7 @@ class HikAssistantPanel extends HTMLElement {
           const result = await this.api("test_access_link", {link:row.readLink()});
           if (!result.event) { this.el("p", "No retained events match this pairing.", preview); return; }
           const event = result.event;
-          this.el("p", `${event.device_name} · ${event.type} · ${new Date(event.time).toLocaleString()}`, preview);
+          this.el("p", `${event.device_name} · ${event.type}${event.outcome && event.outcome !== "unknown" ? " · " + event.outcome : ""} · ${new Date(event.time).toLocaleString()}`, preview);
           if (result.image) {
             const image = this.el("img", undefined, preview);
             image.alt = "Recorded frame for the access event";
@@ -3605,7 +3608,7 @@ class HikAssistantPanel extends HTMLElement {
         row.readLink = () => {
           const split = camera.value.lastIndexOf(":");
           return {device:device.value, entry:camera.value.slice(0, split), channel:Number(camera.value.slice(split + 1)),
-            category:category.value, type:type.value};
+            category:category.value, type:type.value, outcome:outcome.value};
         };
       };
       for (const link of data.links) add(link);
