@@ -66,8 +66,7 @@ def clip_recording_window(rows, moment, start, end):
 
 async def find_clip_recording(device, channel, moment, start, end):
     """Wait briefly for a recent event's post-roll and recorder indexing."""
-    from .explorer import recording_query, xml_items
-    from .hikvision_device import recording_channel
+    from .explorer import recording_at
 
     age = (datetime.now(UTC) - moment).total_seconds()
     recent = 0 <= age <= 120
@@ -76,13 +75,9 @@ async def find_clip_recording(device, channel, moment, start, end):
     for delay in (0, 3, 6, 10) if recent else (0,):
         if delay:
             await asyncio.sleep(delay)
-        raw = await device.request("POST", "ContentMgmt/search", present="xml",
-                                   data=recording_query(channel, start, end))
-        rows = [row for row in xml_items(raw, "searchMatchItem")
-                if recording_channel(row.get("playbackURI")) == channel]
-        recording = clip_recording_window(rows, moment, start, end)
-        if recording:
-            return recording
+        row = await recording_at(device, channel, start, end, moment)
+        if row:
+            return clip_recording_window([row], moment, start, end)
     return None
 
 

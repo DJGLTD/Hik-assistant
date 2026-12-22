@@ -20,19 +20,14 @@ _LOGGER = logging.getLogger(__name__)
 async def recorded_event_image(hass, device, channel, stamp):
     """Try to extract the frame at the alert time from its recording."""
     from .event_frames import extract_frame
-    from .explorer import parse_time, recording_query, safe_rtsp, select_recording, xml_items
-    from .hikvision_device import recording_channel
+    from .explorer import parse_time, recording_at, safe_rtsp
 
     moment = parse_time(stamp)
     end = moment + timedelta(seconds=5)
     for attempt in range(2):
-        raw = await device.request("POST", "ContentMgmt/search", present="xml",
-                                   data=recording_query(channel, moment, end))
-        rows = [item for item in xml_items(raw, "searchMatchItem")
-                if recording_channel(item.get("playbackURI")) == channel]
-        uri = select_recording(rows, moment.isoformat())
-        if uri:
-            return await extract_frame(hass, device, safe_rtsp(device, uri, moment, end), channel)
+        row = await recording_at(device, channel, moment, end, moment)
+        if row:
+            return await extract_frame(hass, device, safe_rtsp(device, row["playbackURI"], moment, end), channel)
         if attempt == 0:
             await asyncio.sleep(2)
     return None

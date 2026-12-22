@@ -246,8 +246,7 @@ class AccessFrames:
     async def _capture(self, key, event, entry, channel):
         """Limit simultaneous recorder playback requests across all callers."""
         from .event_frames import extract_frame
-        from .explorer import recording_query, safe_rtsp, select_recording, xml_items
-        from .hikvision_device import recording_channel
+        from .explorer import recording_at, safe_rtsp
 
         async with self.capture_slots:
             if key in self.frames:
@@ -257,14 +256,10 @@ class AccessFrames:
                 raise ValueError("Camera unavailable")
             moment = datetime.fromtimestamp(event["stamp"], UTC)
             end = moment + timedelta(seconds=5)
-            raw = await device.request("POST", "ContentMgmt/search", present="xml",
-                                       data=recording_query(channel, moment, end))
-            rows = [item for item in xml_items(raw, "searchMatchItem")
-                    if recording_channel(item.get("playbackURI")) == channel]
-            uri = select_recording(rows, moment.isoformat())
-            if not uri:
+            row = await recording_at(device, channel, moment, end, moment)
+            if not row:
                 raise ValueError("No recording at the access event time")
-            image = await extract_frame(self.hass, device, safe_rtsp(device, uri, moment, end), channel)
+            image = await extract_frame(self.hass, device, safe_rtsp(device, row["playbackURI"], moment, end), channel)
             encoded = base64.b64encode(image).decode("ascii")
             self.frames[key] = {"image": encoded, "time": event["stamp"]}
             while len(self.frames) > MAX_FRAMES or sum(len(v["image"]) for v in self.frames.values()) > MAX_BYTES:

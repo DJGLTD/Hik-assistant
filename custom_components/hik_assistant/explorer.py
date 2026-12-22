@@ -215,16 +215,32 @@ async def recording_page(device, channel, start, end, page=None):
     return [row for row in rows if recording_channel(row.get("playbackURI")) == channel], next_page
 
 
+async def recording_at(device, channel, start, end, moment):
+    """Find the recording containing an event across recorder search pages."""
+    page = None
+    while True:
+        rows, page = await recording_page(device, channel, start, end, page)
+        row = select_recording_row(rows, moment.isoformat())
+        if row or not page:
+            return row
+
+
 def select_recording(items, event_time=None):
     """Select a recording containing the requested event when one is specified."""
+    row = select_recording_row(items, event_time)
+    return row["playbackURI"] if row else None
+
+
+def select_recording_row(items, event_time=None):
+    """Retain recording boundaries alongside the selected playback URI."""
     candidates = [item for item in items if item.get("playbackURI")]
     if event_time is None:
-        return candidates[0]["playbackURI"] if candidates else None
+        return candidates[0] if candidates else None
     moment = parse_time(event_time)
     for item in candidates:
         try:
             if parse_time(item["startTime"]) <= moment < parse_time(item["endTime"]):
-                return item["playbackURI"]
+                return item
         except (KeyError, TypeError, ValueError):
             continue
     return None
@@ -1960,14 +1976,10 @@ class ExplorerView(HomeAssistantView):
                     raise ValueError("Invalid target type")
                 moment = parse_time(body["eventTime"])
                 end = moment + timedelta(seconds=5)
-                raw = await device.request("POST", "ContentMgmt/search", present="xml",
-                                           data=recording_query(channel, moment, end))
-                rows = [item for item in xml_items(raw, "searchMatchItem")
-                        if recording_channel(item.get("playbackURI")) == channel]
-                uri = select_recording(rows, moment.isoformat())
-                if not uri:
+                row = await recording_at(device, channel, moment, end, moment)
+                if not row:
                     raise ValueError("No recording found for this event")
-                image = await extract_frame(ex.hass, device, safe_rtsp(device, uri, moment, end), channel)
+                image = await extract_frame(ex.hass, device, safe_rtsp(device, row["playbackURI"], moment, end), channel)
                 token = ex.captured_image(image, user, entry.entry_id, channel, kind, moment.isoformat())
                 ex.audit(user, "capture", entry.entry_id, channel,
                          f'{moment.isoformat()} · {str(body.get("purpose") or "Event review")[:128]}')

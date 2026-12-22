@@ -15,6 +15,20 @@ import pytest
 from custom_components.hik_assistant import event_clips, explorer
 
 
+async def test_event_clip_finds_recording_on_later_page(monkeypatch):
+    moment = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    row = {"startTime": (moment - timedelta(seconds=1)).isoformat(),
+           "endTime": (moment + timedelta(seconds=2)).isoformat(),
+           "playbackURI": "rtsp://recorder/Streaming/tracks/101"}
+    page = {"id": "00000000-0000-0000-0000-000000000001", "offset": 100}
+    lookup = AsyncMock(side_effect=[([], page), ([row], None)])
+    monkeypatch.setattr(explorer, "recording_page", lookup)
+    result = await event_clips.find_clip_recording(None, 1, moment, moment - timedelta(seconds=3),
+                                                   moment + timedelta(seconds=10))
+    assert result == (row["playbackURI"], moment - timedelta(seconds=1), moment + timedelta(seconds=2))
+    assert lookup.await_args_list[1].args[-1] == page
+
+
 async def test_concurrent_clip_exports_share_work_and_survive_one_cancel(monkeypatch):
     clips = event_clips.EventClips()
     started, finish = asyncio.Event(), asyncio.Event()
