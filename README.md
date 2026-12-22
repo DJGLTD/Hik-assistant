@@ -167,6 +167,9 @@ Cooldown is tracked separately for each notification service. If one service fai
 
 Paired AK Access Control events also use presence notifications. Select **Paired access events** in the event filter, or leave the filter empty to include them. Newly paired links and integration restarts do not replay historical alerts. Access notifications open the paired camera at the event time and use the same recorded-frame fallback as CCTV alerts.
 
+Paired access notifications share the history worker's recorded-frame capture when
+available, avoiding duplicate playback requests to the recorder.
+
 Tapping the notification opens event playback. The notification also includes **Play event** and **Live view** actions. Event links use the recorder's timestamp, including when the panel is already open. Incoming alerts are forwarded even when the matching binary sensor is disabled. When the recorder includes a JPEG in the alert, the notification uses that event image. Otherwise it attempts to extract the frame at the event time from the matching recording, then falls back to a current camera snapshot if the recording is unavailable. Notification images are retained across restarts for up to 24 hours, with a limit of 512 images and 64 MiB of JPEG data. Older images are evicted first. Image access follows the explorer camera permissions. Alerts are checked against the configured recorder address. Mobile operating systems control long-press behavior and may expand the notification before showing actions. Notification delivery and image display depend on the mobile app and HA connectivity.
 
 ## Encrypted streams

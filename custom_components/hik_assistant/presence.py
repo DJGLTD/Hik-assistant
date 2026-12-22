@@ -1,6 +1,8 @@
 """Presence-aware mobile notifications for integration events."""
 
 import asyncio
+import base64
+import binascii
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import logging
@@ -34,6 +36,24 @@ async def recorded_event_image(hass, device, channel, stamp):
         if attempt == 0:
             await asyncio.sleep(2)
     return None
+
+
+async def notification_recorded_image(hass, entry, device, event, stamp):
+    """Share the paired access-event frame capture with the history worker."""
+    explorer = hass.data.get(f"{entry.domain}_explorer")
+    frames = getattr(explorer, "access_frames", None)
+    if event.get("access_event_id") and frames:
+        from .access_events import linked_events
+
+        for item in frames.history():
+            if (item["id"] == event["access_event_id"] and linked_events(
+                    [item], explorer.data.get("access_links", []), entry.entry_id, event["channel_id"])):
+                encoded = await frames.frame(item, entry, event["channel_id"])
+                try:
+                    return base64.b64decode(encoded, validate=True)
+                except (ValueError, binascii.Error):
+                    raise ValueError("Invalid cached event frame") from None
+    return await recorded_event_image(hass, device, event["channel_id"], stamp)
 
 
 def all_away(hass, entities):
@@ -133,7 +153,7 @@ def setup_presence(hass, entry, device):
                 if event.data.get("time"):
                     try:
                         async with asyncio.timeout(10):
-                            image = await recorded_event_image(hass, device, channel, stamp)
+                            image = await notification_recorded_image(hass, entry, device, event.data, stamp)
                     except Exception:
                         _LOGGER.debug("CCTV event frame unavailable")
                 if not image:

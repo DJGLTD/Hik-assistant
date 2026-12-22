@@ -216,6 +216,7 @@ class AccessFrames:
                 self.hass.bus.async_fire(HIKVISION_EVENT, {
                     "entry_id": entry_id, "channel_id": channel, "camera_name": camera.name,
                     "event_id": "access", "event_label": event["type"], "time": event["time"],
+                    "access_event_id": event["id"],
                 })
         self.notification_links = current_links
 

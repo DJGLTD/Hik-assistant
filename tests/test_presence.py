@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from custom_components.hik_assistant.presence import (
-    all_away, notification_identity, notification_services, recorded_event_image, setup_presence,
+    all_away, notification_identity, notification_recorded_image, notification_services, recorded_event_image, setup_presence,
 )
 
 
@@ -18,6 +18,28 @@ def test_notification_identity_preserves_individual_event_links():
     assert next_group == group
     assert next_tag != tag
     assert notification_identity("entry", 1, {"event_id": "person"}, "2026-01-01T12:00:00Z")[1] != tag
+    assert notification_identity("entry", 1, {"access_event_id": "a"}, "same")[1] != notification_identity(
+        "entry", 1, {"access_event_id": "b"}, "same")[1]
+
+
+async def test_access_notification_shares_paired_frame_capture(monkeypatch):
+    import base64
+
+    item = {"id": "event", "device": "door", "category": "access", "type": "Card"}
+    frame = AsyncMock(return_value=base64.b64encode(b"jpeg").decode())
+    explorer = SimpleNamespace(data={"access_links": [{"device": "door", "entry": "nvr", "channel": 2}]},
+        access_frames=SimpleNamespace(history=lambda: [item], frame=frame))
+    hass = SimpleNamespace(data={"hik_assistant_explorer": explorer})
+    entry = SimpleNamespace(domain="hik_assistant", entry_id="nvr")
+    fallback = AsyncMock(return_value=b"fallback")
+    monkeypatch.setattr("custom_components.hik_assistant.presence.recorded_event_image", fallback)
+    event = {"access_event_id": "event", "channel_id": 2}
+    assert await notification_recorded_image(hass, entry, None, event, "time") == b"jpeg"
+    frame.assert_awaited_once_with(item, entry, 2)
+    fallback.assert_not_awaited()
+    event["channel_id"] = 3
+    assert await notification_recorded_image(hass, entry, None, event, "time") == b"fallback"
+    assert frame.await_count == 1
 
 
 def test_notification_services_migrate_and_validate_selections():

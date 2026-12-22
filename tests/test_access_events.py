@@ -40,6 +40,7 @@ def test_only_new_paired_events_are_forwarded_for_notifications(monkeypatch):
     payload = hass.bus.async_fire.call_args.args[1]
     assert payload["event_id"] == "access" and payload["event_label"] == "Card"
     assert payload["channel_id"] == 2 and payload["camera_name"] == "Gate camera"
+    assert payload["access_event_id"] == normalize_event(events[1])["id"]
     assert "CardNo" not in payload and "PIN" not in payload
     frames.notify_new_access_events([], 1005)
     events.append(raw(_key="before-repair", _t=1005))
