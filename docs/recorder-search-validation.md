@@ -94,3 +94,9 @@ decoded successfully with nonzero audio levels. Their ISAPI channel responses
 contained audio codec information but omitted `Audio.enabled`. The integration
 now treats that flag as unknown and enables optional audio conversion for the
 compatibility player. Browser and Companion playback still require device testing.
+
+## Stream decoding check
+
+Run `python scripts/probe_streams.py --host <origin> --username <user> --channel <number> --audio` with FFmpeg installed. The password is prompted for or read from `HIK_PROBE_PASSWORD`. The probe discovers advertised channels, decodes live and indexed recording streams through the integration relay, and discards the output. Use `--mode live` or `--mode recorded` to limit the check. `--sub` selects the live substream. Recording checks use the main recording track and default to two hours ago. Use `--minutes-ago` to select another interval. `--encrypted` prompts for the stream verification code.
+
+On the authorized test recorder, one clear channel decoded 90 live and 90 recorded video frames and three seconds of audio in each mode. All four FFmpeg checks exited successfully. Encrypted hardware, browser playback and Companion playback remain unverified by this check.
