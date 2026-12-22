@@ -916,12 +916,23 @@ class HikAssistantPanel extends HTMLElement {
         if (mark && resolvedScope === "channel" && Number(mark.channel) !== reviewed.channel) return;
         await load(reviewed, 0, ++generation, true);
       };
+      const reviewCurrent = () => {
+        reviewed = null; revision = null; resolvedScope = null;
+        return load({entry:this.entry.value, channel:Number(this.channel.value),
+          query:plate.value, scope:writeScope.value}, 0, ++generation);
+      };
       list.addEventListener("toggle", () => {
-        if (list.open) this.refreshRecorderPlateList().catch(() => {});
+        if (list.open) reviewCurrent().catch(() => {});
+        else { generation++; reviewed = null; }
+      });
+      writeScope.addEventListener("change", () => {
+        if (list.open) reviewCurrent().catch(() => {});
+      });
+      this.channel.addEventListener("change", () => {
+        if (list.open) reviewCurrent().catch(() => {});
       });
       this.plateListTimer = setInterval(() => this.refreshRecorderPlateList().catch(() => {}), 60000);
-      const review = this.button(list, "Review recorder list", () => load({entry:this.entry.value,
-        channel:Number(this.channel.value), query:plate.value, scope:writeScope.value}, 0, ++generation));
+      const review = this.button(list, "Review recorder list", reviewCurrent);
       list.insertBefore(review, results);
     }
     this.searchArea = searchArea;

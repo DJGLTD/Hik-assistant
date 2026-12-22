@@ -1165,7 +1165,6 @@ test("recorder plate list can be reviewed without writing", async ({page}, info)
   await page.goto("/hik-assistant");
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await page.getByText("Recorder plate list", {exact:true}).click();
-  await page.getByRole("button", {name:"Review recorder list"}).click();
   await expect(page.getByRole("button", {name:"TEST1 · Allowlist"})).toBeVisible();
   if (process.env.CAPTURE_UI === "1" && info.project.name !== "tablet") {
     await page.getByText("Recorder plate list", {exact:true}).locator("..").screenshot({
@@ -1194,7 +1193,6 @@ test("recorder plate list refreshes changed revisions without discarding unchang
   await page.goto("/hik-assistant");
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await page.getByText("Recorder plate list", {exact:true}).click();
-  await page.getByRole("button", {name:"Review recorder list"}).click();
   await expect(page.getByRole("button", {name:"FIRST · Allowlist"})).toBeVisible();
   await page.getByRole("button", {name:"Load more plates"}).click();
   await expect(page.getByRole("button", {name:"SECOND · Blocklist"})).toBeVisible();
@@ -1228,7 +1226,6 @@ test("plate review and updates use the selected camera scope", async ({page}) =>
   await page.getByText("Recorder plate list", {exact:true}).click();
   await page.getByLabel("Plate number").fill("TEST1");
   await page.getByLabel("Plate list scope").selectOption("channel");
-  await page.getByRole("button", {name:"Review recorder list"}).click();
   await expect.poll(() => review?.scope).toBe("channel");
   await expect(page.getByText("0 matching camera plates")).toBeVisible();
   page.once("dialog", async dialog => {
