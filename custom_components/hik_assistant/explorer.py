@@ -1169,20 +1169,20 @@ class Explorer:
                 "expires": monotonic() + 300}
             event["image"] = {"previewToken": token}
 
-    async def play(self, source, relay=None, transcode=False):
+    async def play(self, source, relay=None, transcode=False, audio=False):
         from homeassistant.components import stream
         from homeassistant.components.camera import get_dynamic_camera_stream_settings
         from homeassistant.setup import async_setup_component
         if not await async_setup_component(self.hass, "stream", {}):
             raise ValueError("Stream integration unavailable")
         resources = [relay] if relay else []
-        if transcode:
+        if transcode or audio:
             from .transcode import TranscodeRelay
 
             if not await async_setup_component(self.hass, "ffmpeg", {}):
                 raise ValueError("FFmpeg integration unavailable")
             from homeassistant.components.ffmpeg import get_ffmpeg_manager
-            converter = TranscodeRelay(get_ffmpeg_manager(self.hass).binary, source)
+            converter = TranscodeRelay(get_ffmpeg_manager(self.hass).binary, source, copy_video=not transcode)
             source = await converter.start()
             resources.append(converter)
         try:
@@ -1692,7 +1692,7 @@ class ExplorerView(HomeAssistantView):
                 else:
                     convert = bool(compatibility)
                 source = await device.async_stream_source(stream, channel)
-                worker = await ex.play(source, transcode=convert)
+                worker = await ex.play(source, transcode=convert, audio=bool(getattr(stream, "audio", False)))
                 ex.audit(user, action, entry.entry_id, channel)
                 token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"),
                                  address=policy_address(request))
@@ -1776,7 +1776,8 @@ class ExplorerView(HomeAssistantView):
                     try:
                         # Recorder search metadata can report a different codec from the RTSP track.
                         convert = bool(body.get("compatible"))
-                        worker = await ex.play(source, relay, transcode=convert)
+                        worker = await ex.play(source, relay, transcode=convert,
+                                               audio=any(getattr(s, "audio", False) for s in camera.streams))
                     except Exception:
                         await relay.close()
                         raise

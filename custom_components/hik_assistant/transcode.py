@@ -48,11 +48,12 @@ def stream_quality(stream):
 
 
 class TranscodeRelay:
-    """Serve a single browser-compatible MPEG-TS stream over loopback HTTP."""
+    """Serve browser-compatible MPEG-TS over loopback HTTP."""
 
-    def __init__(self, binary, source):
+    def __init__(self, binary, source, *, copy_video=False):
         self.binary = binary
         self.source = source
+        self.copy_video = copy_video
         self.token = secrets.token_urlsafe(32)
         self.server = None
         self.tasks = set()
@@ -75,11 +76,7 @@ class TranscodeRelay:
             if len(self.tasks) > 4:
                 return
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n")
-            output = ("-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "96k",
-                      "-vf", "scale=w='min(1280,iw)':h=-2", "-c:v", "libx264", "-threads", "2",
-                      "-preset", "superfast", "-tune", "zerolatency", "-bf", "0",
-                      "-pix_fmt", "yuv420p", "-g", "12", "-muxdelay", "0", "-muxpreload", "0",
-                      "-flush_packets", "1", "-f", "mpegts", "pipe:1")
+            output = self.output_arguments()
             process = await asyncio.create_subprocess_exec(
                 self.binary, "-nostdin", "-loglevel", "error", "-threads", "2",
                 "-rtsp_transport", "tcp", "-i", self.source,
@@ -106,6 +103,16 @@ class TranscodeRelay:
             with suppress(OSError):
                 await writer.wait_closed()
             self.tasks.discard(task)
+
+    def output_arguments(self):
+        """Convert camera audio to AAC while optionally preserving the video stream."""
+        video = (("-c:v", "copy") if self.copy_video else
+                 ("-vf", "scale=w='min(1280,iw)':h=-2", "-c:v", "libx264", "-threads", "2",
+                  "-preset", "superfast", "-tune", "zerolatency", "-bf", "0",
+                  "-pix_fmt", "yuv420p", "-g", "12"))
+        return ("-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "96k",
+                *video, "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1",
+                "-f", "mpegts", "pipe:1")
 
     @staticmethod
     async def _stop_process(process):
