@@ -42,6 +42,15 @@ async def test_automation_search_and_mark(hass, init_integration, monkeypatch):
         "plate": "abc123", "label": "Reviewed", "nvr_list": "allow"}, blocking=True)
     update.assert_awaited_once()
     assert hass.data[f"{DOMAIN}_explorer"].data["marks"][f"{init_integration.entry_id}:1"]["ABC123"] == "Reviewed"
+    await hass.services.async_call(DOMAIN, "mark_plate", {
+        "config_entry_id": init_integration.entry_id, "channel": 1, "plate": "def456",
+        "label": "Visitor", "nvr_list": "block", "nvr_scope": "channel"}, blocking=True)
+    assert update.await_args.args[2:] == ("DEF456", 0)
+    assert update.await_args.kwargs == {"channel": 1}
+    with pytest.raises(HomeAssistantError, match="Choose an NVR list"):
+        await hass.services.async_call(DOMAIN, "mark_plate", {
+            "config_entry_id": init_integration.entry_id, "channel": 1, "plate": "xyz",
+            "label": "Review", "nvr_scope": "channel"}, blocking=True)
 
 
 def test_search_window_requires_timezone_and_bounds():

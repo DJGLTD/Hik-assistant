@@ -139,14 +139,21 @@ def setup_automation_services(hass):
         if not plate or any(ord(c) < 32 for c in plate):
             raise HomeAssistantError("Invalid plate.")
         group = call.data.get("nvr_list")
+        scope = call.data.get("nvr_scope", "recorder")
+        if "nvr_scope" in call.data and not group:
+            raise HomeAssistantError("Choose an NVR list before selecting its scope.")
         user = await actor(call)
         if group:
             lock = ex.plate_locks.setdefault(entry.entry_id, asyncio.Lock())
             try:
                 async with lock:
-                    await update_recorder_plate(hass, device, plate, 1 if group == "allow" else 0)
+                    if scope == "channel":
+                        await update_recorder_plate(hass, device, plate, 1 if group == "allow" else 0, channel=channel)
+                    else:
+                        await update_recorder_plate(hass, device, plate, 1 if group == "allow" else 0)
             except Exception as err:
                 raise HomeAssistantError("Recorder update could not be verified. Check the NVR list before retrying.") from err
+            ex.audit(user, "automation_nvr_mark", entry.entry_id, channel, f"{plate} · {scope} · {group}")
         save_plate_mark(ex, user, entry.entry_id, channel, plate, call.data["label"])
 
     channels = {vol.Required("channels"): vol.All(cv.ensure_list, [vol.All(int, vol.Range(min=1))], vol.Length(min=1, max=32))}
@@ -162,7 +169,8 @@ def setup_automation_services(hass):
             vol.Required("source_channel"): vol.All(int, vol.Range(min=1)), vol.Required("event_time"): cv.string,
             vol.Required("type"): kind, vol.Optional("rect"): dict}, True),
         ("mark_plate", mark, {**common, vol.Required("plate"): vol.All(str, vol.Length(min=1, max=32)),
-            vol.Required("label"): vol.All(str, vol.Length(max=64)), vol.Optional("nvr_list"): vol.In(["allow", "block"])}, False),
+            vol.Required("label"): vol.All(str, vol.Length(max=64)), vol.Optional("nvr_list"): vol.In(["allow", "block"]),
+            vol.Optional("nvr_scope"): vol.In(["recorder", "channel"])}, False),
     ):
         async_register_admin_service(hass, DOMAIN, name, handler, schema=vol.Schema(schema),
                                      supports_response=SupportsResponse.ONLY if response else SupportsResponse.NONE)

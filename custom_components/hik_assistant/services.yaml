@@ -180,7 +180,7 @@ search_acusearch:
 
 mark_plate:
   name: Mark a license plate
-  description: Save a review label and optionally update the recorder-wide plate list. Requires administrator access.
+  description: Save a review label and optionally update a camera or recorder plate list. Requires administrator access.
   fields:
     config_entry_id:
       required: true
@@ -202,7 +202,12 @@ mark_plate:
       selector:
         text:
     nvr_list:
-      description: Optional recorder-wide list. Changing it may affect connected access control.
+      description: Optional list group. Changing it may affect connected access control.
       selector:
         select:
           options: [allow, block]
+    nvr_scope:
+      description: List scope when nvr_list is set. Defaults to recorder-wide.
+      selector:
+        select:
+          options: [recorder, channel]

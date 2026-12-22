@@ -103,7 +103,7 @@ Home Assistant exposes administrator-only actions for ANPR, AcuSeek, AcuSearch a
 * `hik_assistant.search_plates` accepts a config entry, channel, timezone-aware start and end, and an optional plate filter. Pass the returned `next_page` as `page` to continue with the same search parameters.
 * `hik_assistant.search_acuseek` accepts channels, a text query, a time range, language and similarity.
 * `hik_assistant.search_acusearch` accepts a source channel and event time, target channels, target type, a time range and an optional rectangle in 0–1000 coordinates.
-* `hik_assistant.mark_plate` saves a review label. Setting `nvr_list` to `allow` or `block` explicitly updates the recorder-wide list and may affect connected access control. Omit it for a Home Assistant review label only.
+* `hik_assistant.mark_plate` saves a review label. Setting `nvr_list` to `allow` or `block` updates the recorder-wide list by default. Set `nvr_scope` to `channel` to update the selected camera list on supported devices. List changes may affect connected access control. Omit `nvr_list` for a Home Assistant review label only.
 
 For example, a script can collect a page of plate detections with `response_variable`.
 
