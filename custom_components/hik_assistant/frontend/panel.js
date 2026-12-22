@@ -1755,7 +1755,7 @@ class HikAssistantPanel extends HTMLElement {
     const history = this.viewerHistory;
     if (history.entry !== entry || history.channel !== channel) return;
     let changed = !history.rows;
-    let prependOnly = automatic && !!history.rows;
+    let prependOnly = automatic && !!history.rows && history.newestTime !== undefined;
     const additions = [];
     // Keep previously loaded pages when refreshing the newest page.
     if ((history.oldestTime ?? -Infinity) < history.floor) {

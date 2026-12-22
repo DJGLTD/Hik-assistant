@@ -81,7 +81,7 @@ test("older event pages retain their window until the recorder cursor is exhaust
 function setup() {
   let Panel;
   const context = {
-    HTMLElement:class {}, document:{hidden:false}, screen:{orientation:{unlock() {}}}, window:{loadCardHelpers:async () => ({}), RTCPeerConnection:class {}},
+    HTMLElement:class {}, document:{hidden:false, addEventListener() {}, removeEventListener() {}}, screen:{orientation:{unlock() {}}}, window:{loadCardHelpers:async () => ({}), RTCPeerConnection:class {}},
     customElements:{define:(_, cls) => { Panel = cls; }, get:name => name === "ha-camera-stream" ? class {} : undefined},
     setTimeout:() => 1, clearTimeout() {}, setInterval:() => 2, clearInterval() {}
   };
