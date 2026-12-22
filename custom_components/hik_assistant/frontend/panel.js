@@ -329,6 +329,10 @@ class HikAssistantPanel extends HTMLElement {
       .timeline-actions .timeline-play .hik-icon { width:22px; height:22px }
       .timeline-actions .timeline-speed { font-weight:650; font-variant-numeric:tabular-nums }
       .timeline-speed .speed-value { font-size:18px; line-height:22px }
+      .seek-attributes details { margin:10px 0; border:1px solid var(--hik-line); border-radius:10px; padding:10px }
+      .seek-attributes summary { cursor:pointer; color:var(--hik-accent); font-weight:600 }
+      .seek-attributes small { display:block; color:var(--hik-muted); margin:5px 0 }
+      .seek-attributes select[multiple] { min-height:84px }
       .timeline-panel > p { text-align:center; font-weight:650; font-variant-numeric:tabular-nums; margin:12px 0 4px }
       .plate-list { margin:0 }
       .plate-list label { display:flex; flex-direction:column; gap:5px; margin:8px 0; max-width:360px }
@@ -655,7 +659,7 @@ class HikAssistantPanel extends HTMLElement {
       this.seekExample = example || null;
       if (example) this.text.value = example.text;
     };
-    this.seekLanguage.onchange = () => this.loadSeekExamples();
+    this.seekLanguage.onchange = () => { this.clearSeekAttributes(); this.loadSeekExamples(); };
     this.seekExamplesStatus = this.el("small", "", this.seekOptions);
     this.seekExamplesStatus.setAttribute("role", "status");
     this.retrySeekExamples = this.button(this.seekOptions, "Retry examples", () => this.loadSeekExamples());
@@ -665,6 +669,17 @@ class HikAssistantPanel extends HTMLElement {
     for (const type of ["all", "human", "vehicle", "nonmotorVehicle", "item", "animal"]) {
       this.el("option", type, this.targetType).value = type;
     }
+    this.seekAttributes = this.el("div", undefined, this.seekOptions);
+    this.seekAttributes.className = "seek-attributes";
+    const attributeDetails = this.el("details", undefined, this.seekAttributes);
+    this.el("summary", "Search by attributes", attributeDetails);
+    this.targetType.onchange = () => this.clearSeekAttributes();
+    this.button(attributeDetails, "Load target attributes", () => this.loadSeekAttributes());
+    this.seekAttributeStatus = this.el("small", "", attributeDetails);
+    this.seekAttributeStatus.setAttribute("role", "status");
+    this.seekAttributeFields = this.el("div", undefined, attributeDetails);
+    this.seekGenerate = this.button(attributeDetails, "Build description", () => this.buildSeekDescription());
+    this.seekGenerate.hidden = true;
     this.similarity = this.field(this.seekOptions, "Minimum similarity (%)", "number");
     this.similarity.min = 0; this.similarity.max = 100; this.similarity.step = 1; this.similarity.value = 60;
     this.searchCameraPicker = this.el("div", undefined, this.searchArea);
@@ -1563,6 +1578,7 @@ class HikAssistantPanel extends HTMLElement {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   channels() {
+    this.clearSeekAttributes();
     this.channel.replaceChildren();
     const d = this.devices?.find(x => x.id === this.entry.value);
     for (const c of d?.cameras || []) this.el("option", c.name, this.channel).value = c.id;
@@ -1645,6 +1661,71 @@ class HikAssistantPanel extends HTMLElement {
       if (!current()) return;
       this.seekExamplesStatus.textContent = "Recorder examples unavailable.";
       this.retrySeekExamples.hidden = false;
+    }
+  }
+  clearSeekAttributes() {
+    this.seekAttributeGeneration = (this.seekAttributeGeneration || 0) + 1;
+    this.seekAttributeFields?.replaceChildren();
+    if (this.seekAttributeStatus) this.seekAttributeStatus.textContent = "";
+    if (this.seekGenerate) this.seekGenerate.hidden = true;
+    this.seekAttributeInputs = [];
+  }
+  async loadSeekAttributes() {
+    this.clearSeekAttributes();
+    const target = this.targetType.value, language = this.seekLanguage.value, entry = this.entry.value;
+    if (target === "all") {
+      this.seekAttributeStatus.textContent = "Choose a specific target to load attributes.";
+      return;
+    }
+    const generation = this.seekAttributeGeneration;
+    const current = () => generation === this.seekAttributeGeneration && entry === this.entry.value &&
+      target === this.targetType.value && language === this.seekLanguage.value;
+    this.seekAttributeStatus.textContent = "Loading recorder attributes…";
+    try {
+      const {attributes} = await this.api("seek_attributes", {target, language});
+      if (!current()) return;
+      for (const attr of attributes || []) {
+        const label = this.el("label", attr.label, this.seekAttributeFields);
+        const input = this.el("select", undefined, label);
+        if (attr.max > 1) {
+          input.multiple = true;
+          input.size = Math.min(4, attr.values.length);
+          input.onchange = () => {
+            const selected = [...input.selectedOptions];
+            for (const option of selected.slice(attr.max)) option.selected = false;
+          };
+        } else this.el("option", "Any", input).value = "";
+        for (const value of attr.values) this.el("option", value.label, input).value = String(value.key);
+        this.seekAttributeInputs.push({key:attr.key, input});
+      }
+      this.seekAttributeStatus.textContent = this.seekAttributeInputs.length ? "Choose attributes to build a description." :
+        "No attributes available for this target.";
+      this.seekGenerate.hidden = !this.seekAttributeInputs.length;
+    } catch (error) {
+      if (current()) this.seekAttributeStatus.textContent = error.message;
+    }
+  }
+  async buildSeekDescription() {
+    const selections = (this.seekAttributeInputs || []).map(({key, input}) => ({
+      key, values:[...input.selectedOptions].filter(o => o.value).map(o => Number(o.value))
+    })).filter(item => item.values.length);
+    if (!selections.length) {
+      this.seekAttributeStatus.textContent = "Choose at least one attribute.";
+      return;
+    }
+    const generation = this.seekAttributeGeneration, entry = this.entry.value;
+    this.seekAttributeStatus.textContent = "Building description…";
+    try {
+      const result = await this.api("seek_description", {
+        target:this.targetType.value, language:this.seekLanguage.value, selections
+      });
+      if (generation !== this.seekAttributeGeneration || entry !== this.entry.value) return;
+      this.text.value = result.text;
+      this.seekExample = null;
+      this.seekExamples.value = "";
+      this.seekAttributeStatus.textContent = "Description ready to search.";
+    } catch (error) {
+      if (generation === this.seekAttributeGeneration) this.seekAttributeStatus.textContent = error.message;
     }
   }
   searchCameraOptions() {

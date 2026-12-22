@@ -34,6 +34,7 @@ _LOGGER = logging.getLogger(__name__)
 PERMISSIONS = {"live", "playback", "anpr", "acusearch", "acuseek", "mark", "ptz"}
 ACTION_PERMISSIONS = {
     "seek": "acuseek", "seek_status": "acuseek", "seek_examples": "acuseek", "seek_limits": "acuseek",
+    "seek_attributes": "acuseek", "seek_description": "acuseek",
     "search": "acusearch", "search_status": "acusearch", "capture": "acusearch",
     "events": "playback", "viewer_events": "playback", "access_revision": "playback",
     "access_events": "playback", "access_frame": "playback", "recordings": "playback", "play": "playback",
@@ -407,6 +408,69 @@ async def seek_examples(device, language):
         if isinstance(key, int) and 1 <= key <= 128:
             examples.append({"text": item["example"][:256], "key": key})
     return examples
+
+
+SEEK_TARGETS = {"human", "vehicle", "nonmotorVehicle", "item", "animal", "infer"}
+
+
+def seek_language(language):
+    if not isinstance(language, str) or not re.fullmatch(r"[A-Za-z][A-Za-z _-]{0,39}", language):
+        raise ValueError("Invalid search language")
+    return {"English": "english", "SimChinese": "chinese"}.get(language, language)
+
+
+async def seek_attributes(device, target, language):
+    """Read the recorder's available attributes for one AcuSeek target."""
+    if not isinstance(target, str) or target not in SEEK_TARGETS:
+        raise ValueError("Invalid AcuSeek target")
+    result = await json_request(device, "Intelligent/AcuSeek/SearchAcuSeekTarget",
+                                {"type": target, "language": seek_language(language)})
+    targets = []
+    for entry in (result.get("termList") or [])[:16]:
+        if not isinstance(entry, dict) or entry.get("type") != target:
+            continue
+        for term in (entry.get("terms") or [])[:64]:
+            if not isinstance(term, dict) or term.get("customValueType"):
+                continue
+            key, label = term.get("key"), term.get("property")
+            if type(key) is not int or key < 1 or not isinstance(label, str):
+                continue
+            values = [{"key": v["key"], "label": v["value"][:100]}
+                      for v in (term.get("value") or [])[:128]
+                      if isinstance(v, dict) and type(v.get("key")) is int and v["key"] > 0
+                      and isinstance(v.get("value"), str)]
+            if values:
+                maximum = term.get("termMultipleSelectNumber", 1) if term.get("isupportSelectNum") == 0 else 1
+                maximum = max(1, min(maximum, len(values))) if type(maximum) is int else 1
+                targets.append({"key": key, "label": label[:100], "values": values, "max": maximum})
+    return targets
+
+
+async def seek_description(device, target, language, selections):
+    """Generate a description using only attributes currently advertised by the recorder."""
+    if not isinstance(selections, list) or not 1 <= len(selections) <= 64:
+        raise ValueError("Select AcuSeek attributes")
+    attributes = {item["key"]: item for item in await seek_attributes(device, target, language)}
+    terms, seen = [], set()
+    for selection in selections:
+        if not isinstance(selection, dict):
+            raise ValueError("Invalid AcuSeek attribute")
+        key, values = selection.get("key"), selection.get("values")
+        if type(key) is not int or key not in attributes or key in seen or not isinstance(values, list):
+            raise ValueError("Invalid AcuSeek attribute")
+        attribute = attributes[key]
+        allowed = {v["key"] for v in attribute["values"]}
+        if (not 1 <= len(values) <= attribute["max"] or any(type(v) is not int or v not in allowed for v in values)
+                or len(set(values)) != len(values)):
+            raise ValueError("Invalid AcuSeek attribute values")
+        seen.add(key)
+        terms.append({"key": key, "value": [{"key": v} for v in values]})
+    result = await json_request(device, "Intelligent/AcuSeek/GenerateAcuSeekText",
+                                {"type": target, "language": seek_language(language), "terms": terms})
+    text = result.get("text")
+    if not isinstance(text, str) or not text.strip() or len(text) > 1024:
+        raise DeviceSearchError("Recorder could not generate an AcuSeek description.")
+    return text
 
 
 async def recorder_plates(device, channel, start, end, page=None):
@@ -1502,6 +1566,12 @@ class ExplorerView(HomeAssistantView):
                 return web.json_response({"engines": await analysis_engines(device, channel)})
             if action == "seek_examples":
                 return web.json_response({"examples": await seek_examples(device, body.get("language", "English"))})
+            if action == "seek_attributes":
+                return web.json_response({"attributes": await seek_attributes(
+                    device, body.get("target"), body.get("language", "English"))})
+            if action == "seek_description":
+                return web.json_response({"text": await seek_description(
+                    device, body.get("target"), body.get("language", "English"), body.get("selections"))})
             if action in ("ptz", "ptz_status", "ptz_preset"):
                 if not permitted(ex.data["policy"], user, channel, "live", policy_address(request), entry.entry_id):
                     raise web.HTTPForbidden()

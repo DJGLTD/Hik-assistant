@@ -15,6 +15,41 @@ from custom_components.hik_assistant.explorer import parse_time, permitted, reco
 from custom_components.hik_assistant.presence import all_away
 
 
+@pytest.mark.asyncio
+async def test_seek_attributes_and_description_use_recorder_options(monkeypatch):
+    request = AsyncMock(side_effect=[
+        {"termList": [{"type": "human", "terms": [
+            {"key": 1, "property": "Tops", "isupportSelectNum": 1,
+             "value": [{"key": 1, "value": "Black"}, {"key": 2, "value": "White"}]},
+            {"key": 4, "property": "Plate", "customValueType": "licensePlate",
+             "value": [{"key": 1, "value": "Other"}]}]}]},
+        {"termList": [{"type": "human", "terms": [
+            {"key": 1, "property": "Tops", "isupportSelectNum": 1,
+             "value": [{"key": 1, "value": "Black"}]}]}]},
+        {"text": "Person wearing black"}])
+    monkeypatch.setattr(explorer, "json_request", request)
+    attributes = await explorer.seek_attributes(object(), "human", "English")
+    assert attributes == [{"key": 1, "label": "Tops", "max": 1,
+                           "values": [{"key": 1, "label": "Black"}, {"key": 2, "label": "White"}]}]
+    assert await explorer.seek_description(object(), "human", "English",
+                                           [{"key": 1, "values": [1]}]) == "Person wearing black"
+    assert request.await_args_list[-1].args[1:] == (
+        "Intelligent/AcuSeek/GenerateAcuSeekText",
+        {"type": "human", "language": "english", "terms": [{"key": 1, "value": [{"key": 1}]}]})
+
+
+@pytest.mark.asyncio
+async def test_seek_description_rejects_unadvertised_values(monkeypatch):
+    request = AsyncMock(return_value={"termList": [{"type": "vehicle", "terms": [
+        {"key": 1, "property": "Color", "value": [{"key": 2, "value": "Blue"}]}]}]})
+    monkeypatch.setattr(explorer, "json_request", request)
+    with pytest.raises(ValueError, match="attribute values"):
+        await explorer.seek_description(object(), "vehicle", "English", [{"key": 1, "values": [99]}])
+    assert request.await_count == 1
+    with pytest.raises(ValueError, match="target"):
+        await explorer.seek_attributes(object(), [], "English")
+
+
 def test_standard_live_playlist_omits_low_latency_hints():
     playlist = (
         '#EXTM3U\n#EXT-X-TARGETDURATION:6\n'

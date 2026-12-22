@@ -2,6 +2,32 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("AcuSeek builds descriptions from recorder attributes", async ({page}) => {
+  await configureFixture(page);
+  let selections;
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action === "seek_attributes") return route.fulfill({json:{attributes:[
+      {key:1, label:"Tops", max:1, values:[{key:1,label:"Black"},{key:2,label:"White"}]}
+    ]}});
+    if (body?.action === "seek_description") {
+      selections = body.selections;
+      return route.fulfill({json:{text:"Person wearing black"}});
+    }
+    return route.continue();
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Smart Search",exact:true}).click();
+  await page.getByRole("button", {name:"AcuSeek",exact:true}).click();
+  await page.getByLabel("AcuSeek target").selectOption("human");
+  await page.getByText("Search by attributes", {exact:true}).click();
+  await page.getByRole("button", {name:"Load target attributes"}).click();
+  await page.getByLabel("Tops").selectOption("1");
+  await page.getByRole("button", {name:"Build description"}).click();
+  await expect(page.getByLabel("AcuSeek description")).toHaveValue("Person wearing black");
+  expect(selections).toEqual([{key:1,values:[1]}]);
+});
+
 test("activity history shows search terms and viewing session identifiers", async ({page}, info) => {
   await configureFixture(page);
   await page.route("**/api/hik_assistant/explorer", async route => {

@@ -18,6 +18,8 @@ Intelligent search renders results in batches of 50. The recorder adapter collec
 
 AcuSeek loads the recorder's example descriptions when the mode or language changes. Failed requests offer a retry while free-text entry remains available.
 
+Search by attributes loads the selected target's options from the recorder. Build description generates editable search text from the selected attributes. Options are validated against the recorder before generation. Custom text attributes such as license plates remain available through ANPR search.
+
 ## Screenshots
 
 All footage below is synthetic and the Home Assistant instance is an isolated test fixture.
