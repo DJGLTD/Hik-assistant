@@ -2267,6 +2267,9 @@ async def text_search(device, payload, similarity=60):
                     result["resultLimit"] = SEARCH_RESULT_LIMIT
                     target = min(int(result.get("totalMatches", 0)), SEARCH_RESULT_LIMIT)
                     matches = result["matchResults"]
+                    if not isinstance(matches, list):
+                        raise DeviceSearchError("Recorder returned an invalid AcuSeek result page.")
+                    seen_pages = {json.dumps(matches, sort_keys=True, separators=(",", ":"))} if matches else set()
                     while len(matches) < target:
                         position = len(matches) + 1
                         if position == 1:
@@ -2276,9 +2279,13 @@ async def text_search(device, payload, similarity=60):
                             {"taskID": task_id, "searchResultPosition": position,
                              "maxResults": min(100, target - len(matches)), "similarity": similarity})
                         rows = page.get("matchResults") or []
-                        if not rows:
+                        if not isinstance(rows, list):
+                            raise DeviceSearchError("Recorder returned an invalid AcuSeek result page.")
+                        fingerprint = json.dumps(rows, sort_keys=True, separators=(",", ":"))
+                        if not rows or fingerprint in seen_pages:
                             result["resultsIncomplete"] = True
                             break
+                        seen_pages.add(fingerprint)
                         matches.extend(rows[:target - len(matches)])
                     return result
                 await asyncio.sleep(2)

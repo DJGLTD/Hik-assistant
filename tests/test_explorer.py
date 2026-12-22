@@ -440,8 +440,9 @@ async def test_text_search_collects_multiple_pages(monkeypatch):
 @pytest.mark.parametrize("total,limited", [(5000, False), (5001, True)])
 async def test_text_search_reports_result_limit(monkeypatch, total, limited):
     request = AsyncMock(side_effect=[{"taskID": "task"},
-        {"runStatus": "completed", "totalMatches": total, "matchResults": [{"channelID": 1}] * 100},
-        *[{"matchResults": [{"channelID": 1}] * 100} for _ in range(49)], {}])
+        {"runStatus": "completed", "totalMatches": total, "matchResults": [{"id": i} for i in range(100)]},
+        *[{"matchResults": [{"id": i} for i in range(page * 100, (page + 1) * 100)]}
+          for page in range(1, 50)], {}])
     monkeypatch.setattr(explorer, "json_request", request)
     result = await explorer.text_search(object(), {"text": "person"})
     assert result["resultLimitReached"] is limited
@@ -456,6 +457,18 @@ async def test_text_search_reports_missing_page(monkeypatch):
     monkeypatch.setattr(explorer, "json_request", request)
     result = await explorer.text_search(object(), {"text": "person"})
     assert result["resultsIncomplete"] is True
+
+
+async def test_text_search_stops_when_recorder_repeats_a_page(monkeypatch):
+    rows = [{"id": i} for i in range(100)]
+    request = AsyncMock(side_effect=[{"taskID": "task"},
+        {"runStatus": "completed", "totalMatches": 300, "matchResults": rows},
+        {"matchResults": rows}, {}])
+    monkeypatch.setattr(explorer, "json_request", request)
+    result = await explorer.text_search(object(), {"text": "person"})
+    assert result["matchResults"] == rows
+    assert result["resultsIncomplete"] is True
+    assert request.await_args_list[-1].args[1] == "ContentMgmt/DeleteAsynSearchByTextTask"
 
 
 async def test_text_search_forwards_similarity_to_each_page(monkeypatch):
