@@ -1344,6 +1344,14 @@ class HikAssistantPanel extends HTMLElement {
       const refresh = async () => {
         if (!this.isConnected || this.viewer.hidden) return clearInterval(this.accessEventTimer);
         if (document.hidden || !this.token || refreshing) return;
+        // Cameras without access-control links need no revision request.
+        // Keep the minute-based recorder refresh and immediate alert updates.
+        if (camera.linkedEvents === false) {
+          refreshing = true;
+          try { await this.loadViewerEvents(entry, channel, true); }
+          catch (_) {} finally { refreshing = false; }
+          return;
+        }
         refreshing = true;
         try {
           const data = await this.api("access_revision", {entry, channel, token:this.token});
@@ -1357,7 +1365,7 @@ class HikAssistantPanel extends HTMLElement {
           // The session or permissions may have changed while the viewer was open.
         } finally { refreshing = false; }
       };
-      this.accessEventTimer = setInterval(refresh, 10000);
+      this.accessEventTimer = setInterval(() => refresh(), camera.linkedEvents === false ? 60000 : 10000);
       this.onViewerVisibility = () => { if (!document.hidden) refresh(); };
       document.addEventListener("visibilitychange", this.onViewerVisibility);
     }
@@ -3849,6 +3857,24 @@ class HikAssistantPanel extends HTMLElement {
               result.textContent = "Test unavailable. Try again.";
               throw error;
             } finally { button.disabled = false; }
+          });
+          const audioResult = this.el("p", "", output);
+          this.button(output, "Test audio · " + stream.id, async () => {
+            if (camera.value !== selection) return;
+            audioResult.textContent = "Checking decoded audio…";
+            try {
+              const test = await this.api("stream_test", {entry:selection.slice(0, split),
+                channel:Number(selection.slice(split + 1)), stream:stream.id, kind:"audio"});
+              const messages = {decoded:"Audio decoded", encrypted_audio:"Encrypted audio is unsupported",
+                no_audio:"No decodable audio", relay_rejected:"Recorder rejected the relay",
+                timeout:"Timed out waiting for audio", ffmpeg_unavailable:"FFmpeg unavailable"};
+              audioResult.textContent = (messages[test.state] || "Audio test failed") +
+                (test.state === "decoded" ? ` · peak ${test.peak_db} dB · average ${test.mean_db} dB` +
+                  (test.peak_db <= -80 ? " · near silent" : "") : "");
+            } catch (error) {
+              audioResult.textContent = "Audio test unavailable. Try again.";
+              throw error;
+            }
           });
         }
       }

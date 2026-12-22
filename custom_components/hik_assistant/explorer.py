@@ -1891,6 +1891,8 @@ class ExplorerView(HomeAssistantView):
             if action == "devices":
                 devices = []
                 policy = ex.data["policy"]
+                linked_channels = {(link.get("entry"), link.get("channel"))
+                                   for link in ex.data["access_links"]}
                 local = False if user.is_admin else is_local_peer(policy, policy_address(request))
                 for entry in ex.hass.config_entries.async_entries(DOMAIN):
                     device = getattr(entry, "runtime_data", None)
@@ -1901,6 +1903,7 @@ class ExplorerView(HomeAssistantView):
                         permissions = channel_permissions(policy, user, camera.id, local, entry.entry_id)
                         if permissions:
                             cameras.append({"id": camera.id, "name": camera.name,
+                                            "linkedEvents": (entry.entry_id, camera.id) in linked_channels,
                                             "permissions": sorted(permissions)})
                     if cameras:
                         devices.append({"id": entry.entry_id, "name": entry.title, "cameras": cameras})
@@ -1945,13 +1948,16 @@ class ExplorerView(HomeAssistantView):
                                and s.enabled), None)
                 if not stream:
                     raise ValueError("Select an enabled camera stream")
+                kind = body.get("kind", "video")
+                if kind not in ("video", "audio"):
+                    raise ValueError("Invalid stream test type")
                 if ex.stream_tests.locked():
                     raise web.HTTPTooManyRequests(reason="Stream tests are busy. Try again shortly.")
                 from .stream_probe import probe_stream
 
                 async with ex.stream_tests:
-                    result = await probe_stream(ex.hass, device, entry, camera, stream)
-                ex.audit(user, "stream_test", entry.entry_id, channel, f"Stream {stream.id} · {result['state']}")
+                    result = await probe_stream(ex.hass, device, entry, camera, stream, kind=kind)
+                ex.audit(user, "stream_test", entry.entry_id, channel, f"Stream {stream.id} · {kind} · {result['state']}")
                 return web.json_response(result)
             if action == "seek_status":
                 status, report = await asyncio.gather(seek_capabilities(device, channel, overview=True),

@@ -211,3 +211,7 @@ Synthetic status renders are available for [desktop](screenshots/acuseek-engine-
 Plate-review updates are grouped by camera for 500 ms to reduce repeated requests during bursts. Pending label reads are serialized per camera. Synthetic stream diagnostic renders are available for [desktop](screenshots/stream-test-desktop.png) and [mobile](screenshots/stream-test-mobile.png).
 
 When a background event screenshot becomes available, the camera viewer refreshes its history. A retained image revision replaces a previously failed thumbnail row without rebuilding unchanged rows.
+
+Camera viewers without linked access-control events skip the ten-second access revision check. They refresh recorder history once per minute and still respond to incoming event alerts and returning to the app. Linked cameras retain the ten-second check. This reduces routine viewer requests from six revision checks and one history refresh per minute to one history refresh per minute on unlinked cameras, excluding incoming alerts.
+
+Stream settings can also test audio by decoding up to three seconds through the private relay. The result reports average and peak levels without retaining audio or exposing decoder logs. Near-silent audio and unsupported encrypted audio are identified separately. Browser audio output and physical recorder behavior still require hardware validation.

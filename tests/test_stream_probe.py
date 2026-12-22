@@ -10,6 +10,34 @@ import pytest
 from custom_components.hik_assistant import stream_probe
 
 
+@pytest.mark.parametrize(("log", "code", "status", "expected"), [
+    (b"mean_volume: -25.0 dB\nmax_volume: -8.0 dB", 0, {},
+     {"state": "decoded", "mean_db": -25.0, "peak_db": -8.0}),
+    (b"private input", 1, {"state": "encrypted"}, {"state": "encrypted_audio"}),
+    (b"private input", 1, {"state": "none"}, {"state": "no_audio"}),
+])
+def test_audio_summary_excludes_decoder_logs(log, code, status, expected):
+    assert stream_probe.audio_result(log, code, status) == expected
+
+
+async def test_audio_test_decodes_and_closes_relay(monkeypatch):
+    relay = SimpleNamespace(start=AsyncMock(return_value="rtsp://127.0.0.1/private"),
+                            close=AsyncMock(), failure=None, audio_status={"state": "clear"})
+    process = SimpleNamespace(returncode=0, communicate=AsyncMock(
+        return_value=(b"", b"mean_volume: -22.0 dB\nmax_volume: -4.0 dB")))
+    spawn = AsyncMock(return_value=process)
+    monkeypatch.setattr(stream_probe, "LiveRelay", Mock(return_value=relay))
+    monkeypatch.setattr("homeassistant.setup.async_setup_component", AsyncMock(return_value=True))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    device = SimpleNamespace(device_info=SimpleNamespace(ip_address="192.0.2.1"), rtsp_port_forced=554,
+                             username="user", password="secret")
+    result = await stream_probe.probe_stream(None, device, SimpleNamespace(options={}),
+                                             SimpleNamespace(id=1), SimpleNamespace(id=101), kind="audio")
+    assert result == {"state": "decoded", "mean_db": -22.0, "peak_db": -4.0}
+    assert "volumedetect" in spawn.await_args.args
+    relay.close.assert_awaited_once()
+
+
 @pytest.fixture(autouse=True)
 def mock_ffmpeg_module(monkeypatch):
     """Keep unit tests independent of the optional Home Assistant FFmpeg package."""

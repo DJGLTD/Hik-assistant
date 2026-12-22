@@ -2,6 +2,35 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("unlinked camera history avoids frequent revision requests", async ({page}) => {
+  await configureFixture(page);
+  await page.addInitScript(() => {
+    const original = window.setInterval;
+    window.setInterval = (fn, delay, ...args) => {
+      if (delay === 60000) window.testHistoryTick = () => fn(...args);
+      return original(fn, delay, ...args);
+    };
+  });
+  const actions = [];
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    actions.push(body.action);
+    if (body.action === "devices") {
+      const response = await route.fetch();
+      const data = await response.json();
+      for (const device of data.devices) for (const camera of device.cameras) camera.linkedEvents = false;
+      return route.fulfill({json:data});
+    }
+    return route.continue();
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"View North entrance live"}).click();
+  await expect.poll(() => page.evaluate(() => typeof window.testHistoryTick)).toBe("function");
+  await page.evaluate(() => window.testHistoryTick());
+  await expect.poll(() => actions.includes("viewer_events")).toBe(true);
+  expect(actions).not.toContain("access_revision");
+});
+
 test("newly retained event images replace failed thumbnail rows", async ({page}) => {
   await configureFixture(page);
   await page.goto("/hik-assistant");
@@ -162,8 +191,31 @@ test("stream diagnostics test the selected video without displaying codes", asyn
   expect(tested.stream).toBe("101");
   expect(tested).not.toHaveProperty("verification_code");
   if (process.env.CAPTURE_UI === "1" && info.project.name !== "tablet") {
+    await page.getByRole("button", {name:"Test audio · 101"}).evaluate(el => el.scrollIntoView({block:"center"}));
     await page.screenshot({path:path.join("docs/ui/screenshots", `stream-test-${info.project.name}.png`)});
   }
+});
+
+test("stream diagnostics report decoded audio without exposing codes", async ({page}) => {
+  await configureFixture(page);
+  let tested;
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const body = route.request().postDataJSON();
+    if (body?.action === "stream_status") return route.fulfill({json:{encryptionEnabled:false,
+      codeConfigured:false, codeSource:"none", streams:[{id:"101", codec:"H.264", enabled:true}]}});
+    if (body?.action === "stream_test") {
+      tested = body;
+      return route.fulfill({json:{state:"decoded", peak_db:-85, mean_db:-90}});
+    }
+    return route.continue();
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Settings", exact:true}).click();
+  await page.getByRole("button", {name:"Check stream configuration"}).click();
+  await page.getByRole("button", {name:"Test audio · 101"}).click();
+  await expect(page.getByText("Audio decoded · peak -85 dB · average -90 dB · near silent")).toBeVisible();
+  expect(tested.kind).toBe("audio");
+  expect(tested).not.toHaveProperty("verification_code");
 });
 
 test("search controls initialize on demand and remain available after camera navigation", async ({page}) => {
