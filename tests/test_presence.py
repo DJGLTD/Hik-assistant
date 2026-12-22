@@ -1,6 +1,7 @@
 """Tests for CCTV notification presence gating without sending real notifications."""
 
 from types import SimpleNamespace
+import asyncio
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock
 
@@ -187,6 +188,46 @@ async def test_notification_falls_back_when_recorded_frame_unavailable(monkeypat
     assert "Current snapshot" in payload["data"]["subtitle"]
 
 
+async def test_alert_precedes_slow_recorded_image(monkeypatch):
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def capture(*args):
+        started.set()
+        await finish.wait()
+        return b"jpeg"
+
+    monkeypatch.setattr("custom_components.hik_assistant.presence.notification_recorded_image", capture)
+    monkeypatch.setattr("custom_components.hik_assistant.presence.er.async_get",
+                        lambda _: SimpleNamespace(async_get_entity_id=lambda *args: None))
+    hass = SimpleNamespace(
+        states=SimpleNamespace(get=lambda _: SimpleNamespace(state="not_home")),
+        bus=SimpleNamespace(async_listen=Mock()),
+        services=SimpleNamespace(async_call=AsyncMock()),
+        data={"hik_assistant_explorer": SimpleNamespace(snapshot=Mock(return_value="token"))},
+    )
+    entry = SimpleNamespace(entry_id="entry", domain="hik_assistant", options={
+        "presence_entities": ["person.a"], "notify_service": "notify.mobile_app_test",
+    }, async_on_unload=Mock())
+    device = SimpleNamespace(device_info=SimpleNamespace(serial_no="test"),
+                             get_camera_by_id=lambda _: SimpleNamespace(streams=[SimpleNamespace(id=1)]))
+    setup_presence(hass, entry, device)
+    listener = hass.bus.async_listen.call_args.args[1]
+    task = asyncio.create_task(listener(SimpleNamespace(data={
+        "entry_id": "entry", "channel_id": 1, "time": datetime.now(UTC).isoformat(),
+    })))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        hass.services.async_call.assert_awaited_once()
+        assert "image" not in hass.services.async_call.await_args.args[2]["data"]
+    finally:
+        finish.set()
+        await task
+    assert hass.services.async_call.await_count == 2
+    first, second = [call.args[2]["data"] for call in hass.services.async_call.await_args_list]
+    assert first["tag"] == second["tag"]
+    assert second["image"].endswith("/token")
+
+
 @pytest.mark.parametrize("change", ["presence", "service", "channel"])
 async def test_notification_rechecks_policy_after_frame_extraction(monkeypatch, change):
     state = SimpleNamespace(state="not_home")
@@ -216,12 +257,22 @@ async def test_notification_rechecks_policy_after_frame_extraction(monkeypatch, 
     listener = hass.bus.async_listen.call_args.args[1]
     event = SimpleNamespace(data={"entry_id": "entry", "channel_id": 1, "time": "2026-01-01T12:00:00Z"})
     await listener(event)
-    hass.services.async_call.assert_not_awaited()
+    # The initial alert is sent before frame extraction. A policy change
+    # prevents the image update from being delivered.
+    hass.services.async_call.assert_awaited_once()
+    assert "image" not in hass.services.async_call.await_args.args[2]["data"]
+    hass.services.async_call.reset_mock()
     state.state = "not_home"
-    entry.options.update(notify_service="notify.mobile_app_test", notification_channels=["1"])
+    entry.options.update(notify_service="notify.mobile_app_test", notification_channels=["1"],
+                         notification_cooldown=0)
     monkeypatch.setattr("custom_components.hik_assistant.presence.recorded_event_image", AsyncMock(return_value=b"jpeg"))
     await listener(event)
-    hass.services.async_call.assert_awaited_once()
+    assert hass.services.async_call.await_count == 2
+    initial, updated = [call.args[2]["data"] for call in hass.services.async_call.await_args_list]
+    assert "image" not in initial
+    assert updated["image"].endswith("/token")
+    assert initial["tag"] == updated["tag"]
+    assert updated["alert_once"] is True
 
 
 async def test_notification_filters_and_cooldown():

@@ -165,33 +165,16 @@ def setup_presence(hass, entry, device):
                 "url": playback_path, "clickAction": playback_path,
                 "actions": [{"action": "URI", "title": "Play event", "uri": playback_path},
                             {"action": "URI", "title": "Live view", "uri": live_path}]}
+        explorer = hass.data.get(f"{entry.domain}_explorer") if camera and camera.streams else None
+        needs_frame = False
         if event.data.get("snapshot"):
             data["image"] = "/api/hik_assistant/explorer/snapshot/" + event.data["snapshot"]
-        elif camera and camera.streams and (explorer := hass.data.get(f"{entry.domain}_explorer")):
-            try:
-                image = None
-                if event.data.get("time"):
-                    try:
-                        async with asyncio.timeout(15):
-                            image = await notification_event_frame(hass, entry, device, event.data, stamp)
-                    except Exception:
-                        _LOGGER.debug("CCTV event frame unavailable")
-                if not image:
-                    async with asyncio.timeout(5):
-                        image = await device.get_camera_image(camera.streams[0], None, None)
-                    if image:
-                        data["subtitle"] = (event_time + " · " if event_time else "") + "Current snapshot"
-                if image:
-                    token = explorer.snapshot(image, entry.entry_id, channel)
-                    if token:
-                        data["image"] = "/api/hik_assistant/explorer/snapshot/" + token
-            except Exception:
-                _LOGGER.debug("CCTV notification snapshot unavailable")
+        elif camera and camera.streams and explorer:
+            needs_frame = True
         elif entity_id:
             data["image"] = f"/api/camera_proxy/{entity_id}"
             data["subtitle"] = (event_time + " · " if event_time else "") + "Current snapshot"
         if data.get("image"):
-            # iOS needs an explicit type for API URLs without a file extension.
             data["attachment"] = {"url": data["image"], "content-type": "jpeg"}
         # Presence and configuration can change while the recorder prepares the image.
         async def deliver(service, payload):
@@ -216,6 +199,34 @@ def setup_presence(hass, entry, device):
             key = (*event_key, service)
             if not success and last_sent.get(key) == now:
                 last_sent.pop(key, None)
+        # Update the same notification when indexed footage becomes available.
+        if needs_frame and any(delivered):
+            image = None
+            try:
+                if event.data.get("time"):
+                    try:
+                        async with asyncio.timeout(15):
+                            image = await notification_event_frame(hass, entry, device, event.data, stamp)
+                    except Exception:
+                        _LOGGER.debug("CCTV event frame unavailable")
+                current_snapshot = False
+                if not image:
+                    async with asyncio.timeout(5):
+                        image = await device.get_camera_image(camera.streams[0], None, None)
+                    current_snapshot = bool(image)
+                if image:
+                    token = explorer.snapshot(image, entry.entry_id, channel)
+                    if token:
+                        url = "/api/hik_assistant/explorer/snapshot/" + token
+                        updated = {**data, "image": url, "alert_once": True,
+                                   "attachment": {"url": url, "content-type": "jpeg"}}
+                        if current_snapshot:
+                            updated["subtitle"] = (event_time + " · " if event_time else "") + "Current snapshot"
+                        await asyncio.gather(*(deliver(service, updated) for service, success
+                                               in zip(recipients, delivered) if success))
+                        data = updated
+            except Exception:
+                _LOGGER.debug("CCTV notification snapshot unavailable")
         # Deliver the initial alert promptly. Replace only successful deliveries
         # with a clip under the same tag once the recording is available.
         if options.get("notification_video", False) and event.data.get("time") and any(delivered):
