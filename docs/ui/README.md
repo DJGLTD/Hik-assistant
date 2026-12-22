@@ -107,6 +107,8 @@ The activity view shows the last playback position reported by the panel. Playba
 
 Camera navigation cancels pending preview requests when the grid is hidden or a tile leaves the viewport. Returning to the grid reuses loaded previews and resumes visible requests. Stream sessions are released in the background so recorder cleanup does not delay navigation or the next player. Native camera players receive a state update only when their entity state changes.
 
+Concurrent camera-history requests share the recorder's first event page for up to three seconds. Each response still receives its own permission-scoped image references. Camera navigation cancels obsolete history requests and offscreen event rows defer layout and painting. The panel and camera cards share one HLS library load when several players start together.
+
 These changes reduce dashboard work and navigation waits. Recorder startup, stream negotiation and network latency still determine time to first video.
 
 Event thumbnails use the recorder's picture when available. When it is missing or cannot be retrieved, the integration attempts to decode a frame from the recording at the event time. This requires playback permission and a retained recording. Concurrent extraction is limited and recent results are cached.

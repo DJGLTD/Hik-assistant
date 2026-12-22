@@ -2,6 +2,48 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("simultaneous players share one HLS library load", async ({page}) => {
+  await openPanel(page);
+  const result = await page.evaluate(async () => {
+    const {loadHls} = await import("/hik-assistant-static/media-loader.js");
+    const original = window.Hls, append = document.head.append;
+    delete window.Hls;
+    let scripts = 0;
+    document.head.append = function(script) {
+      scripts++;
+      window.Hls = {fixture:true};
+      queueMicrotask(() => script.onload());
+    };
+    try {
+      const players = await Promise.all(Array.from({length:8}, () => loadHls()));
+      return {scripts, shared:players.every(player => player === players[0])};
+    } finally { document.head.append = append; window.Hls = original; }
+  });
+  expect(result).toEqual({scripts:1, shared:true});
+});
+
+test("repeated event loads share work and navigation cancels stale requests", async ({page}) => {
+  await openPanel(page);
+  const result = await page.locator("hik-assistant-panel").evaluate(async panel => {
+    const original = panel.api;
+    let calls = 0, signal, resolve;
+    panel.api = (_, data, requestSignal) => {
+      calls++; signal = requestSignal;
+      return new Promise(done => { resolve = done; });
+    };
+    const first = panel.loadViewerEvents("fixture", 1);
+    const second = panel.loadViewerEvents("fixture", 1, true);
+    const shared = first === second;
+    panel.cancelViewerHistoryRequest();
+    const cancelled = signal.aborted;
+    resolve({result:[]});
+    await Promise.all([first, second]);
+    panel.api = original;
+    return {calls, shared, cancelled};
+  });
+  expect(result).toEqual({calls:1, shared:true, cancelled:true});
+});
+
 test("AcuSeek status shows the caller's last recorder failure", async ({page}) => {
   await configureFixture(page);
   await page.route("**/api/hik_assistant/explorer", route => {

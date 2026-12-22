@@ -15,9 +15,9 @@ class HikAssistantPanel extends HTMLElement {
       this.init();
     }
   }
-  async api(action, extra = {}) {
+  async api(action, extra = {}, signal) {
     const response = await this._hass.fetchWithAuth("/api/hik_assistant/explorer", {
-      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({
+      method: "POST", signal, headers: {"Content-Type": "application/json"}, body: JSON.stringify({
       action, entry: this.entry?.value, channel: Number(this.channel?.value), purpose: this.purpose?.value || "",
       compatible: action === "live" ? (this.compatible?.checked ? true : "auto") :
         (this.compatible?.checked || this.playbackNeedsCompatibility || false),
@@ -224,6 +224,7 @@ class HikAssistantPanel extends HTMLElement {
       .ptz-pad { display:grid; grid-template-columns:repeat(3,44px); gap:3px }
       .ptz-pad button { margin:0; padding:8px 0 }
       .viewer-events { display:grid; gap:6px }
+      .viewer-event { content-visibility:auto; contain-intrinsic-size:auto 64px }
       .viewer-event { display:flex; align-items:center; justify-content:space-between; gap:10px;
         border-bottom:1px solid var(--divider-color); padding:6px 0 }
       .viewer-event img { width:100px; aspect-ratio:16/9; object-fit:cover; border-radius:6px }
@@ -1130,6 +1131,7 @@ class HikAssistantPanel extends HTMLElement {
     this.ptzPanel.hidden = true;
   }
   async openCamera(entry, channel) {
+    this.cancelViewerHistoryRequest();
     clearInterval(this.accessEventTimer);
     this.historyObserver?.disconnect();
     this.viewerHistory = null;
@@ -1153,8 +1155,8 @@ class HikAssistantPanel extends HTMLElement {
     if (camera.permissions.includes("playback"))
       this.el("p", "Loading event history…", this.eventList);
     if (camera.permissions.includes("playback"))
-      this.loadViewerEvents(entry, channel).catch(() => {
-        if (this.entry.value === entry && Number(this.channel.value) === channel)
+      this.loadViewerEvents(entry, channel).catch(error => {
+        if (error.name !== "AbortError" && this.entry.value === entry && Number(this.channel.value) === channel)
           this.el("p", "Event history is currently unavailable.", this.eventList);
       });
     else this.el("p", "Event history requires playback access.", this.eventList);
@@ -1179,6 +1181,7 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   async closeViewer() {
+    this.cancelViewerHistoryRequest();
     this.timelineGeneration = (this.timelineGeneration || 0) + 1;
     if (this.immersiveTarget === this.viewer) this.exitImmersive();
     this.cancelTimelineSeek();
@@ -1641,14 +1644,28 @@ class HikAssistantPanel extends HTMLElement {
       this.button(this.ptzControls, "Go to preset", () => this.api("ptz_preset", {entry, channel, preset:Number(select.value)}));
     }
   }
-  async loadViewerEvents(entry, channel, automatic = false) {
+  cancelViewerHistoryRequest() {
+    this.viewerHistoryRequest?.controller.abort();
+    this.viewerHistoryRequest = null;
+  }
+  loadViewerEvents(entry, channel, automatic = false) {
+    const pending = this.viewerHistoryRequest;
+    if (pending?.entry === entry && pending.channel === channel) return pending.promise;
+    this.cancelViewerHistoryRequest();
+    const request = {entry, channel, controller:new AbortController()};
+    this.viewerHistoryRequest = request;
+    request.promise = this.fetchViewerEvents(entry, channel, automatic, request.controller.signal)
+      .finally(() => { if (this.viewerHistoryRequest === request) this.viewerHistoryRequest = null; });
+    return request.promise;
+  }
+  async fetchViewerEvents(entry, channel, automatic, signal) {
     const end = Math.ceil(Date.now() / 60000) * 60000;
     const hour = 3600000, start = end - hour;
     const data = await this.api(automatic ? "viewer_events" : "events", {
       entry, channel, token:this.token, start:new Date(start).toISOString(), end:new Date(end).toISOString(),
       page:{offset:0}
-    });
-    if (this.viewer.hidden || this.entry.value !== entry || Number(this.channel.value) !== Number(channel)) return;
+    }, signal);
+    if (signal.aborted || this.viewer.hidden || this.entry.value !== entry || Number(this.channel.value) !== Number(channel)) return;
     if (!automatic || !this.viewerHistory) {
       this.viewerHistory = {entry, channel, floor:end - 48 * hour, cursor:start, windowEnd:end,
         nextPage:data.nextPage, events:new Map()};
@@ -2783,13 +2800,11 @@ class HikAssistantPanel extends HTMLElement {
     if (this.hls) this.hls.destroy();
     if (!window.Hls) {
       try {
-        await new Promise((resolve, reject) => {
-          const script = document.createElement("script");
-          script.src = "/hik-assistant-static/hls.light.min.js";
-          script.onload = resolve; script.onerror = reject; document.head.append(script);
-        });
-      } catch (error) { await this.endWatch(); throw error; }
+        const {loadHls} = await import("/hik-assistant-static/media-loader.js");
+        await loadHls();
+      } catch (error) { if (this.token === token) await this.endWatch(); throw error; }
     }
+    if (this.token !== token) return;
     if (!window.Hls.isSupported()) {
       await this.endWatch();
       throw new Error("This browser does not support authenticated HLS playback.");
@@ -3214,6 +3229,7 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this.cancelViewerHistoryRequest();
     this.cancelTileLoads();
     this.tileObserver?.disconnect();
     this.tileQueue = [];

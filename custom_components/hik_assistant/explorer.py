@@ -888,15 +888,16 @@ class Explorer:
         value = self.seek_outcomes.get((user.id, entry, channel))
         return value[1] if value else None
 
-    async def cached_events(self, entry, device, channel, start, end, quick=False):
+    async def cached_events(self, entry, device, channel, start, end, quick=False, first_page=False):
         """Share short-lived recorder searches across viewers without sharing user tokens."""
-        key = (entry.entry_id, channel, start, end, quick)
+        key = (entry.entry_id, channel, start, end, quick, first_page)
         now = monotonic()
         cached = self.event_cache.get(key)
-        if cached is None or now - cached[0] > 20 and cached[1].done():
+        if cached is None or now - cached[0] > (3 if first_page else 20) and cached[1].done():
             if len(self.event_cache) >= 64 and key not in self.event_cache:
                 self.event_cache.pop(next(iter(self.event_cache)))
-            task = asyncio.create_task(indexed_events(device, channel, start, end, 1 if quick else 5))
+            task = asyncio.create_task(indexed_events(device, channel, start, end, 1 if quick else 5,
+                                                      **({"page": {"offset": 0}} if first_page else {})))
             self.event_cache[key] = (now, task)
         else:
             task = cached[1]
@@ -1868,7 +1869,11 @@ class ExplorerView(HomeAssistantView):
                 next_page = None
                 if action in ("events", "viewer_events"):
                     try:
-                        if "page" in body:
+                        if (isinstance(body.get("page"), dict) and type(body["page"].get("offset")) is int
+                                and body["page"] == {"offset": 0}):
+                            result, next_page = await ex.cached_events(entry, device, channel, start, end,
+                                                                       quick=True, first_page=True)
+                        elif "page" in body:
                             result, next_page = await indexed_events(device, channel, start, end, 1, body["page"])
                         else:
                             result = await ex.cached_events(entry, device, channel, start, end,

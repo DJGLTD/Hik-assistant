@@ -16,6 +16,38 @@ from custom_components.hik_assistant.presence import all_away
 
 
 @pytest.mark.asyncio
+async def test_first_event_page_shares_search_and_isolates_results(monkeypatch):
+    service = explorer.Explorer.__new__(explorer.Explorer)
+    service.event_cache = {}
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def search(device, channel, start, end, max_pages, page=None):
+        assert page == {"offset": 0}
+        started.set()
+        await finish.wait()
+        return [{"type": "VMD", "image": {"filePath": "/picture"}}], {"id": "search", "offset": 100}
+
+    recorder_search = AsyncMock(side_effect=search)
+    monkeypatch.setattr(explorer, "indexed_events", recorder_search)
+    entry = SimpleNamespace(entry_id="recorder")
+    args = (entry, object(), 1, "start", "end")
+    first = asyncio.create_task(service.cached_events(*args, quick=True, first_page=True))
+    await started.wait()
+    second = asyncio.create_task(service.cached_events(*args, quick=True, first_page=True))
+    await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    finish.set()
+    events, cursor = await second
+    events[0]["image"]["previewToken"] = "user-token"
+    other, _ = await service.cached_events(*args, quick=True, first_page=True)
+    assert "previewToken" not in other[0]["image"]
+    assert cursor["offset"] == 100
+    recorder_search.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_seek_outcomes_are_scoped_to_requesting_user_and_omit_query(monkeypatch):
     service = explorer.Explorer.__new__(explorer.Explorer)
     service.seek_outcomes = {}

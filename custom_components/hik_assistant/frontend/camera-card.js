@@ -316,11 +316,8 @@ class HikAssistantCameraCard extends HTMLElement {
       }
       this.token = token;
       if (!window.Hls) {
-        await new Promise((resolve, reject) => {
-          const script = document.createElement("script");
-          script.src = "/hik-assistant-static/hls.light.min.js";
-          script.onload = resolve; script.onerror = reject; document.head.append(script);
-        });
+        const {loadHls} = await import("/hik-assistant-static/media-loader.js");
+        await loadHls();
       }
       if (this.liveRequest !== request || !this.visible) return;
       if (!window.Hls?.isSupported()) throw new Error("HLS unavailable");
