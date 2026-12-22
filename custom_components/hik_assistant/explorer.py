@@ -1,6 +1,7 @@
 """Authenticated CCTV explorer and device search adapters."""
 
 import asyncio
+from collections import OrderedDict
 from copy import deepcopy
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -999,6 +1000,7 @@ class Explorer:
         self.preview_locks = {}
         self.preview_tasks = {}
         self.preview_retry = {}
+        self.preview_audit = OrderedDict()
         self.preview_limit = asyncio.Semaphore(2)
         self.ptz_locks = {}
         self.event_cache = {}
@@ -1219,6 +1221,18 @@ class Explorer:
         limit = self.data.get("policy", {}).get("audit_limit", DEFAULT_AUDIT_LIMIT)
         self.data["audit"] = self.data["audit"][-limit:]
         self.save()
+
+    def audit_preview(self, user, entry, channel):
+        """Record successful preview requests without flooding the activity log."""
+        key = (user.id, entry, channel)
+        now = monotonic()
+        previous = self.preview_audit.pop(key, None)
+        if previous is None or now - previous >= 300:
+            self.audit(user, "preview_requested", entry, channel, "Camera thumbnail")
+            previous = now
+        self.preview_audit[key] = previous
+        while len(self.preview_audit) > 4096:
+            self.preview_audit.popitem(last=False)
 
     def audit_page(self, query, offset, limit):
         """Search the retained audit history, newest first."""
@@ -2333,6 +2347,7 @@ class ExplorerPreviewView(HomeAssistantView):
             raise web.HTTPServiceUnavailable() from None
         except Exception:
             raise web.HTTPServiceUnavailable() from None
+        ex.audit_preview(user, entry, channel)
         cached = ex.preview_cache.get((entry, channel))
         refreshing = bool(ex.preview_tasks.get((entry, channel)) or (cached and cached[2] != stamp))
         return web.Response(body=image, content_type="image/jpeg", headers={

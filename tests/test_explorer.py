@@ -15,6 +15,31 @@ from custom_components.hik_assistant.explorer import parse_time, permitted, reco
 from custom_components.hik_assistant.presence import all_away
 
 
+def test_preview_audit_coalesces_requests_per_user_and_camera(monkeypatch):
+    from collections import OrderedDict
+
+    service = explorer.Explorer.__new__(explorer.Explorer)
+    service.preview_audit = OrderedDict()
+    service.audit = Mock()
+    clock = [100.0]
+    monkeypatch.setattr(explorer, "monotonic", lambda: clock[0])
+    first = SimpleNamespace(id="first")
+    second = SimpleNamespace(id="second")
+    service.audit_preview(first, "rec", 1)
+    clock[0] = 160
+    service.audit_preview(first, "rec", 1)
+    service.audit_preview(first, "rec", 2)
+    service.audit_preview(second, "rec", 1)
+    assert service.audit.call_count == 3
+    service.audit.assert_any_call(first, "preview_requested", "rec", 1, "Camera thumbnail")
+    clock[0] = 400
+    service.audit_preview(first, "rec", 1)
+    assert service.audit.call_count == 4
+    for channel in range(5000):
+        service.audit_preview(first, "other", channel)
+    assert len(service.preview_audit) == 4096
+
+
 @pytest.mark.asyncio
 async def test_first_event_page_shares_search_and_isolates_results(monkeypatch):
     service = explorer.Explorer.__new__(explorer.Explorer)
