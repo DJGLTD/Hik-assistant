@@ -185,7 +185,7 @@ class HikAssistantPanel extends HTMLElement {
       .viewer:fullscreen .stage { max-height:75vh }
       .viewer:fullscreen .stage:not(.rotated) { aspect-ratio:16/9 }
       .timeline-panel { border:1px solid var(--divider-color); border-radius:14px; padding:14px; margin:10px 0 }
-      .timeline-tools,.timeline-actions,.timeline-legend { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+      .timeline-tools,.timeline-legend { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
       .timeline-tools { justify-content:space-between }
       .timeline { position:relative; height:92px; background:var(--secondary-background-color); border:1px solid var(--divider-color);
         border-radius:9px; overflow:hidden; touch-action:none; cursor:crosshair; user-select:none; margin:12px 0 8px }
@@ -318,10 +318,11 @@ class HikAssistantPanel extends HTMLElement {
       .split-actions button { display:inline-flex; align-items:center; gap:6px; font-size:14px }
       .timeline-panel { background:var(--hik-raised); padding:16px; border-radius:13px }
       .timeline { background:var(--hik-bg); border-radius:10px; height:96px }
-      .timeline-actions { display:grid; align-items:stretch; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,1fr) minmax(0,.8fr); gap:6px;
+      .timeline-actions { display:grid; align-items:stretch; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px;
         width:min(100%,360px); margin:12px auto 0; box-sizing:border-box }
       .timeline-actions button { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px;
         min-height:52px; min-width:0; margin:0; padding:5px 3px; white-space:nowrap }
+      .timeline-actions button:focus-visible { outline:2px solid var(--hik-accent); outline-offset:2px }
       .timeline-actions .hik-icon { width:19px; height:19px }
       .timeline-actions button span { font-size:12px; line-height:1.1 }
       .timeline-actions .timeline-play { background:var(--hik-accent); color:var(--text-primary-color,#fff); border-color:transparent }
