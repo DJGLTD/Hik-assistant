@@ -26,6 +26,27 @@ test("simultaneous cards share device discovery without caching permissions", as
   await next;
 });
 
+test("camera resolution shares only concurrent requests for the same user and entity", async () => {
+  const source = fs.readFileSync(path.join(__dirname,
+    "../custom_components/hik_assistant/frontend/camera-card.js"), "utf8");
+  const resolve = vm.runInNewContext(source + ";resolveHikAssistantCamera", {
+    HTMLElement:class {}, customElements:{get:() => null, define:() => {}}, window:{}, WeakMap, Map
+  });
+  let calls = 0;
+  const hass = {connection:{}, user:{id:"one"}, fetchWithAuth:async () => {
+    calls++;
+    return {ok:true, json:async () => ({channel:1})};
+  }};
+  const first = resolve(hass, "camera.one");
+  assert.equal(resolve({...hass}, "camera.one"), first);
+  const otherUser = resolve({...hass, user:{id:"two"}}, "camera.one");
+  const otherCamera = resolve(hass, "camera.two");
+  assert.equal(calls, 3);
+  await Promise.all([first, otherUser, otherCamera]);
+  await resolve(hass, "camera.one");
+  assert.equal(calls, 4);
+});
+
 function loadCard(window = {}, overrides = {}) {
   const classes = {};
   const context = {

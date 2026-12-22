@@ -1,6 +1,27 @@
 /* Authenticated Lovelace preview for Hik Assistant cameras. */
 // Share only in-flight requests. Permissions are checked again on every refresh.
 const hikAssistantDeviceRequests = new WeakMap();
+const hikAssistantCameraRequests = new WeakMap();
+function resolveHikAssistantCamera(hass, entity) {
+  const connection = hass.connection || hass;
+  let requests = hikAssistantCameraRequests.get(connection);
+  if (!requests) {
+    requests = new Map();
+    hikAssistantCameraRequests.set(connection, requests);
+  }
+  const key = JSON.stringify([hass.user?.id || "", entity]);
+  if (!requests.has(key)) {
+    const request = hass.fetchWithAuth("/api/hik_assistant/explorer", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({action:"resolve_camera", entity_id:entity})
+    }).then(async response => {
+      if (!response.ok) throw new Error("Camera request failed");
+      return response.json();
+    }).finally(() => requests.delete(key));
+    requests.set(key, request);
+  }
+  return requests.get(key);
+}
 function requestHikAssistantDevices(hass) {
   const connection = hass.connection || hass;
   const user = hass.user?.id || "";
@@ -135,12 +156,7 @@ class HikAssistantCameraCard extends HTMLElement {
     try {
       let camera = {entry:config.entry, channel:Number(config.channel), name:config.name || "Camera"};
       if (config.entity) {
-        const resolved = await this._hass.fetchWithAuth("/api/hik_assistant/explorer", {
-          method:"POST", headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({action:"resolve_camera", entity_id:config.entity})
-        });
-        if (!resolved.ok) throw new Error();
-        camera = await resolved.json();
+        camera = await resolveHikAssistantCamera(this._hass, config.entity);
       } else {
         const available = await requestHikAssistantDevices(this._hass);
         const device = available.devices.find(item => item.id === camera.entry);

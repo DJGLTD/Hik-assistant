@@ -4,6 +4,8 @@ The built-in WebRTC player starts signalling as soon as the authorized live sess
 
 The panel uses Home Assistant's sidebar, authentication and theme variables. The interface remains a native custom element with a shadow root and uses the existing explorer API. Camera cards share the existing live player and permission checks.
 
+Simultaneous cards for the same camera share an in-flight camera resolution request within the same Home Assistant connection and user. Completed responses are discarded so subsequent requests recheck access.
+
 ## Design system
 
 Camera tile hover, keyboard focus and touch prepare the browser player when data saving is off. Opening a camera prioritizes the live session. Event history starts on the first video frame or after 1.2 seconds if the stream is still connecting. Closing the viewer cancels the pending start.
