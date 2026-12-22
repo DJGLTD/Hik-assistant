@@ -2,6 +2,31 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("live camera startup prioritizes video and cancels stale history", async ({page}) => {
+  await configureFixture(page);
+  await page.goto("/hik-assistant");
+  await expect(page.getByRole("button", {name:"View North entrance live"})).toBeVisible();
+  const result = await page.locator("hik-assistant-panel").evaluate(async panel => {
+    const camera = panel.tiles.find(tile => tile.tile.getAttribute("aria-label") === "View North entrance live");
+    const calls = [];
+    panel.liveView = async () => { calls.push("live"); };
+    panel.loadViewerEvents = async () => { calls.push("history"); };
+    await panel.openCamera(camera.entry, camera.channel);
+    const beforeFrame = [...calls];
+    const stale = panel.startViewerHistory;
+    panel.startViewerHistory?.();
+    panel.startViewerHistory?.();
+    await panel.closeViewer();
+    stale?.();
+    await panel.openCamera(camera.entry, camera.channel);
+    const cancelled = panel.startViewerHistory;
+    await panel.closeViewer();
+    cancelled?.();
+    return {beforeFrame, calls};
+  });
+  expect(result).toEqual({beforeFrame:["live"], calls:["live", "history", "live"]});
+});
+
 test("stream diagnostics distinguish observed encrypted audio", async ({page}) => {
   await configureFixture(page);
   await page.route("**/api/hik_assistant/explorer", route => {

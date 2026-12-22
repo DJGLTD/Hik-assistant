@@ -949,7 +949,9 @@ class HikAssistantPanel extends HTMLElement {
         // Start loading the fallback player while the user approaches a camera.
         // Avoid speculative downloads on data-saving connections.
         const preparePlayer = () => {
-          if (!navigator.connection?.saveData) this.warmHls().catch(() => {});
+          if (navigator.connection?.saveData) return;
+          this.warmHls().catch(() => {});
+          if (window.loadCardHelpers) this.ensureNativePlayer().catch(() => {});
         };
         tile.addEventListener("pointerenter", preparePlayer, {once:true});
         tile.addEventListener("focus", preparePlayer, {once:true});
@@ -1227,6 +1229,8 @@ class HikAssistantPanel extends HTMLElement {
     this.ptzPanel.hidden = true;
   }
   async openCamera(entry, channel) {
+    clearTimeout(this.viewerHistoryStartTimer);
+    this.startViewerHistory = null;
     this.cancelViewerHistoryRequest();
     clearInterval(this.accessEventTimer);
     if (this.onViewerVisibility) document.removeEventListener("visibilitychange", this.onViewerVisibility);
@@ -1251,12 +1255,23 @@ class HikAssistantPanel extends HTMLElement {
     else this.badge.textContent = "Live access unavailable";
     if (camera.permissions.includes("playback"))
       this.el("p", "Loading event history…", this.eventList);
-    if (camera.permissions.includes("playback"))
-      this.loadViewerEvents(entry, channel).catch(error => {
-        if (error.name !== "AbortError" && this.entry.value === entry && Number(this.channel.value) === channel)
-          this.el("p", "Event history is currently unavailable.", this.eventList);
-      });
-    else this.el("p", "Event history requires playback access.", this.eventList);
+    if (camera.permissions.includes("playback")) {
+      // Give the live stream priority over recorder history requests. Start
+      // history on the first frame, or promptly if video cannot connect.
+      let started = false;
+      const startHistory = () => {
+        if (started || this.startViewerHistory !== startHistory || this.viewer.hidden || this.entry.value !== entry || Number(this.channel.value) !== Number(channel)) return;
+        started = true;
+        clearTimeout(this.viewerHistoryStartTimer);
+        this.loadViewerEvents(entry, channel).catch(error => {
+          if (error.name !== "AbortError" && this.entry.value === entry && Number(this.channel.value) === channel)
+            this.el("p", "Event history is currently unavailable.", this.eventList);
+        });
+      };
+      this.startViewerHistory = startHistory;
+      this.viewerHistoryStartTimer = setTimeout(startHistory, 1200);
+      if (!camera.permissions.includes("live")) this.startViewerHistory();
+    } else this.el("p", "Event history requires playback access.", this.eventList);
     if (camera.permissions.includes("playback")) {
       let ticks = 0, refreshing = false;
       const refresh = async () => {
@@ -1281,6 +1296,8 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   async closeViewer() {
+    clearTimeout(this.viewerHistoryStartTimer);
+    this.startViewerHistory = null;
     this.cancelViewerHistoryRequest();
     if (this.onViewerVisibility) document.removeEventListener("visibilitychange", this.onViewerVisibility);
     this.onViewerVisibility = null;
@@ -2990,6 +3007,7 @@ class HikAssistantPanel extends HTMLElement {
             clearTimeout(this.liveTimeout);
             this.badge.textContent = "● WebRTC";
             if (this.stagePreview) this.stagePreview.hidden = true;
+            this.startViewerHistory?.();
             this.reportPlayback(token, true);
           } else if (status.disconnected || status.unavailable) {
             playing = false;
@@ -3231,6 +3249,7 @@ class HikAssistantPanel extends HTMLElement {
       this.video.onplaying = () => {
         playing = true;
         if (this.stagePreview) this.stagePreview.hidden = true;
+        this.startViewerHistory?.();
         this.badge.textContent = "● Live";
         clearTimeout(this.liveTimeout);
         this.reportPlayback(token, true);
@@ -3624,6 +3643,8 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    clearTimeout(this.viewerHistoryStartTimer);
+    this.startViewerHistory = null;
     this.auditController?.abort();
     if (this.onPreviewVisibility) document.removeEventListener("visibilitychange", this.onPreviewVisibility);
     if (this.onViewerVisibility) document.removeEventListener("visibilitychange", this.onViewerVisibility);

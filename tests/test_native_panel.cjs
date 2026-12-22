@@ -199,16 +199,19 @@ test("timeline zoom and stepping remain within a day", () => {
   assert.equal(renders, 3);
 });
 
-test("opening a camera does not wait for video or event history", async () => {
+test("opening a camera starts video before deferred event history", async () => {
   const {panel} = setup();
   panel.devices = [{id:"nvr", cameras:[{id:1, permissions:["live", "acusearch", "playback"]}]}];
   panel.eventList = {replaceChildren() {}};
+  panel.viewer = {hidden:false};
   panel.selectCamera = panel.showViewer = () => {};
   let video = false, events = false;
   panel.liveView = () => { video = true; return new Promise(() => {}); };
   panel.loadViewerEvents = () => { events = true; return new Promise(() => {}); };
   await panel.openCamera("nvr", 1);
   assert.equal(video, true);
+  assert.equal(events, false);
+  panel.startViewerHistory();
   assert.equal(events, true);
 });
 

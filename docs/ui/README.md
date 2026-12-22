@@ -4,6 +4,10 @@ The panel uses Home Assistant's sidebar, authentication and theme variables. The
 
 ## Design system
 
+Camera tile hover, keyboard focus and touch prepare the browser player when data saving is off. Opening a camera prioritizes the live session. Event history starts on the first video frame or after 1.2 seconds if the stream is still connecting. Closing the viewer cancels the pending start.
+
+Startup screenshots use synthetic footage [on desktop](screenshots/ha-startup-desktop.png) and [on mobile](screenshots/ha-startup-mobile.png). Real recorder startup latency depends on the camera, network and stream configuration.
+
 The workspace uses a quiet surface hierarchy and keeps camera footage prominent. The panel defines `--hik-bg`, `--hik-surface`, `--hik-raised`, `--hik-text`, `--hik-muted`, `--hik-line`, `--hik-accent` and `--hik-soft` from Home Assistant theme colors. The teal brand mark and selected controls provide a consistent visual anchor.
 
 The navigation stays at the bottom of the panel viewport, with space for the mobile safe area. Administrators can open their default Home Assistant dashboard using Edit. Storage-mode dashboards open in edit mode when supported by Home Assistant.
