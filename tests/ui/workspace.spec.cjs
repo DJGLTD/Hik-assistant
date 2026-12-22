@@ -113,6 +113,48 @@ test("ANPR searches cameras independently and scopes review marks", async ({page
   await expect(page.locator("article").filter({hasText:"TEST1"})).toBeVisible();
 });
 
+test("new ANPR detections preserve review drafts and loaded results", async ({page}) => {
+  await openPanel(page);
+  let requests = 0;
+  const now = Date.now();
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action !== "plates") return route.continue();
+    requests++;
+    return route.fulfill({json:{result:[{licensePlate:"OLD123", picTime:new Date(now - 60000).toISOString()},
+      ...(requests > 1 ? [{licensePlate:"NEW456", picTime:new Date(now - 1000).toISOString()}] : [])]}});
+  });
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByRole("button", {name:"ANPR", exact:true}).click();
+  await page.getByRole("button", {name:"Search plates", exact:true}).click();
+  const old = page.locator("article").filter({hasText:"OLD123"});
+  await old.getByLabel("Review label").fill("Draft review");
+  await page.locator("hik-assistant-panel").evaluate(panel => {
+    const live = panel.plateLive;
+    const state = [...live.channels.values()][0];
+    panel.schedulePlateRefresh(live.entry, state.channel);
+  });
+  await expect(page.locator("article").filter({hasText:"NEW456"})).toBeVisible();
+  await expect(old.getByLabel("Review label")).toHaveValue("Draft review");
+  await expect(page.locator("article").filter({hasText:"OLD123"})).toHaveCount(1);
+});
+
+test("single ANPR camera search uses the selected camera", async ({page}) => {
+  await openPanel(page);
+  const searches = [];
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const body = route.request().postDataJSON();
+    if (body?.action !== "plates") return route.continue();
+    searches.push(body.channel);
+    return route.fulfill({json:{result:[]}});
+  });
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByRole("button", {name:"ANPR", exact:true}).click();
+  await page.getByLabel("ANPR cameras").selectOption("2");
+  await page.getByRole("button", {name:"Search plates", exact:true}).click();
+  await expect.poll(() => searches).toEqual([2]);
+});
+
 test("simultaneous players share one HLS library load", async ({page}) => {
   await openPanel(page);
   const result = await page.evaluate(async () => {

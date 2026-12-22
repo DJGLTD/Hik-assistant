@@ -702,19 +702,24 @@ class HikAssistantPanel extends HTMLElement {
     this._hass.connection.subscribeEvents(event => {
       const mark = event.data;
       const multiGroup = this.showingPlates && this.multiPlateGroups?.has(`${mark.entry_id}:${Number(mark.channel)}`);
-      if (multiGroup)
+      const liveGroup = this.plateLive?.channels.has(`${mark.entry_id}:${Number(mark.channel)}`);
+      if (multiGroup || liveGroup)
         this.refreshPlateLabels(mark.entry_id, Number(mark.channel)).catch(() => {});
       if (mark.entry_id === this.entry.value) this.refreshRecorderPlateList?.(mark).catch(() => {});
       if (mark.entry_id === this.entry.value && Number(mark.channel) === Number(this.channel.value)) {
         this.status.textContent = "Review marks updated";
         if (this.showingMarks) this.search("marks").catch(() => {});
-        if (this.showingPlates && !multiGroup) this.refreshPlateLabels().catch(() => {});
+        if (this.showingPlates && !multiGroup && !liveGroup) this.refreshPlateLabels().catch(() => {});
       }
     }, "hik_assistant_plate_mark").then(unsubscribe => {
       if (this.isConnected) this.unsubscribe = unsubscribe; else unsubscribe();
     }).catch(() => {});
     this._hass.connection.subscribeEvents(event => {
       const plate = event.data;
+      if (this.plateLive?.channels.has(`${plate.entry_id}:${Number(plate.channel_id)}`)) {
+        this.schedulePlateRefresh(plate.entry_id, Number(plate.channel_id));
+        return;
+      }
       const group = this.showingPlates && this.multiPlateGroups?.get(`${plate.entry_id}:${Number(plate.channel_id)}`);
       if (group) {
         if (!group.notice?.isConnected) group.notice = this.button(this.status, `Refresh detections · ${plate.channel_id}`, async () => {
@@ -2018,6 +2023,7 @@ class HikAssistantPanel extends HTMLElement {
     this.activeTool = navigate ? title : title === this.activeTool ? null : title;
     if (previousTool === "Smart Search" && this.activeTool !== previousTool) {
       this.plateSearchController?.abort();
+      this.stopPlateLive();
       this.multiPlateGroups = null;
       this.searchGeneration = (this.searchGeneration || 0) + 1;
       this.cancelPendingSearch();
@@ -2056,6 +2062,7 @@ class HikAssistantPanel extends HTMLElement {
     if (this.searchMode && this.searchMode !== mode) {
       this.searchGeneration = (this.searchGeneration || 0) + 1;
       this.plateSearchController?.abort();
+      this.stopPlateLive();
       this.multiPlateGroups = null;
       this.cancelPendingSearch();
     }
@@ -2534,19 +2541,27 @@ class HikAssistantPanel extends HTMLElement {
     if (!continuation) {
       this.cancelPendingSearch();
       this.plateSearchController?.abort();
+      this.stopPlateLive();
       this.multiPlateGroups = null;
     }
     const selectedEntry = continuation?.entry || this.entry.value;
-    const selectedChannel = continuation?.channel ?? Number(this.channel.value);
+    const selectedChannel = continuation?.channel ?? (action === "plates"
+      ? Number(this.searchChannels.selectedOptions[0]?.value ?? this.channel.value) : Number(this.channel.value));
     this.showingMarks = action === "marks";
     this.showingPlates = action === "plates";
     const range = continuation?.range || this.range();
     if (action === "plates" && !continuation) {
       const channels = [...this.searchChannels.selectedOptions].map(o => Number(o.value));
       if (!channels.length) throw new Error("Select at least one ANPR camera.");
-      if (channels.length > 1) return this.searchMultiplePlates(selectedEntry, channels, range, generation);
+      this.startPlateLive(selectedEntry, channels, range, generation);
+      if (channels.length > 1) {
+        await this.searchMultiplePlates(selectedEntry, channels, range, generation);
+        if (this.plateLive?.generation === generation) this.plateLive.ready = true;
+        return;
+      }
     }
     const extra = {...range};
+    if (action === "plates") Object.assign(extra, {entry:selectedEntry, channel:selectedChannel});
     if (continuation) Object.assign(extra, {entry:selectedEntry, channel:selectedChannel, page:continuation.page});
     if (action === "seek" || action === "search") {
       const channels = [...this.searchChannels.selectedOptions].map(o => Number(o.value));
@@ -2557,8 +2572,12 @@ class HikAssistantPanel extends HTMLElement {
       extra.channels = channels;
     }
     const data = action === "seek" || action === "search"
-      ? await this.backgroundSearch(action, extra, generation) : await this.api(action, extra);
+      ? await this.backgroundSearch(action, extra, generation) : await this.api(action, extra).catch(error => {
+        if (this.plateLive?.generation === generation) this.stopPlateLive();
+        throw error;
+      });
     if (generation !== this.searchGeneration) return;
+    if (action === "plates" && this.plateLive?.generation === generation) this.plateLive.ready = true;
     this.platePageLoaded = Boolean(continuation);
     let target = this.results;
     if (continuation) {
@@ -2572,6 +2591,7 @@ class HikAssistantPanel extends HTMLElement {
     let items = action === "marks" ? data.marks : data.result;
     if (action === "plates") {
       items = items.filter(item => {
+        this.rememberPlate(selectedEntry, selectedChannel, item);
         const stamp = item.picTime || item.captureTime;
         const time = Date.parse(stamp);
         const key = `${String(item.licensePlate || item.plateNo || "").trim().toUpperCase()}|${Number.isFinite(time) ? time : stamp}`;
@@ -2773,6 +2793,146 @@ class HikAssistantPanel extends HTMLElement {
       });
     }
   }
+  plateKey(item) {
+    const stamp = item.picTime || item.captureTime;
+    const time = Date.parse(stamp);
+    return `${String(item.licensePlate || item.plateNo || "").trim().toUpperCase()}|${Number.isFinite(time) ? Math.floor(time / 1000) : stamp}`;
+  }
+  stopPlateLive() {
+    const live = this.plateLive;
+    if (!live) return;
+    live.controller.abort();
+    for (const state of live.channels.values()) clearTimeout(state.timer);
+    this.plateLive = null;
+  }
+  startPlateLive(entry, channels, range, generation) {
+    const end = Date.parse(range.end), start = Date.parse(range.start);
+    if (!Number.isFinite(end) || !Number.isFinite(start) || end < Date.now() - 120000 || start > Date.now()) return;
+    const live = this.plateLive = {entry, range, generation, controller:new AbortController(),
+      channels:new Map(), queue:[], active:0};
+    for (const channel of channels) live.channels.set(`${entry}:${channel}`, {
+      channel, seen:new Set(), labels:new Map(), attempts:0
+    });
+  }
+  rememberPlate(entry, channel, item) {
+    this.plateLive?.channels.get(`${entry}:${channel}`)?.seen.add(this.plateKey(item));
+  }
+  schedulePlateRefresh(entry, channel) {
+    const live = this.plateLive, state = live?.channels.get(`${entry}:${channel}`);
+    if (!state) return;
+    state.attempts = 0;
+    clearTimeout(state.timer);
+    state.timer = setTimeout(() => {
+      if (this.plateLive !== live || state.queued) return;
+      if (!live.ready) { this.schedulePlateRefresh(entry, channel); return; }
+      state.queued = true;
+      live.queue.push(state);
+      this.drainPlateRefresh(live);
+    }, 800);
+  }
+  drainPlateRefresh(live) {
+    while (this.plateLive === live && live.active < 4 && live.queue.length) {
+      const state = live.queue.shift();
+      live.active++;
+      this.refreshLivePlates(live, state).catch(() => {
+        if (this.plateLive === live) this.retryLivePlates(live, state);
+      }).finally(() => {
+        state.queued = false; live.active--; this.drainPlateRefresh(live);
+      });
+    }
+  }
+  async refreshLivePlates(live, state) {
+    const now = Date.now();
+    const range = {...live.range, start:new Date(Math.max(Date.parse(live.range.start), now - 120000)).toISOString(),
+      end:new Date(Math.max(Date.parse(live.range.end), now + 30000)).toISOString()};
+    const data = await this.api("plates", {...range, entry:live.entry, channel:state.channel}, live.controller.signal);
+    if (this.plateLive !== live || live.generation !== this.searchGeneration) return;
+    const fresh = (data.result || []).filter(item => {
+      const key = this.plateKey(item);
+      if (state.seen.has(key)) return false;
+      state.seen.add(key); return true;
+    });
+    if (fresh.length) {
+      if (!state.section?.isConnected) {
+        state.section = this.el("section"); state.section.className = "plate-group";
+        const camera = this.devices.find(d => d.id === live.entry)?.cameras.find(c => Number(c.id) === state.channel);
+        this.el("h3", `New detections · ${camera?.name || state.channel}`, state.section).setAttribute("aria-live", "polite");
+        state.cards = this.el("div", undefined, state.section); state.cards.className = "cards";
+        this.results.prepend(state.section);
+      }
+      for (const item of fresh) this.renderLivePlate(item, state, live.entry);
+    }
+    // Recorder search indexing can lag behind the detection notification.
+    this.retryLivePlates(live, state);
+  }
+  retryLivePlates(live, state) {
+    const delays = [2500, 7000, 15000];
+    if (state.attempts < delays.length) {
+      clearTimeout(state.timer);
+      state.timer = setTimeout(() => {
+        if (this.plateLive !== live) return;
+        if (state.queued) return;
+        state.queued = true; live.queue.push(state); this.drainPlateRefresh(live);
+      }, delays[state.attempts++]);
+    }
+  }
+  renderLivePlate(item, state, entry) {
+    const channel = state.channel, plate = item.licensePlate || item.plateNo || "Unknown plate";
+    const stamp = item.picTime || item.captureTime;
+    const permissions = this.devices.find(d => d.id === entry)?.cameras.find(c => Number(c.id) === channel)?.permissions || [];
+    const card = this.el("article");
+    this.el("h3", plate, card);
+    this.el("p", Number.isFinite(Date.parse(stamp)) ? new Date(stamp).toLocaleString() : stamp || "", card);
+    const token = item.snapshotToken || item.previewToken;
+    if (token) {
+      const img = this.el("img", undefined, card); img.alt = "ANPR event";
+      this.observeEventImage(img, token, item.snapshotToken ? "snapshot" : "image");
+    }
+    const actions = this.el("div", undefined, card); actions.className = "plate-actions";
+    if (permissions.includes("playback") && Number.isFinite(Date.parse(stamp)))
+      this.button(actions, "Play detection", () => this.reviewPlate(stamp, entry, channel));
+    if (permissions.includes("live")) this.button(actions, "View camera live", async () => {
+      this.selectCamera(entry, channel); await this.liveView({entry, channel});
+    });
+    let label;
+    if (permissions.includes("mark")) {
+      label = this.field(card, "Review label"); label.value = item.label || "";
+      label.oninput = () => { label.dataset.dirty = "true"; };
+      const fields = state.labels.get(plate.toUpperCase()) || [];
+      fields.push(label); state.labels.set(plate.toUpperCase(), fields);
+      this.button(card, "Save mark", async () => {
+        await this.api("mark", {entry, channel, plate, label:label.value});
+        delete label.dataset.dirty; await this.refreshPlateLabels(entry, channel);
+      });
+    }
+    if (permissions.includes("plate_list")) {
+      const options = this.el("details", undefined, card);
+      this.el("summary", "NVR plate list", options);
+      const group = this.el("select", undefined, options);
+      this.el("option", "NVR allowlist", group).value = "1";
+      this.el("option", "NVR blocklist", group).value = "0";
+      const scope = this.plateScope(options);
+      this.button(options, "Update NVR list", () => this.updateNvrList(plate, Number(group.value), scope.value, entry, channel));
+      if (permissions.includes("mark")) {
+        this.button(options, "Save mark and update NVR", async () => {
+          if (!window.confirm(`Save the review mark and update the NVR list for ${plate}? This can affect connected access-control rules.`)) return;
+          await this.api("mark_and_nvr", {entry, channel, plate, group:Number(group.value), scope:scope.value, label:label.value});
+          delete label.dataset.dirty; await this.refreshPlateLabels(entry, channel);
+        });
+      }
+    }
+    if (!permissions.includes("mark") && item.label) this.el("p", "Review label: " + item.label, card);
+    state.cards.prepend(card);
+    while (state.cards.childElementCount > 100) {
+      const removable = [...state.cards.children].reverse().find(node => !node.querySelector('[data-dirty="true"]'));
+      if (!removable) break;
+      removable.remove();
+    }
+    for (const [key, fields] of state.labels) {
+      const connected = fields.filter(field => field.isConnected);
+      if (connected.length) state.labels.set(key, connected); else state.labels.delete(key);
+    }
+  }
   async searchMultiplePlates(entry, channels, range, generation) {
     if (channels.length > 32) throw new Error("Select up to 32 ANPR cameras.");
     const controller = this.plateSearchController = new AbortController();
@@ -2801,6 +2961,7 @@ class HikAssistantPanel extends HTMLElement {
           const cards = this.el("div", undefined, body); cards.className = "cards";
           let count = 0;
           for (const item of data.result || []) {
+            this.rememberPlate(entry, channel, item);
             const plate = item.licensePlate || item.plateNo || "Unknown plate";
             const stamp = item.picTime || item.captureTime;
             const key = `${plate.toUpperCase()}|${stamp}`;
@@ -2922,10 +3083,13 @@ class HikAssistantPanel extends HTMLElement {
   async refreshPlateLabels(entry = this.entry.value, channel = Number(this.channel.value)) {
     const data = await this.api("marks", {entry, channel});
     const group = this.multiPlateGroups?.get(`${entry}:${channel}`);
-    if (!this.showingPlates || (!group && (this.entry.value !== entry || Number(this.channel.value) !== channel))) return;
+    const live = this.plateLive?.channels.get(`${entry}:${channel}`);
+    if (!this.showingPlates || (!group && !live && (this.entry.value !== entry || Number(this.channel.value) !== channel))) return;
     const marks = new Map(Object.entries(data.marks || {}).map(([plate, label]) => [plate.toUpperCase(), label]));
-    for (const [plate, fields] of group?.labels || this.plateLabels || []) {
-      for (const field of fields) if (!field.dataset.dirty) field.value = marks.get(plate) || "";
+    for (const labels of [group?.labels || this.plateLabels, live?.labels]) {
+      for (const [plate, fields] of labels || []) {
+        for (const field of fields) if (!field.dataset.dirty) field.value = marks.get(plate) || "";
+      }
     }
   }
   activeVideo() {
@@ -3643,6 +3807,7 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this.stopPlateLive();
     clearTimeout(this.viewerHistoryStartTimer);
     this.startViewerHistory = null;
     this.auditController?.abort();
