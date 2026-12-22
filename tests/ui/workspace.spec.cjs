@@ -504,14 +504,18 @@ test("recorder plate list can be reviewed without writing", async ({page}, info)
   expect(requests.map(r => r.offset)).toEqual([0,100]);
 });
 
-test("plate updates confirm the selected camera scope", async ({page}) => {
+test("plate review and updates use the selected camera scope", async ({page}) => {
   await configureFixture(page);
-  let update;
+  let update, review;
   await page.route("**/api/hik_assistant/explorer", async route => {
     const body = route.request().postDataJSON();
     if (body?.action === "nvr_mark") {
       update = body;
       return route.fulfill({json:{ok:true}});
+    }
+    if (body?.action === "nvr_plate_list") {
+      review = body;
+      return route.fulfill({json:{rows:[], total:0, nextOffset:null, scope:body.scope}});
     }
     return route.continue();
   });
@@ -520,6 +524,9 @@ test("plate updates confirm the selected camera scope", async ({page}) => {
   await page.getByText("Recorder plate list", {exact:true}).click();
   await page.getByLabel("Plate number").fill("TEST1");
   await page.getByLabel("Plate list scope").selectOption("channel");
+  await page.getByRole("button", {name:"Review recorder list"}).click();
+  await expect.poll(() => review?.scope).toBe("channel");
+  await expect(page.getByText("0 matching camera plates")).toBeVisible();
   page.once("dialog", async dialog => {
     expect(dialog.message()).toContain("selected camera");
     await dialog.accept();

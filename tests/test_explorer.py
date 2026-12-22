@@ -1228,6 +1228,45 @@ async def test_review_recorder_plate_list_is_read_only_and_paginated(monkeypatch
     export.assert_awaited_once_with(device)
 
 
+@pytest.mark.parametrize("scope,channel_result,expected_status", [
+    ("recorder", "denied", 200),
+    ("channel", "denied", 502),
+    ("channel", None, 502),
+    ("channel", [{"plate": "TEST1", "group": 1}], 200),
+])
+async def test_plate_review_respects_explicit_scope(monkeypatch, scope, channel_result, expected_status):
+    user = SimpleNamespace(id="admin", is_admin=True)
+    device = SimpleNamespace(get_camera_by_id=lambda _: True)
+    config = SimpleNamespace(entry_id="nvr", domain="hik_assistant", runtime_data=device)
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda _: config),
+        async_add_executor_job=lambda fn, *args: asyncio.to_thread(fn, *args))
+    ex = SimpleNamespace(hass=hass, data={"policy": {}}, audit=Mock())
+    denied = httpx.HTTPStatusError("Forbidden", request=httpx.Request("POST", "http://recorder"),
+                                    response=httpx.Response(403))
+    search = AsyncMock(side_effect=denied) if channel_result == "denied" else AsyncMock(return_value=channel_result)
+    export = AsyncMock(return_value=plate_workbook([("TEST2", 0)]))
+    monkeypatch.setattr(explorer, "search_channel_plate_list", search)
+    monkeypatch.setattr(explorer, "export_recorder_plates", export)
+    monkeypatch.setattr(explorer, "permitted", lambda *args: True)
+
+    class Request(dict):
+        remote = "127.0.0.1"
+
+        async def json(self):
+            return {"action": "nvr_plate_list", "entry": "nvr", "channel": 2, "scope": scope}
+
+    response = await explorer.ExplorerView(ex).post(Request({explorer.KEY_HASS_USER: user}))
+    assert response.status == expected_status
+    if scope == "recorder":
+        search.assert_not_awaited()
+        export.assert_awaited_once_with(device)
+    else:
+        search.assert_awaited_once_with(device, 2)
+        export.assert_not_awaited()
+    if expected_status == 200:
+        assert json.loads(response.body)["scope"] == scope
+
+
 async def test_recorder_plate_update_verifies_import():
     from custom_components.hik_assistant.plate_list import plate_entries
 

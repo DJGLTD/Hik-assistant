@@ -126,7 +126,7 @@ In ANPR review, administrators can select **Save mark and update NVR** to save a
 
 Under **Smart Search → Recorder plate list**, administrators can review the recorder's current allowlist and blocklist. Enter a plate number to filter the review, or leave it empty to browse. Selecting a result fills the edit fields without updating the recorder.
 
-The **Update scope** selector can target the selected camera's plate list or the recorder-wide list. Channel updates require a supported, readable plate-list export on that channel. The integration preserves the exported rows, checks for concurrent edits and verifies the import. A failed channel update never falls back to the recorder-wide list.
+The **Plate list scope** selector controls both review and updates. Choose the selected camera's plate list or the recorder-wide list. Channel updates require a supported, readable plate-list export on that channel. The integration preserves the exported rows, checks for concurrent edits and verifies the import. A failed channel update never falls back to the recorder-wide list.
 
 The recorded-image search was also tested against the supplied recorder using an indexed target. It returned a permission error for the configured account. Check the recorder account's intelligent search and channel permissions before retrying. The pairing preview retrieved a recorded image for a real retained AK event during testing. The device-to-camera mapping remains yours to select and save.
 

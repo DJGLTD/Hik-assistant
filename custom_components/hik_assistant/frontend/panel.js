@@ -706,7 +706,7 @@ class HikAssistantPanel extends HTMLElement {
           if (current !== generation || scope.entry !== this.entry.value || scope.channel !== Number(this.channel.value)) return;
           if (!offset) {
             results.replaceChildren();
-            this.el("p", `${data.total} matching ${data.scope === "channel" ? "channel" : "recorder"} plates`, results);
+            this.el("p", `${data.total} matching ${data.scope === "channel" ? "camera" : "recorder-wide"} plates`, results);
           }
           for (const row of data.rows) {
             this.button(results, `${row.plate} · ${row.group === 1 ? "Allowlist" : "Blocklist"}`, () => {
@@ -726,7 +726,7 @@ class HikAssistantPanel extends HTMLElement {
         }
       };
       const review = this.button(list, "Review recorder list", () => load({entry:this.entry.value,
-        channel:Number(this.channel.value), query:plate.value}, 0, ++generation));
+        channel:Number(this.channel.value), query:plate.value, scope:writeScope.value}, 0, ++generation));
       list.insertBefore(review, results);
     }
     this.searchArea = searchArea;
@@ -2135,7 +2135,7 @@ class HikAssistantPanel extends HTMLElement {
     } catch (_) {}
   }
   plateScope(parent) {
-    const label = this.el("label", "Update scope", parent);
+    const label = this.el("label", "Plate list scope", parent);
     const scope = this.el("select", undefined, label);
     scope.setAttribute("aria-label", "Plate list scope");
     this.el("option", "Recorder-wide list", scope).value = "recorder";

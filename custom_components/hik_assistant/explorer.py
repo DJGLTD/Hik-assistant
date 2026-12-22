@@ -1525,7 +1525,19 @@ class ExplorerView(HomeAssistantView):
                         or (group is not None and (type(group) is not int or group not in (0, 1)))):
                     raise ValueError("Invalid plate list filter")
                 from .plate_list import plate_entries
-                channel_rows = await search_channel_plate_list(device, channel)
+                requested_scope = body.get("scope", "auto")
+                if requested_scope not in ("auto", "channel", "recorder"):
+                    raise ValueError("Invalid plate list scope")
+                try:
+                    channel_rows = (await search_channel_plate_list(device, channel)
+                                    if requested_scope != "recorder" else None)
+                except httpx.HTTPStatusError as err:
+                    if err.response.status_code == 403:
+                        raise DeviceSearchError("The recorder denied access to the selected camera's plate list. "
+                                                "Check its plate-list permissions or select the recorder-wide list.") from None
+                    raise
+                if requested_scope == "channel" and channel_rows is None:
+                    raise DeviceSearchError("The recorder does not support reviewing the selected camera's plate list.")
                 scope = "channel" if channel_rows is not None else "recorder"
                 if channel_rows is None:
                     data = await export_recorder_plates(device)
