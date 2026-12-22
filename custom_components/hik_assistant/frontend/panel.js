@@ -1283,6 +1283,16 @@ class HikAssistantPanel extends HTMLElement {
     const flush = () => {
       if (frame) { cancelAnimationFrame(frame); frame = 0; this.renderTimeline(); }
     };
+    const moveTime = x => {
+      const width = bar.getBoundingClientRect().width, dx = x - originX;
+      if (!width) return;
+      if (Math.abs(dx) > 3) moved = true;
+      if (moved) {
+        this.timelineSlider.value = Math.max(0, Math.min(86399,
+          originTime - dx / width * this.timelineWindow));
+        renderNextFrame();
+      }
+    };
     bar.onpointerdown = e => {
       pointers.set(e.pointerId, {x:e.clientX, y:e.clientY}); bar.setPointerCapture(e.pointerId);
       if (pointers.size === 1) {
@@ -1299,19 +1309,11 @@ class HikAssistantPanel extends HTMLElement {
       if (pointers.size > 1) { const next = separation(); if (next > 0 && distance > 0 && Math.abs(next-distance) > 3) {
         this.timelineWindow = Math.max(30, Math.min(86400, (this.timelineWindow || 3600) * distance / next));
         renderNextFrame(); distance = next;
-      }} else if (!pinched) {
-        const width = bar.getBoundingClientRect().width, dx = e.clientX - originX;
-        if (!width) return;
-        if (Math.abs(dx) > 3) moved = true;
-        if (moved) {
-          this.timelineSlider.value = Math.max(0, Math.min(86399,
-            originTime - dx / width * this.timelineWindow));
-          renderNextFrame();
-        }
-      }
+      }} else if (!pinched) moveTime(e.clientX);
     };
     bar.onpointerup = e => {
       if (!pointers.has(e.pointerId)) return;
+      if (pointers.size === 1 && !pinched) moveTime(e.clientX);
       pointers.delete(e.pointerId);
       if (!pointers.size) this.timelineDragging = false;
       if (!pointers.size) {
@@ -1321,10 +1323,16 @@ class HikAssistantPanel extends HTMLElement {
       }
       distance = separation();
     };
-    bar.onpointercancel = e => {
-      pointers.delete(e.pointerId);
-      if (!pointers.size) { flush(); moved = false; pinched = false; this.timelineDragging = false; }
+    const cancelGesture = e => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.clear();
+      if (!pinched) this.timelineSlider.value = originTime;
+      flush();
+      this.renderTimeline();
+      moved = false; pinched = false; this.timelineDragging = false;
     };
+    bar.onpointercancel = cancelGesture;
+    bar.onlostpointercapture = cancelGesture;
     bar.onwheel = e => { e.preventDefault(); this.zoomTimeline(e.deltaY > 0 ? 1.4 : 0.7); };
     bar.onkeydown = e => {
       if (e.target !== bar) return;

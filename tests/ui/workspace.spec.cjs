@@ -290,6 +290,17 @@ test("timeline stays centered while dragging in either direction", async ({page}
   else await page.mouse.up();
   await expect.poll(() => panel.evaluate(p => p.testSeeks.length)).toBe(1);
   await center();
+  const committed = await panel.evaluate(p => Number(p.timelineSlider.value));
+  await timeline.evaluate(el => el.addEventListener("pointerdown", e => { el.testPointerId = e.pointerId; }, {once:true}));
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + box.width * .15, y, {steps:5});
+  await timeline.evaluate(el => el.dispatchEvent(new PointerEvent("pointercancel", {pointerId:el.testPointerId})));
+  await page.mouse.up();
+  await expect.poll(() => panel.evaluate(p => Number(p.timelineSlider.value))).toBe(committed);
+  await page.waitForTimeout(350);
+  expect(await panel.evaluate(p => p.testSeeks.length)).toBe(1);
+  await center();
 });
 
 test("multi-camera layout and selection", async ({page}, info) => {
