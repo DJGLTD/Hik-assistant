@@ -353,6 +353,28 @@ test("stream failure is visible and navigation recovers", async ({page}) => {
   await expect(page.locator(".camera-tile")).toHaveCount(4);
 });
 
+test("intelligent camera selection respects search permissions", async ({page}) => {
+  await openPanel(page);
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.locator("hik-assistant-panel").evaluate(panel => {
+    const cameras = panel.devices.find(d => d.id === panel.entry.value).cameras;
+    cameras[0].permissions = ["acuseek"];
+    cameras[1].permissions = ["acusearch"];
+  });
+  await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
+  const picker = page.getByLabel("Intelligent search cameras");
+  await expect(picker.locator("option")).toHaveCount(3);
+  await expect(picker.locator("option").filter({hasText:"Courtyard"})).toHaveCount(0);
+  await page.getByRole("button", {name:"Select all cameras"}).click();
+  await expect(page.getByText("3 cameras selected · Up to 32 per search")).toBeVisible();
+  await page.getByRole("button", {name:"Clear selection"}).click();
+  await expect(page.getByText("0 cameras selected · Up to 32 per search")).toBeVisible();
+  await page.getByRole("button", {name:"AcuSearch", exact:true}).click();
+  await expect(picker.locator("option").filter({hasText:"North entrance"})).toHaveCount(0);
+  await page.getByRole("button", {name:"Select all cameras"}).click();
+  await expect(page.getByText("3 cameras selected · Up to 32 per search")).toBeVisible();
+});
+
 test("intelligent search explains truncated results", async ({page}, info) => {
   await openPanel(page);
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();

@@ -651,14 +651,22 @@ class HikAssistantPanel extends HTMLElement {
     }
     this.similarity = this.field(this.seekOptions, "Minimum similarity (%)", "number");
     this.similarity.min = 0; this.similarity.max = 100; this.similarity.step = 1; this.similarity.value = 60;
-    const channelLabel = this.el("label", "Intelligent search cameras", this.searchArea);
+    this.searchCameraPicker = this.el("div", undefined, this.searchArea);
+    const channelLabel = this.el("label", "Intelligent search cameras", this.searchCameraPicker);
     this.searchChannels = this.el("select", undefined, channelLabel);
     this.searchChannels.multiple = true;
     this.searchChannels.size = 4;
     this.searchChannels.onchange = () => {
       this.searchStatusGeneration = (this.searchStatusGeneration || 0) + 1;
       this.seekStatus.textContent = "";
+      this.updateSearchCameraCount();
     };
+    const cameraActions = this.el("div", undefined, this.searchCameraPicker);
+    cameraActions.className = "search-modes";
+    this.button(cameraActions, "Select all cameras", () => this.selectSearchCameras(true));
+    this.button(cameraActions, "Clear selection", () => this.selectSearchCameras(false));
+    this.searchCameraCount = this.el("small", "", this.searchCameraPicker);
+    this.searchCameraCount.setAttribute("role", "status");
     this.channel.onchange = () => this.searchCameraOptions();
     this.imageSelection = this.el("p", "Select Search similar on a result to use AcuSearch.", this.searchArea);
     this.plateFilter = this.field(this.searchArea, "ANPR plate filter");
@@ -1561,7 +1569,8 @@ class HikAssistantPanel extends HTMLElement {
     for (const [name, button] of this.searchModeButtons) button.setAttribute("aria-pressed", String(name === mode));
     this.seekOptions.hidden = mode !== "AcuSeek";
     this.plateFilter.parentElement.hidden = mode !== "ANPR";
-    this.searchChannels.parentElement.hidden = mode === "ANPR";
+    this.searchCameraPicker.hidden = mode === "ANPR";
+    this.searchCameraOptions();
     this.imageSelection.hidden = mode !== "AcuSearch";
     this.findFrames.hidden = mode !== "AcuSearch";
     this.seekStatusButton.hidden = mode !== "AcuSeek";
@@ -1601,12 +1610,24 @@ class HikAssistantPanel extends HTMLElement {
     if (this.seekStatus) this.seekStatus.textContent = "";
     this.searchChannels.replaceChildren();
     const d = this.devices?.find(x => x.id === this.entry.value);
+    const permission = this.searchMode === "AcuSeek" ? "acuseek" : this.searchMode === "AcuSearch" ? "acusearch" : null;
     for (const c of d?.cameras || []) {
-      if (!c.permissions?.some(p => p === "acuseek" || p === "acusearch")) continue;
+      if (!permission || !c.permissions?.includes(permission)) continue;
       const option = this.el("option", c.name, this.searchChannels);
       option.value = c.id;
       option.selected = String(c.id) === this.channel.value;
     }
+    this.updateSearchCameraCount();
+  }
+  selectSearchCameras(selected) {
+    let count = 0;
+    for (const option of this.searchChannels.options) option.selected = selected && count++ < 32;
+    this.searchChannels.dispatchEvent(new Event("change"));
+  }
+  updateSearchCameraCount() {
+    if (!this.searchCameraCount) return;
+    const count = this.searchChannels.selectedOptions.length;
+    this.searchCameraCount.textContent = `${count} camera${count === 1 ? "" : "s"} selected · Up to 32 per search`;
   }
   async searchStatus(action, permission) {
     const entry = this.entry.value;
