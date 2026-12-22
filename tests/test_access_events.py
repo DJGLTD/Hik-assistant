@@ -111,6 +111,24 @@ def test_history_is_optional_and_filtered():
     assert len(history_events(hass, 1700000050, 1700000200)) == 1
 
 
+def test_history_requests_only_recent_ak_rows_when_supported():
+    snapshot = Mock(return_value=[raw(_t=1700000100)])
+    hass = SimpleNamespace(data={"akuvox_ac": {"access_history": SimpleNamespace(snapshot=snapshot)}})
+    assert len(history_events(hass, 1700000050, 1700000200)) == 1
+    snapshot.assert_called_once_with(min_timestamp=1700000050)
+
+
+def test_unpaired_notifications_do_not_read_ak_history(monkeypatch):
+    monkeypatch.setattr("custom_components.hik_assistant.access_events.Store", lambda *args: None)
+    frames = AccessFrames(SimpleNamespace(), None)
+    frames.notification_links = {("old",)}
+    frames.notification_seen = {"old": 1000}
+    frames.history = Mock(side_effect=AssertionError("Unexpected history read"))
+    frames.notify_new_access_events([], 1001)
+    assert not frames.notification_links and not frames.notification_seen
+    frames.history.assert_not_called()
+
+
 def test_linked_history_skips_unpaired_cameras_and_shares_snapshot(monkeypatch):
     monkeypatch.setattr("custom_components.hik_assistant.access_events.Store", lambda *args: None)
     frames = AccessFrames(SimpleNamespace(), None)

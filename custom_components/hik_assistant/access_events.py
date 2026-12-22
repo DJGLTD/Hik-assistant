@@ -56,8 +56,17 @@ def history_events(hass, start=None, end=None):
     history = root.get("access_history") if isinstance(root, dict) else None
     if not callable(getattr(history, "snapshot", None)):
         return []
+    # Current AK versions can filter before copying their history. Older
+    # versions expose only snapshot(), so retain the local filtering below.
+    if start is None:
+        rows = history.snapshot()
+    else:
+        try:
+            rows = history.snapshot(min_timestamp=start)
+        except TypeError:
+            rows = history.snapshot()
     result = []
-    for raw in history.snapshot():
+    for raw in rows:
         event = normalize_event(raw)
         if event and (start is None or event["stamp"] >= start) and (end is None or event["stamp"] <= end):
             result.append(event)
@@ -260,6 +269,10 @@ class AccessFrames:
 
     def notify_new_access_events(self, links, timestamp):
         """Forward new paired access events without replaying retained history."""
+        if not links:
+            self.notification_links = set()
+            self.notification_seen.clear()
+            return
         self.notification_seen = {key: stamp for key, stamp in self.notification_seen.items()
                                   if timestamp - stamp <= 300}
         recent = history_events(self.hass, timestamp - 120, timestamp)
