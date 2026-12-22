@@ -2,11 +2,13 @@
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 import logging
 import re
 from time import monotonic
 
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
 from .const import HIKVISION_EVENT
 
@@ -62,6 +64,16 @@ def notification_services(options):
                          and re.fullmatch(r"notify\.[a-z0-9_]+", value)}))
 
 
+def notification_identity(entry, channel, event, stamp):
+    """Group camera alerts while keeping each event independently actionable."""
+    group = f"hik-{entry}-{channel}"
+    identity = "\0".join(str(value or "") for value in (
+        entry, channel, event.get("event_id"), stamp, event.get("detection_target"),
+        event.get("access_event_id"),
+    ))
+    return group, f"{group}-{sha256(identity.encode()).hexdigest()[:20]}"
+
+
 def setup_presence(hass, entry, device):
     """Subscribe once per entry and remove the listener on unload."""
     last_sent = {}
@@ -103,7 +115,13 @@ def setup_presence(hass, entry, device):
         path = "/hik-assistant?" + urlencode({"entry": entry.entry_id, "channel": channel or 0, "time": stamp})
         live_path = "/hik-assistant?" + urlencode({"entry": entry.entry_id, "channel": channel or 0, "view": "live"})
         playback_path = path + "&view=playback"
-        data = {"tag": f"hik-{entry.entry_id}-{channel}",
+        try:
+            event_time = dt_util.as_local(datetime.fromisoformat(stamp.replace("Z", "+00:00"))).strftime("%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError, AttributeError):
+            event_time = ""
+        group, tag = notification_identity(entry.entry_id, channel, event.data, stamp)
+        data = {"group": group, "tag": tag,
+                **({"subtitle": event_time} if event_time else {}),
                 "url": playback_path, "clickAction": playback_path,
                 "actions": [{"action": "URI", "title": "Play event", "uri": playback_path},
                             {"action": "URI", "title": "Live view", "uri": live_path}]}
@@ -121,6 +139,8 @@ def setup_presence(hass, entry, device):
                 if not image:
                     async with asyncio.timeout(5):
                         image = await device.get_camera_image(camera.streams[0], None, None)
+                    if image:
+                        data["subtitle"] = (event_time + " · " if event_time else "") + "Current snapshot"
                 if image:
                     token = explorer.snapshot(image, entry.entry_id, channel)
                     if token:
@@ -129,6 +149,7 @@ def setup_presence(hass, entry, device):
                 _LOGGER.debug("CCTV notification snapshot unavailable")
         elif entity_id:
             data["image"] = f"/api/camera_proxy/{entity_id}"
+            data["subtitle"] = (event_time + " · " if event_time else "") + "Current snapshot"
         if data.get("image"):
             # iOS needs an explicit type for API URLs without a file extension.
             data["attachment"] = {"url": data["image"], "content-type": "jpeg"}

@@ -5,7 +5,19 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from custom_components.hik_assistant.presence import all_away, notification_services, recorded_event_image, setup_presence
+from custom_components.hik_assistant.presence import (
+    all_away, notification_identity, notification_services, recorded_event_image, setup_presence,
+)
+
+
+def test_notification_identity_preserves_individual_event_links():
+    event = {"event_id": "motion", "detection_target": "human"}
+    group, tag = notification_identity("entry", 1, event, "2026-01-01T12:00:00Z")
+    assert notification_identity("entry", 1, event, "2026-01-01T12:00:00Z") == (group, tag)
+    next_group, next_tag = notification_identity("entry", 1, event, "2026-01-01T12:00:01Z")
+    assert next_group == group
+    assert next_tag != tag
+    assert notification_identity("entry", 1, {"event_id": "person"}, "2026-01-01T12:00:00Z")[1] != tag
 
 
 def test_notification_services_migrate_and_validate_selections():
@@ -130,6 +142,9 @@ async def test_notification_falls_back_when_recorded_frame_unavailable(monkeypat
     assert payload["data"]["image"].endswith("/token")
     assert payload["data"]["attachment"] == {"url": payload["data"]["image"], "content-type": "jpeg"}
     assert "view=playback" in payload["data"]["url"]
+    assert payload["data"]["actions"][1]["uri"].endswith("view=live")
+    assert payload["data"]["group"] != payload["data"]["tag"]
+    assert "Current snapshot" in payload["data"]["subtitle"]
 
 
 @pytest.mark.parametrize("change", ["presence", "service", "channel"])

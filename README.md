@@ -153,6 +153,10 @@ Local access in Hik Assistant uses the HTTP peer address as interpreted by Home 
 
 ## Presence notifications
 
+Camera alerts are grouped on the phone, with an individual notification tag per event so each playback link remains available. The notification includes the event time and labels a fallback image as a current snapshot.
+
+The Companion app and operating system determine the long-press interface. Expand the notification and choose **Play event** to open playback or **Live view** for the camera. Automatic playback inside the notification is not provided by the standard Companion notification API.
+
 Open the integration's Configure dialog. Select presence entities and one or more notification services, such as `notify.mobile_app_phone`. Existing single-service settings are retained until you change them. Notifications are sent when every selected entity is away. Unknown or unavailable presence suppresses notifications. A selected binary sensor must be off to count as away. Enable Notify Surveillance Center on the NVR for relevant events.
 
 Optionally select notification cameras and event types in Configure. An empty selection includes all cameras or event types respectively. The repeat alert cooldown defaults to 30 seconds per camera, event type and detection target. Set it to zero to receive every alert. Mobile notifications include an Android image and an iOS JPEG attachment when a snapshot is available.
