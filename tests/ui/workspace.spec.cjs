@@ -693,6 +693,10 @@ test("camera workspace and navigation", async ({page}, info) => {
   page.on("pageerror", e => {
     // Home Assistant can supersede a browser View Transition during navigation.
     if (e.name === "AbortError" && /Transition was skipped|New ViewTransition started/i.test(e.message)) return;
+    // The HA frontend theme mixin can run before get_config on a fresh fixture.
+    // Keep checking all other errors, including errors from our panel.
+    if (e.name === "TypeError" && /Cannot read properties of null \(reading 'recovery_mode'\)/.test(e.message)
+        && /_applyTheme/.test(e.stack || "") && /\/frontend_latest\//.test(e.stack || "")) return;
     errors.push(String(e));
   });
   await openPanel(page);

@@ -2,6 +2,7 @@ name: Interface tests
 
 on:
   push:
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
     inputs:
