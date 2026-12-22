@@ -14,6 +14,10 @@ The recording timeline keeps its red playhead fixed at the horizontal centre of 
 
 Playback controls share one row with 10-second back and forward buttons, play/pause and playback speed. Timeline ticks adapt to the available width.
 
+Camera previews load near the viewport with up to four concurrent browser requests. The recorder refreshes cached previews in the background with two concurrent captures. Existing previews remain available during refresh and retain their capture timestamps. Timeline recordings appear as soon as the recording search returns, with event layers loaded independently. A time index limits marker rendering to the visible range and cached formatters reduce work during scrubbing.
+
+One local Chromium benchmark rendered 30 timeline frames with 10,000 synthetic events in 43 ms after the changes and 96 ms before. This measures synchronous rendering in the isolated fixture, excluding recorder and network latency. Results vary by device and event density.
+
 Intelligent search renders results in batches of 50. The recorder adapter collects up to 5,000 matches and explains when the limit is reached or the recorder stops returning pages early.
 
 AcuSeek loads the recorder's example descriptions when the mode or language changes. Failed requests offer a retry while free-text entry remains available.

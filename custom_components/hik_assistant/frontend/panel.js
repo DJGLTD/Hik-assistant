@@ -853,6 +853,8 @@ class HikAssistantPanel extends HTMLElement {
     });
   }
   renderGrid() {
+    this.tileObserver?.disconnect();
+    for (const tile of this.tiles || []) if (tile.url) URL.revokeObjectURL(tile.url);
     this.grid.replaceChildren();
     this.tiles = [];
     const count = (this.devices || []).reduce((n, d) => n + d.cameras.filter(c => c.permissions.includes("live")).length, 0);
@@ -876,34 +878,54 @@ class HikAssistantPanel extends HTMLElement {
         const time = this.el("span", "Loading…", tile); time.className = "tile-time";
         this.el("span", camera.name, tile).className = "tile-label";
         tile.onclick = () => this.run(() => this.openCamera(device.id, camera.id));
-        this.tiles.push({entry:device.id, channel:camera.id, img, time});
+        this.tiles.push({entry:device.id, channel:camera.id, img, time, tile});
       }
     }
     if (!this.tiles.length) this.el("p", "No cameras available for live viewing.", this.grid);
-    this.refreshTiles();
-  }
-  async refreshTiles() {
-    // Limit simultaneous downloads when a recorder has many channels.
-    if (this.loadingTiles) return;
-    this.loadingTiles = true;
-    try {
-      const queue = [...(this.tiles || [])];
-      const worker = async () => {
-        while (queue.length && this.isConnected) {
-          const tile = queue.shift();
-          try {
-            const response = await this._hass.fetchWithAuth(`/api/hik_assistant/explorer/preview/${encodeURIComponent(tile.entry)}/${tile.channel}`);
-            if (!response.ok) throw new Error();
-            const url = URL.createObjectURL(await response.blob());
-            if (tile.url) URL.revokeObjectURL(tile.url);
-            tile.url = url; tile.img.src = url;
-            const stamp = new Date(response.headers.get("X-Preview-Time"));
-            tile.time.textContent = isNaN(stamp) ? "Preview" : stamp.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
-          } catch (_) { tile.time.textContent = "Preview unavailable"; }
+    if (window.IntersectionObserver) {
+      const lookup = new WeakMap(this.tiles.map(tile => [tile.tile, tile]));
+      this.tileObserver = new IntersectionObserver(entries => {
+        for (const entry of entries) if (entry.isIntersecting) {
+          const tile = lookup.get(entry.target);
+          if (tile && (!tile.loadedAt || Date.now() - tile.loadedAt >= 3600000)) this.queueTile(tile);
         }
-      };
-      await Promise.all([worker(), worker(), worker()]);
-    } finally { this.loadingTiles = false; }
+      }, {rootMargin:"150px"});
+      for (const tile of this.tiles) this.tileObserver.observe(tile.tile);
+    } else this.refreshTiles();
+  }
+  refreshTiles() {
+    if (document.hidden || this.grid.hidden) return;
+    for (const tile of this.tiles || []) {
+      const rect = tile.tile.getBoundingClientRect();
+      if (rect.bottom >= -150 && rect.top <= window.innerHeight + 150) this.queueTile(tile);
+    }
+  }
+  queueTile(tile) {
+    if (!tile || tile.pending || !this.isConnected) return;
+    tile.pending = true;
+    (this.tileQueue ||= []).push(tile);
+    const drain = () => {
+      while ((this.tileActive || 0) < 4 && this.tileQueue.length && this.isConnected) {
+        const next = this.tileQueue.shift();
+        this.tileActive = (this.tileActive || 0) + 1;
+        this.loadTile(next).finally(() => { next.pending = false; this.tileActive--; drain(); });
+      }
+    };
+    drain();
+  }
+  async loadTile(tile) {
+    if (!tile.tile.isConnected) return;
+    try {
+      const response = await this._hass.fetchWithAuth(`/api/hik_assistant/explorer/preview/${encodeURIComponent(tile.entry)}/${tile.channel}`);
+      if (!response.ok) throw new Error();
+      const blob = await response.blob();
+      if (!tile.tile.isConnected) return;
+      const url = URL.createObjectURL(blob);
+      if (tile.url) URL.revokeObjectURL(tile.url);
+      tile.url = url; tile.loadedAt = Date.now(); tile.img.src = url;
+      const stamp = new Date(response.headers.get("X-Preview-Time"));
+      tile.time.textContent = isNaN(stamp) ? "Preview" : stamp.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+    } catch (_) { tile.time.textContent = "Preview unavailable"; }
   }
   revealImmersive(target) {
     if (this.immersiveTarget !== target) return;
@@ -1131,21 +1153,47 @@ class HikAssistantPanel extends HTMLElement {
     const start = new Date(this.timelineDate.value + "T00:00:00");
     if (isNaN(start)) throw new Error("Select a valid date.");
     const end = new Date(start.getTime() + 86400000);
+    const generation = this.timelineGeneration = (this.timelineGeneration || 0) + 1;
+    const current = () => generation === this.timelineGeneration && this.isConnected &&
+      this.entry.value === entry && Number(this.channel.value) === channel &&
+      this.timelineDate.value === `${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,"0")}-${String(start.getDate()).padStart(2,"0")}`;
     this.timelineStart = start.getTime();
-    const data = await this.api("recordings", {start:start.toISOString(), end:end.toISOString()});
-    if (this.entry.value !== entry || Number(this.channel.value) !== channel ||
-        this.timelineDate.value !== `${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,"0")}-${String(start.getDate()).padStart(2,"0")}`) return;
-    this.timelineItems = data.result || [];
+    this.timelineItems = [];
     this.timelineEvents = [];
     this.timelineAccess.replaceChildren();
-    const access = await this.api("access_events", {entry, channel, start:start.toISOString(), end:end.toISOString()}).catch(() => null);
-    if (this.entry.value !== entry || Number(this.channel.value) !== channel) return;
+    // Load secondary layers independently so the recording track can appear immediately.
+    const accessRequest = this.api("access_events", {entry, channel, start:start.toISOString(), end:end.toISOString()}).catch(() => null);
+    const camera = this.devices?.find(d => d.id === entry)?.cameras.find(c => c.id === channel);
+    const eventsRequest = camera?.permissions.includes("playback")
+      ? this.api("viewer_events", {entry, channel, start:start.toISOString(), end:end.toISOString()}).catch(() => null)
+      : Promise.resolve(null);
+    const data = await this.api("recordings", {start:start.toISOString(), end:end.toISOString()});
+    if (!current()) return;
+    this.timelineItems = data.result || [];
+    const requested = (this.playbackMoment - this.timelineStart) / 1000;
+    const latest = this.timelineItems.reduce((value, r) => Math.max(value, Math.min(Date.parse(r.endTime) - 1000, Date.now())), -Infinity);
+    this.timelineSlider.value = Number.isFinite(requested) && requested >= 0 && requested < 86400 ? Math.floor(requested) :
+      Number.isFinite(latest) ? Math.max(0, Math.min(86399, Math.floor((latest-this.timelineStart)/1000))) : 0;
+    this.renderTimeline();
+    let accessMarkers = [], cameraMarkers = [];
+    const updateMarkers = () => {
+      const seen = new Set();
+      this.timelineEvents = [...accessMarkers, ...cameraMarkers].filter(event => {
+        const key = this.viewerEventKey(event);
+        if (seen.has(key)) return false;
+        seen.add(key); return true;
+      });
+      this.renderTimeline();
+    };
+    await Promise.all([accessRequest.then(access => {
+    if (!current()) return;
     const linked = (access?.result || []).slice().sort((a,b) => Date.parse(b.time)-Date.parse(a.time))
       .filter(event => {
         const seconds = (Date.parse(event.time) - this.timelineStart) / 1000;
         return Number.isFinite(seconds) && seconds >= 0 && seconds < 86400;
       });
-    this.timelineEvents = linked.map(event => ({...event, category:"access"}));
+    accessMarkers = linked.map(event => ({...event, category:"access"}));
+    updateMarkers();
     if (linked.length) {
       this.el("h4", "Linked access events", this.timelineAccess);
       const list = this.el("div", undefined, this.timelineAccess);
@@ -1165,24 +1213,15 @@ class HikAssistantPanel extends HTMLElement {
       const more = linked.length > 50 ? this.button(this.timelineAccess, "More access events", next) : null;
       next();
     }
-    const requested = (this.playbackMoment - this.timelineStart) / 1000;
-    const latest = Math.max(...this.timelineItems.map(r => Math.min(Date.parse(r.endTime) - 1000, Date.now())));
-    this.timelineSlider.value = Number.isFinite(requested) && requested >= 0 && requested < 86400 ? Math.floor(requested) :
-      Number.isFinite(latest) ? Math.max(0, Math.min(86399, Math.floor((latest-this.timelineStart)/1000))) : 0;
-    this.updateTimelineLabel();
-    this.renderTimeline();
-    const camera = this.devices?.find(d => d.id === entry)?.cameras.find(c => c.id === channel);
-    if (camera?.permissions.includes("playback")) {
-      const events = await this.api("viewer_events", {entry, channel, start:start.toISOString(), end:end.toISOString()}).catch(() => null);
-      if (this.entry.value !== entry || Number(this.channel.value) !== channel || this.timelineDate.value !==
-          `${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,"0")}-${String(start.getDate()).padStart(2,"0")}`) return;
+    }), eventsRequest.then(events => {
+      if (!current()) return;
       if (events) {
-        this.timelineEvents = (events.result || []).map(event => ({...event,
+        cameraMarkers = (events.result || []).map(event => ({...event,
           category:event.source === "AK Access Control" ? "access" : /intrusion/i.test(event.type || "") ? "intrusion" :
             /vehicle|car|motor/i.test(event.type || "") ? "vehicle" : /person|human/i.test(event.type || "") ? "person" : null}));
-        this.renderTimeline();
+        updateMarkers();
       }
-    }
+    })]);
   }
   addAccessFrame(row, event, entry, channel) {
     const frameElement = this.el("span", undefined, row); frameElement.className = "access-frame";
@@ -1235,16 +1274,35 @@ class HikAssistantPanel extends HTMLElement {
     this.timelineLabel.textContent = selected.toLocaleTimeString();
     this.timelineLabel.setAttribute("aria-label", selected.toLocaleString());
   }
+  visibleTimelineEvents(left, right) {
+    const events = this.timelineEvents || [];
+    if (this.timelineEventIndex?.source !== events) {
+      this.timelineEventIndex = {source:events, entries:events.map(event => ({event, time:Date.parse(event.time)}))
+        .filter(item => Number.isFinite(item.time)).sort((a,b) => a.time - b.time)};
+    }
+    const entries = this.timelineEventIndex.entries;
+    const lowerBound = time => {
+      let lo = 0, hi = entries.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (entries[mid].time < time) lo = mid + 1; else hi = mid;
+      }
+      return lo;
+    };
+    return entries.slice(lowerBound(left), lowerBound(right));
+  }
   renderTimeline() {
     if (!Number.isFinite(this.timelineStart)) return;
     const span = this.timelineWindow || 3600, value = Number(this.timelineSlider.value);
     const left = this.timelineLeft = value - span / 2;
     const bar = this.timelineContent; bar.replaceChildren();
     const position = seconds => (seconds - left) / span * 100;
-    const tickCount = Math.max(2, Math.min(8, Math.floor((this.timelineBar.clientWidth || 600) / 80)));
+    const tickCount = Math.max(2, Math.min(8, Math.floor((this.timelineWidth || 600) / 80)));
     const step = [1, 5, 10, 30, 60, 300, 600, 1800, 3600, 10800, 21600].find(n => span / n <= tickCount) || 21600;
+    this.timelineFormats ||= [new Intl.DateTimeFormat([], {hour:"2-digit", minute:"2-digit"}),
+      new Intl.DateTimeFormat([], {hour:"2-digit", minute:"2-digit", second:"2-digit"})];
     for (let t = Math.ceil(Math.max(0, left) / step) * step; t < Math.min(86400, left + span); t += step) {
-      const tick = this.el("span", new Date(this.timelineStart + t * 1000).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", ...(step < 60 ? {second:"2-digit"} : {})}), bar);
+      const tick = this.el("span", this.timelineFormats[step < 60 ? 1 : 0].format(this.timelineStart + t * 1000), bar);
       tick.className = "tick"; tick.style.left = position(t) + "%";
     }
     for (const item of this.timelineItems || []) {
@@ -1255,8 +1313,9 @@ class HikAssistantPanel extends HTMLElement {
       segment.style.width = (b-a)/span*100 + "%";
     }
     const colors = {access:"#50d7be", intrusion:"#ff6464", person:"#c59cff", vehicle:"#ffc45c"};
-    for (const event of this.timelineEvents || []) {
-      const t = (Date.parse(event.time) - this.timelineStart) / 1000;
+    for (const {event, time} of this.visibleTimelineEvents(this.timelineStart + left * 1000,
+      this.timelineStart + (left + span) * 1000)) {
+      const t = (time - this.timelineStart) / 1000;
       if (!colors[event.category] || !Number.isFinite(t) || t < left || t >= left + span) continue;
       const marker = this.el("button", undefined, bar); marker.style.left = position(t) + "%";
       marker.dataset.time = String(t);
@@ -2949,6 +3008,8 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this.tileObserver?.disconnect();
+    this.tileQueue = [];
     this.timelineResizeObserver?.disconnect();
     this.navResizeObserver?.disconnect();
     if (this.updateNavBounds) window.removeEventListener("resize", this.updateNavBounds);

@@ -876,10 +876,15 @@ class Explorer:
     async def preview(self, entry, channel, force=False):
         """Cache camera stills for an hour, sharing concurrent requests."""
         key = (entry.entry_id, channel)
+        cached = self.preview_cache.get(key)
+        if cached and not force:
+            return cached[1], cached[2]
         lock = self.preview_locks.setdefault(key, asyncio.Lock())
         async with lock:
             cached = self.preview_cache.get(key)
-            if not force and cached and monotonic() - cached[0] < PREVIEW_INTERVAL:
+            # Serve the last authorized preview immediately while the background
+            # refresh updates it. A forced refresh still skips fresh images.
+            if cached and (not force or monotonic() - cached[0] < PREVIEW_INTERVAL):
                 return cached[1], cached[2]
             device = entry.runtime_data
             camera = device.get_camera_by_id(channel)
@@ -912,14 +917,22 @@ class Explorer:
             return image
 
     async def refresh_previews(self, entry):
-        """Refresh configured cameras sequentially to limit recorder load."""
-        for camera in entry.runtime_data.cameras:
+        """Refresh previews with bounded concurrency to protect the recorder."""
+        limit = asyncio.Semaphore(2)
+
+        async def refresh(camera):
+            async with limit:
+                await refresh_camera(camera)
+
+        async def refresh_camera(camera):
             try:
                 await self.preview(entry, camera.id, force=True)
             except (ValueError, TimeoutError, httpx.HTTPError):
                 _LOGGER.debug("Camera preview unavailable for channel %s", camera.id)
             except Exception as err:
                 _LOGGER.debug("Camera preview failed for channel %s (%s)", camera.id, type(err).__name__)
+
+        await asyncio.gather(*(refresh(camera) for camera in entry.runtime_data.cameras))
 
     def clear_previews(self, entry_id):
         """Release cached images when a recorder is unloaded."""

@@ -1175,7 +1175,9 @@ async def test_camera_preview_is_shared_and_refreshed_hourly(monkeypatch):
     first, second = await asyncio.gather(ex.preview(entry, 1), ex.preview(entry, 1))
     assert first == second and fetch.await_count == 1
     clock[0] += 3600
-    await ex.preview(entry, 1)
+    assert await ex.preview(entry, 1) == first
+    assert fetch.await_count == 1
+    await ex.preview(entry, 1, force=True)
     assert fetch.await_count == 2
     ex.clear_previews("rec")
     assert not ex.preview_cache and not ex.preview_locks

@@ -370,6 +370,31 @@ test("playback controls share one row and toggle playback", async ({page}, info)
   await expect(actions.getByRole("button", {name:"Playback speed 2×"})).toBeVisible();
 });
 
+test("timeline renders recordings without waiting for event layers", async ({page}) => {
+  await openPanel(page);
+  await page.getByRole("button", {name:"View North entrance live"}).click();
+  await page.locator(".toolbar").getByRole("button", {name:"Playback", exact:true}).click();
+  const panel = page.locator("hik-assistant-panel");
+  await expect.poll(() => panel.evaluate(p => p.timelineItems?.length || 0)).toBeGreaterThan(0);
+  await panel.evaluate(p => {
+    const api = p.api.bind(p);
+    p.api = (action, data) => action === "access_events" ? new Promise(resolve => { p.releaseAccess = resolve; }) : api(action, data);
+    p.pendingTimeline = p.loadTimeline();
+  });
+  await expect.poll(() => panel.evaluate(p => p.timelineItems?.length || 0)).toBeGreaterThan(0);
+  await panel.evaluate(async p => { p.releaseAccess({result:[]}); await p.pendingTimeline; });
+});
+
+test("timeline indexes only events in the visible time range", async ({page}) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  const result = await panel.evaluate(p => {
+    p.timelineEvents = Array.from({length:10000}, (_, i) => ({time:new Date(i * 1000).toISOString()}));
+    return p.visibleTimelineEvents(5000000, 5003000).map(item => item.time);
+  });
+  expect(result).toEqual([5000000, 5001000, 5002000]);
+});
+
 test("timeline stays centered while dragging in either direction", async ({page}, info) => {
   await openPanel(page);
   await page.getByRole("button", {name:"View North entrance live"}).click();
