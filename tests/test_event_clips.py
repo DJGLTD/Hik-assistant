@@ -69,11 +69,12 @@ async def test_clips_survive_restart_and_discard_invalid_records(monkeypatch):
     store = SimpleNamespace(async_delay_save=save, async_load=AsyncMock(side_effect=lambda: stored))
     cache = event_clips.EventClips(store)
     clip = b"\x00\x00\x00\x0cftypisom"
-    token = cache.put(clip, "entry", 2)
+    token = cache.put(clip, "entry", 2, "2026-01-01T12:00:00Z")
     stored["entries"]["invalid"] = {"clip": "bad"}
     restored = event_clips.EventClips(store)
     await restored.load()
     assert restored.get(token)[:3] == (clip, "entry", 2)
+    assert restored.get(token)[4] == "2026-01-01T12:00:00+00:00"
     assert "invalid" not in stored["entries"]
     now[0] += event_clips.RETENTION
     assert restored.get(token) is None
@@ -91,6 +92,7 @@ async def test_clip_requires_playback_permission(permission):
     request = {explorer.KEY_HASS_USER: user}
     class Request(dict):
         remote = "192.168.1.5"
+        headers = {}
     request = Request(request)
     view = explorer.ExplorerClipView(ex)
     if permission == "live":
@@ -100,7 +102,45 @@ async def test_clip_requires_playback_permission(permission):
     else:
         response = await view.get(request, token)
         assert response.content_type == "video/mp4"
-        ex.audit.assert_called_once_with(user, "clip_view", "rec", 1)
+        ex.audit.assert_called_once_with(user, "clip_fetch", "rec", 1)
+
+
+@pytest.mark.parametrize(("header", "expected"), [
+    ("bytes=0-3", (0, 4)), ("bytes=5-", (5, 12)), ("bytes=-4", (8, 12)),
+    ("bytes=0-100", (0, 12)), ("bytes=-100", (0, 12)),
+])
+def test_clip_byte_ranges(header, expected):
+    assert event_clips.clip_byte_range(header, 12) == expected
+
+
+@pytest.mark.parametrize("header", ["bytes=12-", "bytes=4-2", "bytes=-0", "bytes=0-1,3-4", "items=1-2"])
+def test_invalid_clip_byte_ranges(header):
+    with pytest.raises(ValueError):
+        event_clips.clip_byte_range(header, 12)
+
+
+async def test_clip_range_response_requires_playback_permission():
+    user = SimpleNamespace(id="alice", is_admin=True)
+    cache = event_clips.EventClips()
+    clip = b"\x00\x00\x00\x0cftypisom"
+    token = cache.put(clip, "rec", 1, "2026-01-01T12:00:00Z")
+    ex = SimpleNamespace(clips=cache, data={"policy": {}}, audit=Mock())
+    class Request(dict):
+        remote = "192.0.2.1"
+        headers = {"Range": "bytes=4-7"}
+    request = Request({explorer.KEY_HASS_USER: user})
+    response = await explorer.ExplorerClipView(ex).get(request, token)
+    assert response.status == 206
+    assert response.body == b"ftyp"
+    assert response.headers["Content-Range"] == "bytes 4-7/12"
+    assert response.headers["Accept-Ranges"] == "bytes"
+    ex.audit.assert_called_once_with(user, "clip_fetch", "rec", 1, "Notification event 2026-01-01T12:00:00+00:00")
+    await explorer.ExplorerClipView(ex).get(request, token)
+    assert ex.audit.call_count == 1
+    request.headers = {"Range": "bytes=12-"}
+    with pytest.raises(web.HTTPRequestRangeNotSatisfiable) as error:
+        await explorer.ExplorerClipView(ex).get(request, token)
+    assert error.value.headers["Content-Range"] == "bytes */12"
 
 
 async def test_capture_exports_decodable_video(monkeypatch, tmp_path):

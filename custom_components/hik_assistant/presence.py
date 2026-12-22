@@ -237,7 +237,7 @@ def setup_presence(hass, entry, device):
                     async with asyncio.timeout(65):
                         clip = await explorer.clips.capture(hass, device, channel, stamp)
                     if clip and entry.options.get("notification_video", False):
-                        token = explorer.clips.put(clip, entry.entry_id, channel)
+                        token = explorer.clips.put(clip, entry.entry_id, channel, stamp)
                         video = "/api/hik_assistant/explorer/clip/" + token
                         updated = {**data, "video": video, "alert_once": True,
                                    "attachment": {"url": video, "content-type": "mpeg4"}}

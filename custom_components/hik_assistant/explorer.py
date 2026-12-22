@@ -2143,12 +2143,31 @@ class ExplorerClipView(HomeAssistantView):
         ref = ex.clips.get(token)
         if not ref:
             raise web.HTTPNotFound()
-        clip, entry, channel, _ = ref
+        clip, entry, channel, _, stamp = ref
         user = request[KEY_HASS_USER]
         if not permitted(ex.data["policy"], user, channel, "playback", policy_address(request), entry):
             raise web.HTTPForbidden()
-        ex.audit(user, "clip_view", entry, channel)
-        return web.Response(body=clip, content_type="video/mp4", headers={"Cache-Control": "no-store"})
+        from .event_clips import clip_byte_range
+
+        size = len(clip)
+        requested = request.headers.get("Range")
+        # Without a validator an If-Range request must receive the full representation.
+        if request.headers.get("If-Range"):
+            requested = None
+        try:
+            start, end = clip_byte_range(requested, size)
+        except ValueError:
+            raise web.HTTPRequestRangeNotSatisfiable(headers={"Content-Range": f"bytes */{size}"}) from None
+        if ex.clips.first_view(user.id, token):
+            if stamp:
+                ex.audit(user, "clip_fetch", entry, channel, f"Notification event {stamp}")
+            else:
+                ex.audit(user, "clip_fetch", entry, channel)
+        headers = {"Cache-Control": "no-store", "Accept-Ranges": "bytes"}
+        if requested:
+            headers["Content-Range"] = f"bytes {start}-{end - 1}/{size}"
+        return web.Response(body=clip[start:end], status=206 if requested else 200,
+                            content_type="video/mp4", headers=headers)
 
 
 class ExplorerSnapshotView(HomeAssistantView):

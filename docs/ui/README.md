@@ -89,6 +89,8 @@ Event thumbnails use the recorder's picture when available. When it is missing o
 
 Presence notifications send the initial alert immediately with any image supplied by the camera. When an image is missing, the alert is updated under the same tag after a recorded frame or current snapshot becomes available. Presence and routing are checked again before each update. When recorded video attachments are enabled, recent events wait for post-event footage and retry the recorder search while indexing catches up. The notification is updated under the same tag when a clip becomes available. Playback and live-view actions open the corresponding Hik Assistant view. Attachment display and expansion depend on the Companion app and platform, as described in the [Companion attachment documentation](https://companion.home-assistant.io/docs/notifications/notification-attachments/). Native notification behavior still needs device testing.
 
+Retained clips support authenticated byte-range requests for seeking. Clip downloads record the event timestamp in the audit history when available. Repeated requests during the same download are grouped. A download alone does not establish that the recipient watched the clip.
+
 Encrypted stream tests generate H.264 and HEVC footage, reassemble encrypted RTP fragments and compare decoded frames. An encrypted HEVC VPS can also detect an incorrect verification code using its reserved field. Real recorder encryption variants still require hardware validation.
 
 ## Tooling

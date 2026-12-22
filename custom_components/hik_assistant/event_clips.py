@@ -7,14 +7,46 @@ from collections import OrderedDict
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+import re
 import tempfile
-from time import time
+from time import monotonic, time
 from uuid import UUID, uuid4
 
 MAX_CLIP = 8 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
 MAX_ITEMS = 64
 RETENTION = 48 * 3600
+
+
+def clip_stamp(value):
+    """Keep only timezone-aware event timestamps in retained metadata."""
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return stamp.astimezone(UTC).isoformat() if stamp.tzinfo else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def clip_byte_range(header, size):
+    """Resolve a single HTTP byte range to an exclusive end offset."""
+    if not header:
+        return 0, size
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", header.strip())
+    if not match or not size or not any(match.groups()):
+        raise ValueError("Invalid byte range")
+    first, last = match.groups()
+    if not first:
+        length = int(last)
+        if not length:
+            raise ValueError("Invalid byte range")
+        return max(0, size - length), size
+    start = int(first)
+    end = min(size, int(last) + 1) if last else size
+    if start >= end or start >= size:
+        raise ValueError("Invalid byte range")
+    return start, end
 
 
 async def find_clip_recording(device, channel, moment, start, end):
@@ -46,13 +78,14 @@ class EventClips:
         self.entries = OrderedDict()
         self.exports = asyncio.Semaphore(2)
         self.store = store
+        self.views = OrderedDict()
 
     def _save(self):
         if self.store:
             def serialize():
                 return {"entries": {token: {"clip": base64.b64encode(clip).decode("ascii"),
-                        "entry": entry, "channel": channel, "expires": expires}
-                        for token, (clip, entry, channel, expires) in self.entries.items()}}
+                        "entry": entry, "channel": channel, "expires": expires, "stamp": stamp}
+                        for token, (clip, entry, channel, expires, stamp) in self.entries.items()}}
             self.store.async_delay_save(serialize, 1)
 
     async def load(self):
@@ -78,7 +111,7 @@ class EventClips:
                     continue
                 clip = base64.b64decode(encoded, validate=True)
                 if len(clip) <= MAX_CLIP and clip[4:8] == b"ftyp":
-                    self.entries[token] = (clip, entry, channel, expires)
+                    self.entries[token] = (clip, entry, channel, expires, clip_stamp(record.get("stamp")))
                     self._prune()
             except (ValueError, TypeError, KeyError, binascii.Error):
                 continue
@@ -94,18 +127,18 @@ class EventClips:
 
     def _prune(self):
         now = time()
-        for token, (_, _, _, expires) in list(self.entries.items()):
+        for token, (_, _, _, expires, _) in list(self.entries.items()):
             if expires <= now:
                 del self.entries[token]
         while (len(self.entries) > MAX_ITEMS
                or sum(len(item[0]) for item in self.entries.values()) > MAX_TOTAL):
             self.entries.popitem(last=False)
 
-    def put(self, clip, entry, channel):
+    def put(self, clip, entry, channel, stamp=None):
         if len(clip) > MAX_CLIP or clip[4:8] != b"ftyp":
             raise ValueError("Invalid event clip")
         token = str(uuid4())
-        self.entries[token] = (clip, entry, int(channel), time() + RETENTION)
+        self.entries[token] = (clip, entry, int(channel), time() + RETENTION, clip_stamp(stamp))
         self._prune()
         self._save()
         return token
@@ -113,6 +146,16 @@ class EventClips:
     def get(self, token):
         self.cleanup()
         return self.entries.get(token)
+
+    def first_view(self, user_id, token):
+        """Coalesce range requests from the same clip playback."""
+        now = monotonic()
+        key = (user_id, token)
+        previous = self.views.pop(key, None)
+        self.views[key] = now
+        while len(self.views) > 1024:
+            self.views.popitem(last=False)
+        return previous is None or now - previous > 60
 
     async def capture(self, hass, device, channel, stamp):
         """Export a short recording around the event using the playback relay."""

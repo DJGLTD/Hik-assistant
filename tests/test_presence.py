@@ -318,6 +318,7 @@ async def test_optional_video_attachment(available):
     payload = hass.services.async_call.await_args.args[2]["data"]
     clips.capture.assert_awaited_once()
     if available:
+        clips.put.assert_called_once_with(b"clip", "entry", 1, "2026-01-01T12:00:00Z")
         assert hass.services.async_call.await_count == 2
         initial = hass.services.async_call.await_args_list[0].args[2]["data"]
         assert initial["tag"] == payload["tag"]
