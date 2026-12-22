@@ -353,6 +353,22 @@ test("stream failure is visible and navigation recovers", async ({page}) => {
   await expect(page.locator(".camera-tile")).toHaveCount(4);
 });
 
+test("AcuSeek applies recorder input limits", async ({page}) => {
+  await configureFixture(page);
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    if (route.request().postDataJSON()?.action === "seek_limits")
+      return route.fulfill({json:{maxChannels:2, maxText:40}});
+    return route.continue();
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
+  await expect(page.getByText(/Up to 2 per search/)).toBeVisible();
+  await expect(page.getByLabel("AcuSeek description")).toHaveAttribute("maxlength", "40");
+  await page.getByRole("button", {name:"Select all cameras"}).click();
+  await expect(page.getByText("2 cameras selected · Up to 2 per search")).toBeVisible();
+});
+
 test("intelligent camera selection respects search permissions", async ({page}) => {
   await openPanel(page);
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();

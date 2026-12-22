@@ -1610,6 +1610,13 @@ class HikAssistantPanel extends HTMLElement {
     if (this.seekStatus) this.seekStatus.textContent = "";
     this.searchChannels.replaceChildren();
     const d = this.devices?.find(x => x.id === this.entry.value);
+    if (this.searchMode === "AcuSeek" && d && this.seekLimitsEntry !== d.id) {
+      this.seekLimitsEntry = d.id;
+      this.seekLimits = {maxChannels:32, maxText:256};
+      this.text.maxLength = 256;
+      const camera = d.cameras.find(c => c.permissions?.includes("acuseek"));
+      if (camera) this.loadSeekLimits(d.id, Number(camera.id));
+    }
     const permission = this.searchMode === "AcuSeek" ? "acuseek" : this.searchMode === "AcuSearch" ? "acusearch" : null;
     for (const c of d?.cameras || []) {
       if (!permission || !c.permissions?.includes(permission)) continue;
@@ -1621,13 +1628,28 @@ class HikAssistantPanel extends HTMLElement {
   }
   selectSearchCameras(selected) {
     let count = 0;
-    for (const option of this.searchChannels.options) option.selected = selected && count++ < 32;
+    for (const option of this.searchChannels.options) option.selected = selected && count++ < this.searchCameraLimit();
     this.searchChannels.dispatchEvent(new Event("change"));
   }
   updateSearchCameraCount() {
     if (!this.searchCameraCount) return;
     const count = this.searchChannels.selectedOptions.length;
-    this.searchCameraCount.textContent = `${count} camera${count === 1 ? "" : "s"} selected · Up to 32 per search`;
+    this.searchCameraCount.textContent = `${count} camera${count === 1 ? "" : "s"} selected · Up to ${this.searchCameraLimit()} per search`;
+  }
+  searchCameraLimit() {
+    return this.searchMode === "AcuSeek" ? (this.seekLimits?.maxChannels || 32) : 32;
+  }
+  async loadSeekLimits(entry, channel) {
+    try {
+      const limits = await this.api("seek_limits", {entry, channel});
+      if (this.entry.value !== entry || this.seekLimitsEntry !== entry) return;
+      if (Number.isInteger(limits.maxChannels) && limits.maxChannels > 0 && limits.maxChannels <= 32 &&
+          Number.isInteger(limits.maxText) && limits.maxText > 0 && limits.maxText <= 256) {
+        this.seekLimits = limits;
+        this.text.maxLength = limits.maxText;
+        this.updateSearchCameraCount();
+      }
+    } catch { /* Keep the standard limits when the recorder cannot report them. */ }
   }
   async searchStatus(action, permission) {
     const entry = this.entry.value;
@@ -1872,6 +1894,8 @@ class HikAssistantPanel extends HTMLElement {
     if (action === "seek" || action === "search") {
       const channels = [...this.searchChannels.selectedOptions].map(o => Number(o.value));
       if (!channels.length) throw new Error("Select at least one intelligent search camera.");
+      if (action === "seek" && channels.length > this.searchCameraLimit())
+        throw new Error(`Select up to ${this.searchCameraLimit()} cameras for this recorder.`);
       extra.channel = channels[0];
       extra.channels = channels;
     }

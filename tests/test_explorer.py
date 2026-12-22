@@ -297,6 +297,24 @@ async def test_seek_capabilities_reads_consent_and_limits():
                       "engines": [{"mode": "openSearch", "state": "analyzing"}]}
 
 
+async def test_seek_limits_are_bounded_and_cached_per_recorder(monkeypatch):
+    async def handler(request):
+        return httpx.Response(200, json={"AsynSearchByTextTaskCap": {
+            "channelList": {"@max": 4}, "text": {"@max": 80}}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        assert await explorer.seek_limits(device) == {"maxChannels": 4, "maxText": 80}
+    fetch = AsyncMock(return_value={"maxChannels": 4, "maxText": 80})
+    monkeypatch.setattr(explorer, "seek_limits", fetch)
+    state = SimpleNamespace(seek_limit_cache={})
+    assert await explorer.cached_seek_limits(state, "a", object()) == {"maxChannels": 4, "maxText": 80}
+    await explorer.cached_seek_limits(state, "a", object())
+    await explorer.cached_seek_limits(state, "b", object())
+    assert fetch.await_count == 2
+
+
 async def test_seek_examples_use_recorder_keys(monkeypatch):
     request = AsyncMock(return_value={"exampleList": [
         {"example": "Véhicule noir", "key": 3}, {"example": "invalid", "key": -1},

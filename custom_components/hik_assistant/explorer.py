@@ -32,7 +32,7 @@ from .search_jobs import SearchBusyError, SearchJobs
 _LOGGER = logging.getLogger(__name__)
 PERMISSIONS = {"live", "playback", "anpr", "acusearch", "acuseek", "mark", "ptz"}
 ACTION_PERMISSIONS = {
-    "seek": "acuseek", "seek_status": "acuseek", "seek_examples": "acuseek",
+    "seek": "acuseek", "seek_status": "acuseek", "seek_examples": "acuseek", "seek_limits": "acuseek",
     "search": "acusearch", "search_status": "acusearch", "capture": "acusearch",
     "events": "playback", "viewer_events": "playback", "access_revision": "playback",
     "access_events": "playback", "access_frame": "playback", "recordings": "playback", "play": "playback",
@@ -314,6 +314,38 @@ async def stream_diagnostics(device, entry, camera):
                         "enabled": bool(stream.enabled), "failure": getattr(relay, "failure", None)})
     return {"encryptionEnabled": enabled, "codeConfigured": bool(verification_code_for_channel(options, camera.id)),
             "codeSource": source, "streams": streams}
+
+
+async def seek_limits(device):
+    """Read the recorder's AcuSeek input limits."""
+    if not device._auth_method:
+        await device._detect_auth_method()
+    response = await device._session.get(device.get_isapi_url(
+        "ContentMgmt/AsynSearchByTextTask/capabilities?format=json"),
+        auth=device._auth_method, timeout=15, follow_redirects=False)
+    response.raise_for_status()
+    limits = response.json().get("AsynSearchByTextTaskCap", {})
+    def bounded(section, default):
+        value = limits.get(section, {}).get("@max", default)
+        try:
+            return max(1, min(default, int(value)))
+        except (TypeError, ValueError):
+            return default
+    return {"maxChannels": bounded("channelList", 32), "maxText": bounded("text", 256)}
+
+
+async def cached_seek_limits(explorer, entry_id, device):
+    """Reuse recorder limits briefly while keeping different recorders independent."""
+    cache = explorer.seek_limit_cache
+    current = cache.get(entry_id)
+    if current and monotonic() < current[0]:
+        return current[1]
+    try:
+        limits = await seek_limits(device)
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+        return {"maxChannels": 32, "maxText": 256}
+    cache[entry_id] = (monotonic() + 300, limits)
+    return limits
 
 
 async def seek_capabilities(device, channel):
@@ -645,6 +677,7 @@ class Explorer:
         self.live_previews = {}
         self.live_preview_locks = {}
         self.plate_locks = {}
+        self.seek_limit_cache = {}
         self.search_jobs = SearchJobs()
         self.plate_pages = {}
         self.preview_cache = {}
@@ -1245,6 +1278,8 @@ class ExplorerView(HomeAssistantView):
                 return web.json_response(await stream_diagnostics(device, entry, camera))
             if action == "seek_status":
                 return web.json_response(await seek_capabilities(device, channel))
+            if action == "seek_limits":
+                return web.json_response(await cached_seek_limits(ex, entry.entry_id, device))
             if action == "search_status":
                 return web.json_response({"engines": await analysis_engines(device, channel)})
             if action == "seek_examples":
@@ -1576,8 +1611,11 @@ class ExplorerView(HomeAssistantView):
             elif action == "seek":
                 detail = str(body.get("text", "")).strip()
                 language = body.get("language", "English")
-                if not detail or len(detail) > 256:
-                    raise ValueError("Search text required")
+                limits = await cached_seek_limits(ex, entry.entry_id, device)
+                if not detail or len(detail) > limits["maxText"]:
+                    raise ValueError(f"Enter a description of up to {limits['maxText']} characters")
+                if len(channels) > limits["maxChannels"]:
+                    raise ValueError(f"This recorder supports up to {limits['maxChannels']} cameras per AcuSeek search")
                 if not isinstance(language, str) or not re.fullmatch(r"[A-Za-z][A-Za-z _-]{0,39}", language):
                     raise ValueError("Invalid search language")
                 payload = {"channelList": channels, "startTime": start.isoformat(timespec="seconds"),
