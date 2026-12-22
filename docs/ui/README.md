@@ -135,7 +135,7 @@ Notification playback opens an available prepared clip directly after checking a
 
 Playing a prepared clip in Hik Assistant creates a viewing session with play, pause, duration and close records in the administrator activity monitor. Playback inside the operating system's notification preview cannot report viewing activity to the integration. Clip downloads remain separately recorded.
 
-Camera navigation cancels pending preview requests when the grid is hidden or a tile leaves the viewport. Returning to the grid reuses loaded previews and resumes visible requests. Stream sessions are released in the background so recorder cleanup does not delay navigation or the next player. Native camera players receive a state update only when their entity state changes.
+Camera navigation cancels pending preview requests when the grid is hidden or a tile leaves the viewport. Returning to the grid reuses loaded previews and resumes visible requests. Stream sessions are released in the background so recorder cleanup does not delay navigation or the next player. Live HLS viewers of the same camera and stream configuration share a producer until the last viewer leaves. Each viewer retains a separate authorization token and activity record. Native camera players receive a state update only when their entity state changes.
 
 Concurrent camera-history requests share the recorder's first event page for up to three seconds. Each response still receives its own permission-scoped image references. Camera navigation cancels obsolete history requests and offscreen event rows defer layout and painting. The panel and camera cards share one HLS library load when several players start together.
 

@@ -1444,6 +1444,64 @@ async def test_picture_search_reports_device_error_and_cleans_up():
     assert calls == ["POST", "POST", "GET", "DELETE"]
 
 
+async def test_live_workers_are_shared_until_last_viewer_leaves():
+    from types import SimpleNamespace
+
+    ex = explorer.Explorer.__new__(explorer.Explorer)
+    ex.live_workers, ex.live_worker_locks, ex.active, ex.stream_relays = {}, {}, {}, {}
+    ex.entry_generations = {}
+    # A real stream worker is hashable.
+    worker = Mock()
+    ex.streams = {worker}
+    ex.play = AsyncMock(return_value=worker)
+    device = SimpleNamespace(async_stream_source=AsyncMock(return_value="source"))
+    entry = SimpleNamespace(entry_id="rec")
+    stream = SimpleNamespace(id=101, audio=True)
+    first, second = await asyncio.gather(ex.live_worker(entry, device, 1, stream, False),
+                                         ex.live_worker(entry, device, 1, stream, False))
+    assert first is second is worker
+    device.async_stream_source.assert_awaited_once()
+    ex.play.assert_awaited_once_with("source", transcode=False, audio=True)
+    tasks = []
+    ex.hass = SimpleNamespace(async_create_task=lambda coro: tasks.append(asyncio.create_task(coro)), data={})
+    worker.stop = AsyncMock()
+    worker.dynamic_stream_settings = SimpleNamespace(preload_stream=True)
+    ex.active = {"a": {"worker": worker}, "b": {"worker": worker}}
+    del ex.active["a"]
+    ex.close_stream(worker)
+    assert not tasks and ex.live_workers
+    del ex.active["b"]
+    ex.close_stream(worker)
+    await asyncio.gather(*tasks)
+    worker.stop.assert_awaited_once()
+    assert not ex.live_workers and not ex.streams
+
+
+async def test_live_worker_opened_after_unload_is_closed():
+    ex = explorer.Explorer.__new__(explorer.Explorer)
+    ex.entry_generations, ex.live_worker_locks, ex.live_workers = {}, {}, {}
+    started, resume = asyncio.Event(), asyncio.Event()
+    worker = Mock()
+
+    async def play(*args, **kwargs):
+        started.set()
+        await resume.wait()
+        return worker
+
+    ex.play = play
+    ex.close_stream = Mock()
+    device = SimpleNamespace(async_stream_source=AsyncMock(return_value="source"))
+    task = asyncio.create_task(ex.live_worker(SimpleNamespace(entry_id="rec"), device, 1,
+                                              SimpleNamespace(id=101), False))
+    await started.wait()
+    ex.entry_generations["rec"] = 1
+    resume.set()
+    with pytest.raises(ValueError, match="unloaded"):
+        await task
+    ex.close_stream.assert_called_once_with(worker)
+    assert not ex.live_workers
+
+
 async def test_camera_preview_is_shared_and_refreshed_in_background(monkeypatch):
     from types import SimpleNamespace
     clock = [100.0]

@@ -944,6 +944,9 @@ class Explorer:
         self.data = {}
         self.streams = set()
         self.stream_relays = {}
+        self.live_workers = {}
+        self.live_worker_locks = {}
+        self.entry_generations = {}
         self.active = {}
         self.images = {}
         from .recorded_previews import RecordedPreviews
@@ -1277,20 +1280,48 @@ class Explorer:
         """Stop a stream once its authenticated viewing session ends."""
         if worker is None:
             return
+        # Several independently authorized viewers may use the same live worker.
+        if any(session.get("worker") is worker for session in self.active.values()):
+            return
+        for key, shared in list(self.live_workers.items()):
+            if shared is worker:
+                self.live_workers.pop(key, None)
+        if worker not in self.streams:
+            return
+        self.streams.discard(worker)
         async def stop():
             from homeassistant.components.stream.const import ATTR_STREAMS
             worker.dynamic_stream_settings.preload_stream = False
             for relay in reversed(self.stream_relays.pop(worker, [])):
                 await relay.close()
             await worker.stop()
-            self.streams.discard(worker)
             registered = self.hass.data.get("stream", {}).get(ATTR_STREAMS, [])
             if worker in registered:
                 registered.remove(worker)
         self.hass.async_create_task(stop())
 
+    async def live_worker(self, entry, device, channel, stream, convert):
+        """Share one live producer per recorder, channel and stream configuration."""
+        key = (entry.entry_id, channel, stream.id, bool(convert), bool(getattr(stream, "audio", False)))
+        generation = self.entry_generations.get(entry.entry_id, 0)
+        lock = self.live_worker_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            if generation != self.entry_generations.get(entry.entry_id, 0):
+                raise ValueError("Recorder was unloaded")
+            worker = self.live_workers.get(key)
+            if worker is not None:
+                return worker
+            source = await device.async_stream_source(stream, channel)
+            worker = await self.play(source, transcode=convert, audio=key[-1])
+            if generation != self.entry_generations.get(entry.entry_id, 0):
+                self.close_stream(worker)
+                raise ValueError("Recorder was unloaded")
+            self.live_workers[key] = worker
+            return worker
+
     async def close_entry(self, entry):
         """Revoke viewing sessions for an unloaded recorder."""
+        self.entry_generations[entry] = self.entry_generations.get(entry, 0) + 1
         self.recorded_previews.close_entry(entry)
         self.clips.close_entry(entry)
         for token, session in list(self.active.items()):
@@ -1388,22 +1419,22 @@ class Explorer:
         from homeassistant.components import stream
         from homeassistant.components.camera import get_dynamic_camera_stream_settings
         from homeassistant.setup import async_setup_component
-        if not await async_setup_component(self.hass, "stream", {}):
-            raise ValueError("Stream integration unavailable")
         resources = [relay] if relay else []
-        if transcode or audio:
-            from .transcode import TranscodeRelay
-
-            if not await async_setup_component(self.hass, "ffmpeg", {}):
-                raise ValueError("FFmpeg integration unavailable")
-            from homeassistant.components.ffmpeg import get_ffmpeg_manager
-            converter = TranscodeRelay(get_ffmpeg_manager(self.hass).binary, source, copy_video=not transcode)
-            source = await converter.start()
-            resources.append(converter)
         try:
+            if not await async_setup_component(self.hass, "stream", {}):
+                raise ValueError("Stream integration unavailable")
+            if transcode or audio:
+                from .transcode import TranscodeRelay
+
+                if not await async_setup_component(self.hass, "ffmpeg", {}):
+                    raise ValueError("FFmpeg integration unavailable")
+                from homeassistant.components.ffmpeg import get_ffmpeg_manager
+                converter = TranscodeRelay(get_ffmpeg_manager(self.hass).binary, source, copy_video=not transcode)
+                resources.append(converter)
+                source = await converter.start()
             settings = await get_dynamic_camera_stream_settings(self.hass, "camera.hik_assistant")
             worker = stream.create_stream(self.hass, source, options={}, dynamic_stream_settings=settings)
-        except Exception:
+        except BaseException:
             for resource in reversed(resources):
                 await resource.close()
             raise
@@ -1412,7 +1443,7 @@ class Explorer:
         self.streams.add(worker)
         try:
             await worker.start()
-        except Exception:
+        except BaseException:
             self.close_stream(worker)
             raise
         return worker
@@ -1963,8 +1994,7 @@ class ExplorerView(HomeAssistantView):
                     convert = needs_h264(stream.codec)
                 else:
                     convert = bool(compatibility)
-                source = await device.async_stream_source(stream, channel)
-                worker = await ex.play(source, transcode=convert, audio=bool(getattr(stream, "audio", False)))
+                worker = await ex.live_worker(entry, device, channel, stream, convert)
                 ex.audit(user, action, entry.entry_id, channel)
                 token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"),
                                  address=policy_address(request))
@@ -2054,14 +2084,10 @@ class ExplorerView(HomeAssistantView):
                         raise ValueError("No recording found")
                     playback_from = playback_start(start, end, body.get("eventTime"))
                     source, relay = await device.async_playback_source(safe_rtsp(device, uri, playback_from, end), channel)
-                    try:
-                        # Recorder search metadata can report a different codec from the RTSP track.
-                        convert = bool(body.get("compatible"))
-                        worker = await ex.play(source, relay, transcode=convert,
-                                               audio=any(getattr(s, "audio", False) for s in camera.streams))
-                    except Exception:
-                        await relay.close()
-                        raise
+                    # Recorder search metadata can report a different codec from the RTSP track.
+                    convert = bool(body.get("compatible"))
+                    worker = await ex.play(source, relay, transcode=convert,
+                                           audio=any(getattr(s, "audio", False) for s in camera.streams))
                     media = f"{playback_from.isoformat()} – {end.isoformat()}"
                     token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"),
                                      media, playback_range=(playback_from, end), address=policy_address(request),
