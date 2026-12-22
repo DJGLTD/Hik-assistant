@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import asyncio
 import shutil
 import subprocess
+import sys
 
 from aiohttp import web
 import pytest
@@ -62,8 +63,8 @@ async def test_capture_exports_decodable_video(monkeypatch, tmp_path):
     subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=5",
                     "-t", "2", "-c:v", "libx264", str(source)], check=True, timeout=20)
     monkeypatch.setattr("homeassistant.setup.async_setup_component", AsyncMock(return_value=True))
-    monkeypatch.setattr("homeassistant.components.ffmpeg.get_ffmpeg_manager",
-                        lambda _: SimpleNamespace(binary=ffmpeg))
+    monkeypatch.setitem(sys.modules, "homeassistant.components.ffmpeg",
+                        SimpleNamespace(get_ffmpeg_manager=lambda _: SimpleNamespace(binary=ffmpeg)))
     create = asyncio.create_subprocess_exec
 
     async def local_input(*args, **kwargs):
