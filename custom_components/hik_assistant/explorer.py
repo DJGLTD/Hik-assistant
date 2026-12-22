@@ -1535,9 +1535,15 @@ class ExplorerView(HomeAssistantView):
                     raise ValueError("Invalid plate or group")
                 label = str(body.get("label") or "").strip()[:64]
                 lock = ex.plate_locks.setdefault(entry.entry_id, asyncio.Lock())
+                scope = body.get("scope", "recorder")
+                if scope not in ("recorder", "channel"):
+                    raise ValueError("Invalid plate list scope")
                 async with lock:
                     try:
-                        await update_recorder_plate(ex.hass, device, plate, group)
+                        if scope == "channel":
+                            await update_recorder_plate(ex.hass, device, plate, group, channel=channel)
+                        else:
+                            await update_recorder_plate(ex.hass, device, plate, group)
                     except (httpx.HTTPError, web.HTTPBadGateway, ET.ParseError):
                         return web.json_response({"error": "Recorder update could not be verified. Check the NVR list before retrying."}, status=502)
                 ex.audit(user, action, entry.entry_id, channel, f"{plate} · {'allow' if group else 'block'}")
@@ -2132,29 +2138,36 @@ async def search_channel_plate_list(device, channel):
     return rows
 
 
-async def export_recorder_plates(device):
-    """Download the recorder-wide XLS plate list without changing it."""
+async def export_recorder_plates(device, channel=None):
+    """Download the selected XLS plate list without changing it."""
     if not device._auth_method:
         await device._detect_auth_method()
-    url = device.get_isapi_url("Traffic/plateList")
+    path = f"Traffic/channels/{int(channel)}/licensePlateAuditData" if channel is not None else "Traffic/plateList"
+    url = device.get_isapi_url(path)
     response = await device._session.get(url, auth=device._auth_method, timeout=30, follow_redirects=False)
     response.raise_for_status()
     if len(response.content) > 32 * 1024 * 1024:
         raise ValueError("Plate list too large")
     return response.content
 
-async def update_recorder_plate(hass, device, plate, group):
+async def update_recorder_plate(hass, device, plate, group, channel=None):
     """Import a single explicit change after checking the exported list again."""
     from .plate_list import plate_entries, read_plate_list, update_plate_list
 
-    original = await export_recorder_plates(device)
-    url = device.get_isapi_url("Traffic/plateList")
+    async def export():
+        if channel is None:
+            return await export_recorder_plates(device)
+        return await export_recorder_plates(device, channel)
+
+    original = await export()
+    path = f"Traffic/channels/{int(channel)}/licensePlateAuditData" if channel is not None else "Traffic/plateList"
+    url = device.get_isapi_url(path)
     existing = await hass.async_add_executor_job(plate_entries, original)
     if existing.get(plate.strip().casefold()) == group:
         return
     updated, rows = await hass.async_add_executor_job(update_plate_list, original, plate, group)
     expected = await hass.async_add_executor_job(plate_entries, updated)
-    latest = await export_recorder_plates(device)
+    latest = await export()
     latest_rows = (await hass.async_add_executor_job(read_plate_list, latest))[3]
     if latest_rows != rows:
         raise web.HTTPConflict(reason="Recorder plate list changed. Refresh and try again.")
@@ -2167,7 +2180,7 @@ async def update_recorder_plate(hass, device, plate, group):
             status = next((n.text for n in root.iter() if n.tag.rsplit("}", 1)[-1] == "statusCode"), None)
             if status != "1":
                 raise ValueError("Recorder rejected the plate list")
-        verified = await export_recorder_plates(device)
+        verified = await export()
         entries = await hass.async_add_executor_job(plate_entries, verified)
         if entries != expected:
             raise ValueError("Recorder update could not be verified")

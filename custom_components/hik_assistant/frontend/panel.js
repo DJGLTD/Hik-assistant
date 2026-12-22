@@ -691,7 +691,8 @@ class HikAssistantPanel extends HTMLElement {
       group.setAttribute("aria-label", "Recorder plate group");
       this.el("option", "NVR allowlist", group).value = "1";
       this.el("option", "NVR blocklist", group).value = "0";
-      this.button(list, "Update NVR list", () => this.updateNvrList(plate.value, Number(group.value)));
+      const writeScope = this.plateScope(list);
+      this.button(list, "Update NVR list", () => this.updateNvrList(plate.value, Number(group.value), writeScope.value));
       const results = this.el("div", undefined, list);
       results.className = "plate-list-results";
       results.setAttribute("aria-live", "polite");
@@ -2024,16 +2025,18 @@ class HikAssistantPanel extends HTMLElement {
           const group = this.el("select", undefined, card);
           this.el("option", "NVR allowlist", group).value = "1";
           this.el("option", "NVR blocklist", group).value = "0";
+          const writeScope = this.plateScope(card);
           this.button(card, "Update NVR list", async () => {
             this.selectCamera(selectedEntry, selectedChannel);
-            if (await this.updateNvrList(plate, Number(group.value))) await this.search("plates");
+            if (await this.updateNvrList(plate, Number(group.value), writeScope.value)) await this.search("plates");
           });
           this.button(card, "Save mark and update NVR", async () => {
             const selectedGroup = Number(group.value);
             const listName = selectedGroup ? "allowlist" : "blocklist";
-            if (!window.confirm(`Save the review mark and add ${plate} to the recorder-wide ${listName}? This can affect connected access-control rules.`)) return;
+            const scopeName = writeScope.value === "channel" ? "selected camera" : "recorder-wide";
+            if (!window.confirm(`Save the review mark and add ${plate} to the ${scopeName} ${listName}? This can affect connected access-control rules.`)) return;
             await this.api("mark_and_nvr", {entry:selectedEntry, channel:selectedChannel, plate,
-              group:selectedGroup, label:label?.value || ""});
+              group:selectedGroup, scope:writeScope.value, label:label?.value || ""});
             await this.search("plates");
           });
         }
@@ -2129,10 +2132,19 @@ class HikAssistantPanel extends HTMLElement {
       img.src = url;
     } catch (_) {}
   }
-  async updateNvrList(plate, group) {
+  plateScope(parent) {
+    const label = this.el("label", "Update scope", parent);
+    const scope = this.el("select", undefined, label);
+    scope.setAttribute("aria-label", "Plate list scope");
+    this.el("option", "Recorder-wide list", scope).value = "recorder";
+    this.el("option", "Selected camera list", scope).value = "channel";
+    return scope;
+  }
+  async updateNvrList(plate, group, scope = "recorder") {
     if (!plate.trim()) throw new Error("Enter a plate number.");
-    if (!window.confirm("Update the recorder-wide plate list? This can affect connected access-control rules.")) return false;
-    await this.api("nvr_mark", {plate, group});
+    const name = scope === "channel" ? "selected camera" : "recorder-wide";
+    if (!window.confirm(`Update the ${name} plate list? This can affect connected access-control rules.`)) return false;
+    await this.api("nvr_mark", {plate, group, scope});
     return true;
   }
   async refreshPlateLabels() {

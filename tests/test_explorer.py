@@ -1212,6 +1212,30 @@ async def test_recorder_plate_update_verifies_import():
     assert plate_entries(current) == {"test1": 0, "test2": 1}
 
 
+async def test_channel_plate_update_stays_on_selected_channel():
+    from custom_components.hik_assistant.plate_list import plate_entries
+
+    current = plate_workbook([("TEST1", 0)])
+    paths = []
+
+    async def handler(request):
+        nonlocal current
+        paths.append((request.method, request.url.path))
+        assert request.url.path == "/ISAPI/Traffic/channels/2/licensePlateAuditData"
+        if request.method == "PUT":
+            current = await request.aread()
+            return httpx.Response(200, content=b"<ResponseStatus><statusCode>1</statusCode></ResponseStatus>")
+        return httpx.Response(200, content=current)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        hass = SimpleNamespace(async_add_executor_job=lambda fn, *args: asyncio.to_thread(fn, *args))
+        await explorer.update_recorder_plate(hass, device, "TEST2", 1, channel=2)
+    assert plate_entries(current) == {"test1": 0, "test2": 1}
+    assert [method for method, _ in paths] == ["GET", "GET", "PUT", "GET"]
+
+
 async def test_recorder_plate_update_detects_unexpected_readback_without_retry():
     from aiohttp import web
 

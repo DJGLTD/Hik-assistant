@@ -476,6 +476,30 @@ test("recorder plate list can be reviewed without writing", async ({page}, info)
   expect(requests.map(r => r.offset)).toEqual([0,100]);
 });
 
+test("plate updates confirm the selected camera scope", async ({page}) => {
+  await configureFixture(page);
+  let update;
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action === "nvr_mark") {
+      update = body;
+      return route.fulfill({json:{ok:true}});
+    }
+    return route.continue();
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByText("Recorder plate list", {exact:true}).click();
+  await page.getByLabel("Plate number").fill("TEST1");
+  await page.getByLabel("Plate list scope").selectOption("channel");
+  page.once("dialog", async dialog => {
+    expect(dialog.message()).toContain("selected camera");
+    await dialog.accept();
+  });
+  await page.getByRole("button", {name:"Update NVR list"}).click();
+  await expect.poll(() => update?.scope).toBe("channel");
+});
+
 test("dark theme and immersive controls", async ({page}, info) => {
   await page.emulateMedia({colorScheme:"dark"});
   await openPanel(page);
