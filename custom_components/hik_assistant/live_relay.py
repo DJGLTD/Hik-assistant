@@ -55,6 +55,57 @@ def encrypted_rtp(frame: bytes) -> bool:
     return offset + 4 + size <= len(packet)
 
 
+def video_packet_kind(frame: bytes, codec: str) -> str:
+    """Identify keyframes and parameter sets in interleaved H.264 or HEVC RTP."""
+    packet = frame[4:]
+    if len(packet) < 12 or packet[0] >> 6 != 2:
+        return "other"
+    offset = 12 + (packet[0] & 15) * 4
+    if packet[0] & 16:
+        if offset + 4 > len(packet):
+            return "other"
+        offset += 4 + int.from_bytes(packet[offset + 2:offset + 4], "big") * 4
+    end = len(packet) - (packet[-1] if packet[0] & 32 else 0)
+    if offset >= end:
+        return "other"
+    payload = packet[offset:end]
+    hevc = codec == "hevc"
+    if codec not in ("h264", "hevc"):
+        return "unknown"
+
+    def nal_kind(kind):
+        if kind in (range(16, 22) if hevc else (5,)):
+            return "key"
+        if kind in ((32, 33, 34) if hevc else (7, 8)):
+            return "config"
+        return "other"
+
+    kind = (payload[0] >> 1) & 63 if hevc else payload[0] & 31
+    if kind == (49 if hevc else 28):
+        header = 2 if hevc else 1
+        if len(payload) <= header:
+            return "other"
+        # A keyframe is usable only from the first fragment.
+        fragment = payload[header]
+        result = nal_kind(fragment & (63 if hevc else 31))
+        return "other" if result == "key" and not fragment & 128 else result
+    if kind == (48 if hevc else 24):
+        at, result = (2 if hevc else 1), "other"
+        while at + 2 <= len(payload):
+            size = int.from_bytes(payload[at:at + 2], "big")
+            at += 2
+            if not size or at + size > len(payload):
+                return "other"
+            current = nal_kind((payload[at] >> 1) & 63 if hevc else payload[at] & 31)
+            if current == "key":
+                return "key"
+            if current == "config":
+                result = "config"
+            at += size
+        return result
+    return nal_kind(kind)
+
+
 @dataclass
 class BasicSigner:
     """Forward Basic authentication for clear streams that require it."""
@@ -468,6 +519,7 @@ class _Session:
         self.pending: dict[str, tuple[Message, bool, bool]] = {}
         self.video_channel: int | None = None
         self.video_control: str | None = None
+        self.video_codec = "unknown"
         self.ready = False
         self.decryptor: H264Decryptor | None = None
 
@@ -527,10 +579,16 @@ class _Session:
                     if self.decryptor is not None and video_packet
                     else [msg]
                 )
-                if video_packet and frames and not self.ready:
-                    self.ready = True
-                    if self.relay.on_ready:
-                        self.relay.on_ready()
+                if not self.ready and frames:
+                    if not video_packet:
+                        continue
+                    kind = video_packet_kind(frames[0], self.video_codec)
+                    if kind not in ("key", "config", "unknown"):
+                        continue
+                    if kind != "config":
+                        self.ready = True
+                        if self.relay.on_ready:
+                            self.relay.on_ready()
                 for frame in frames:
                     self.local.write(frame)
                 await self.local.drain()
@@ -566,12 +624,13 @@ class _Session:
                 raise LiveError("RTSP redirects are not supported")
             if request and request.line.startswith("DESCRIBE ") and status == "200":
                 sdp = msg.body.decode()
-                # Only H.264 is decrypted. Other codecs retain their original RTP/SDP,
-                # so clear H.265 still plays if metadata described the codec incorrectly.
                 session, *tracks = sdp.split("m=")
                 video = next((t for t in tracks if t.startswith("video ")), None)
                 if video is None:
                     raise LiveError("No live video track")
+                self.video_codec = ("h264" if "H264/90000" in video.upper() else
+                                    "hevc" if any(c in video.upper() for c in ("H265/90000", "HEVC/90000"))
+                                    else "unknown")
                 control = re.search(r"(?m)^a=control:([^\r\n]+)", video)
                 self.video_control = control[1] if control and control[1] != "*" else None
                 if self.relay.code and ("H264/90000" in video.upper() or "H265/90000" in video.upper()
