@@ -134,3 +134,10 @@ camera's search status. These reports alone cannot establish feature availabilit
 An administrator can review Event Center → Engine Settings on the recorder.
 Changing engine assignments can interrupt an existing analysis task or consume
 limited resources. No recorder settings were changed during this check.
+
+Notification event clips now use a short-lived Home Assistant signed URL when
+available. The video element can request byte ranges and begin playback before
+downloading the entire clip. Every range request still checks playback access
+and the current network policy. Clients without a refresh-token context retain
+the authenticated download fallback. A failed clip falls back to the recording
+timeline. Native notification expansion remains platform dependent.

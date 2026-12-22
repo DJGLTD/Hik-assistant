@@ -269,10 +269,10 @@ async def test_clip_selection_must_match_its_camera():
     assert (await explorer.ExplorerClipView(ex).get(request, token)).status == 200
 
 
-async def test_clip_watch_tracks_authorized_playback_only():
+async def test_clip_watch_tracks_authorized_playback_only(monkeypatch):
     cache = event_clips.EventClips()
     token = cache.put(b"\x00\x00\x00\x0cftypisom", "rec", 2, "2026-01-01T12:00:00Z")
-    ex = SimpleNamespace(clips=cache, data={"policy": {}}, watch=Mock(return_value="watch-token"))
+    ex = SimpleNamespace(clips=cache, data={"policy": {}}, hass=object(), watch=Mock(return_value="watch-token"))
     user = SimpleNamespace(id="admin", is_admin=True)
 
     class Request(dict):
@@ -287,6 +287,8 @@ async def test_clip_watch_tracks_authorized_playback_only():
     view = explorer.ExplorerView(ex)
     response = await view.post(request)
     assert response.status == 200
+    import json
+    assert "url" not in json.loads(response.body)
     ex.watch.assert_called_once_with(user, "rec", 2, "playback", None, "Notification review",
                                      "Event 2026-01-01T12:00:00+00:00", address="192.0.2.1")
     ex.watch.reset_mock()
@@ -298,6 +300,30 @@ async def test_clip_watch_tracks_authorized_playback_only():
     with pytest.raises(web.HTTPForbidden):
         await view.post(request)
     ex.watch.assert_not_called()
+
+
+async def test_clip_watch_signs_only_the_authorized_clip(monkeypatch):
+    cache = event_clips.EventClips()
+    token = cache.put(b"\x00\x00\x00\x0cftypisom", "rec", 2)
+    hass = object()
+    ex = SimpleNamespace(clips=cache, data={"policy": {}}, hass=hass, watch=Mock(return_value="watch-token"))
+    sign = Mock(return_value="/signed")
+    monkeypatch.setattr("homeassistant.components.http.auth.async_sign_path", sign)
+
+    class Request(dict):
+        remote = "192.0.2.1"
+        headers = {}
+
+        async def json(self):
+            return {"action": "clip_watch", "clip": token, "entry": "rec", "channel": 2}
+
+    request = Request({explorer.KEY_HASS_USER: SimpleNamespace(id="admin", is_admin=True),
+                       explorer.KEY_HASS_REFRESH_TOKEN_ID: "refresh"})
+    response = await explorer.ExplorerView(ex).post(request)
+    import json
+    assert json.loads(response.body)["url"] == "/signed"
+    sign.assert_called_once_with(hass, f"/api/hik_assistant/explorer/clip/{token}?entry=rec&channel=2",
+                                 timedelta(minutes=5), refresh_token_id="refresh")
 
 
 @pytest.mark.parametrize(("audio", "audio_failure"), [(False, False), (True, False), (True, True)])

@@ -475,7 +475,7 @@ class HikAssistantPanel extends HTMLElement {
     this.video.addEventListener("pause", () => this.updatePlaybackControls());
     this.video.addEventListener("ended", () => this.updatePlaybackControls());
     const syncClipControls = () => {
-      if (!this.clipUrl) return;
+      if (!this.clipPlaying) return;
       this.setButtonIcon(this.pauseButton, this.video.paused || this.video.ended ? "Play" : "Pause");
       this.setButtonIcon(this.audioButton, this.video.muted ? "Unmute" : "Mute");
     };
@@ -2523,9 +2523,10 @@ class HikAssistantPanel extends HTMLElement {
         const moment = new Date(params.get("time"));
         if (isNaN(moment)) throw new Error("Invalid event timestamp.");
         if (params.get("view") === "playback") {
-          const openedClip = params.has("clip") && await this.openNotificationClip(params.get("clip"), current);
-          if (!openedClip && current()) await this.reviewPlate(moment.toISOString(), this.entry.value,
+          const fallback = () => this.reviewPlate(moment.toISOString(), this.entry.value,
             Number(this.channel.value), {current, retryRecent:true});
+          const openedClip = params.has("clip") && await this.openNotificationClip(params.get("clip"), current, fallback);
+          if (!openedClip && current()) await fallback();
         } else {
           const local = d => new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,19);
           this.start.value = local(new Date(moment.getTime() - 15000));
@@ -2542,29 +2543,34 @@ class HikAssistantPanel extends HTMLElement {
       if (this.pendingNotificationLink === href) this.pendingNotificationLink = null;
     }
   }
-  async openNotificationClip(token, current) {
+  async openNotificationClip(token, current, fallback) {
     // Clip URLs are always constructed locally and require the signed-in user's access.
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)) return false;
     await this.endWatch();
     const attempt = this.liveAttempt;
     const cancelled = () => !current() || attempt !== this.liveAttempt;
+    let session;
     try {
-      const query = new URLSearchParams({entry:this.entry.value, channel:this.channel.value});
-      const response = await this._hass.fetchWithAuth("/api/hik_assistant/explorer/clip/" + token + "?" + query);
-      if (cancelled()) throw new DOMException("Navigation changed", "AbortError");
-      if (!response.ok) return false;
-      const blob = await response.blob();
-      if (cancelled()) throw new DOMException("Navigation changed", "AbortError");
-      const session = await this.api("clip_watch", {clip:token});
+      session = await this.api("clip_watch", {clip:token});
+      let source = session.url;
+      const clipPath = "/api/hik_assistant/explorer/clip/" + token;
+      if (source && !source.startsWith(clipPath + "?")) source = null;
+      if (!source) {
+        const query = new URLSearchParams({entry:this.entry.value, channel:this.channel.value});
+        const response = await this._hass.fetchWithAuth(clipPath + "?" + query);
+        if (!response.ok) throw new Error("Clip unavailable");
+        source = URL.createObjectURL(await response.blob());
+      }
       if (cancelled()) {
-        this.api("watch_end", {token:session.token}).catch(() => {});
+        if (source.startsWith("blob:")) URL.revokeObjectURL(source);
         throw new DOMException("Navigation changed", "AbortError");
       }
       this.showViewer("clip");
       this.viewCamera = {entry:this.entry.value, channel:Number(this.channel.value)};
       this.timelinePanel.hidden = true;
       if (this.stagePreview) this.stagePreview.hidden = true;
-      this.clipUrl = URL.createObjectURL(blob);
+      this.clipUrl = source.startsWith("blob:") ? source : null;
+      this.clipPlaying = true;
       this.token = session.token;
       this.video.hidden = false;
       this.video.controls = true;
@@ -2572,16 +2578,23 @@ class HikAssistantPanel extends HTMLElement {
       this.streamAudio = undefined;
       this.setButtonIcon(this.audioButton, "Unmute");
       this.setButtonIcon(this.pauseButton, "Play");
-      this.video.src = this.clipUrl;
+      this.video.src = source;
       this.badge.textContent = "● Event clip";
       this.stopViewing.hidden = false;
       this.video.onplaying = () => this.reportPlayback(session.token, true);
       this.video.onpause = () => this.reportPlayback(session.token, false);
       this.video.onended = () => this.endWatch();
+      this.video.onerror = () => {
+        if (!this.clipPlaying || this.token !== session.token || !current()) return;
+        this.endWatch().then(() => current() && fallback()).catch(() => {
+          if (current()) this.notificationRetry.hidden = false;
+        });
+      };
       this.heartbeat = setInterval(() => this.reportPlayback(session.token, !this.video.paused), 10000);
       this.video.play()?.catch(() => {});
       return true;
     } catch (_) {
+      if (session) this.api("watch_end", {token:session.token}).catch(() => {});
       if (cancelled()) throw new DOMException("Navigation changed", "AbortError");
       return false;
     }
@@ -3444,14 +3457,15 @@ class HikAssistantPanel extends HTMLElement {
     }
     if (this.video) {
       this.video.hidden = false;
-      this.video.onplaying = this.video.onpause = this.video.onended = this.video.ontimeupdate = this.video.onwaiting = null;
+      this.video.onplaying = this.video.onpause = this.video.onended = this.video.ontimeupdate = this.video.onwaiting = this.video.onerror = null;
       this.video.pause();
-      if (this.clipUrl) {
+      if (this.clipPlaying || this.clipUrl) {
         this.video.controls = false;
         this.video.removeAttribute("src");
         this.video.load();
-        URL.revokeObjectURL(this.clipUrl);
+        if (this.clipUrl) URL.revokeObjectURL(this.clipUrl);
         this.clipUrl = null;
+        this.clipPlaying = false;
       }
     }
     if (this.hls) { this.hls.destroy(); this.hls = null; }

@@ -145,6 +145,34 @@ test("notification clips open directly and expired clips fall back to recordings
   await expect.poll(() => recordings).toBeGreaterThan(0);
 });
 
+test("notification clips stream directly and recover when the signed URL fails", async ({page}) => {
+  await configureFixture(page);
+  const token = "12345678-1234-1234-1234-123456789abc";
+  const path = "/api/hik_assistant/explorer/clip/" + token + "?authSig=synthetic";
+  let expired = false, recordings = 0, authorization;
+  await page.route("**/api/hik_assistant/explorer/clip/**", route => expired
+    ? route.fulfill({status:403}) : route.fetch({url:"http://127.0.0.1:8124/api/hik_assistant/stream/clip.mp4",
+      headers:{authorization}})
+      .then(response => route.fulfill({response})));
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const body = route.request().postDataJSON();
+    if (body?.action === "clip_watch") {
+      authorization = route.request().headers().authorization;
+      return route.fulfill({json:{token:"synthetic-clip-watch", url:path}});
+    }
+    if (body?.action === "recordings") recordings++;
+    return route.continue();
+  });
+  const time = new Date().toISOString();
+  await page.goto("/hik-assistant?" + new URLSearchParams({entry:"recorder", channel:"1", time, view:"playback", clip:token}));
+  await expect(page.locator(".stage video")).toHaveAttribute("src", path);
+  await expect.poll(() => page.locator(".stage video").evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
+  expect(recordings).toBe(0);
+  expired = true;
+  await page.reload();
+  await expect.poll(() => recordings).toBeGreaterThan(0);
+});
+
 test("ANPR searches cameras independently and scopes review marks", async ({page}) => {
   await openPanel(page);
   const writes = [];

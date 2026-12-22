@@ -1671,7 +1671,17 @@ class ExplorerView(HomeAssistantView):
                     raise web.HTTPForbidden()
                 token = ex.watch(user, entry_id, channel, "playback", None, "Notification review",
                                  f"Event {stamp}" if stamp else "Notification clip", address=address)
-                return web.json_response({"token": token})
+                result = {"token": token}
+                refresh_id = request.get(KEY_HASS_REFRESH_TOKEN_ID)
+                if refresh_id:
+                    from homeassistant.components.http.auth import async_sign_path
+
+                    path = "/api/hik_assistant/explorer/clip/" + clip_id + "?" + urlencode(
+                        {"entry": entry_id, "channel": channel}
+                    )
+                    result["url"] = async_sign_path(ex.hass, path, timedelta(minutes=5),
+                                                    refresh_token_id=refresh_id)
+                return web.json_response(result)
             if action == "active_viewers":
                 if not user.is_admin:
                     raise web.HTTPForbidden()
