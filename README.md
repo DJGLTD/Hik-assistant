@@ -225,3 +225,5 @@ Search records retain the requested time range, cameras, description or plate fi
 Install `requirements.test.txt` in a compatible Python environment and run `pytest`. Run `node --test tests/*.cjs` for the frontend tests. The Python suite uses simulated recorder responses. Report the NVR model, firmware and sanitized logs when reporting issues. Never post credentials, verification codes or private footage.
 
 For a browser-only panel preview, run `python -m http.server --bind 127.0.0.1 8765` from the repository root and open `http://127.0.0.1:8765/tests/panel_harness.html`. The harness uses synthetic data and does not connect to a recorder or Home Assistant.
+
+See [notification access](docs/notification-access.md) for push permission rules.

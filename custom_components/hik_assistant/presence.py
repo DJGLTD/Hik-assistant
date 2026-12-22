@@ -10,9 +10,10 @@ import re
 from time import monotonic
 
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import slugify
 from homeassistant.util import dt as dt_util
 
-from .const import HIKVISION_EVENT
+from .const import DOMAIN, HIKVISION_EVENT
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -100,6 +101,29 @@ def notification_services(options):
         return ()
     return tuple(sorted({value for value in values if isinstance(value, str)
                          and re.fullmatch(r"notify\.[a-z0-9_]+", value)}))
+
+
+async def notification_permissions(hass, policy, service, entry_id, channel, *, restricted=False):
+    """Resolve a mobile push recipient and check remote camera permissions."""
+    if not restricted and not policy.get("enforce_panel_only") and not policy.get("users"):
+        return {"live", "playback"}  # Existing installations without an access policy.
+    registrations = hass.data.get("mobile_app", {}).get("config_entries", {})
+    matches = [entry for entry in registrations.values()
+               if isinstance(entry.data.get("device_name"), str)
+               and service == "notify." + slugify("mobile_app_" + entry.data["device_name"])]
+    if len(matches) != 1:
+        return set()  # Group and custom services cannot establish a recipient identity.
+    user_id = matches[0].data.get("user_id")
+    if not isinstance(user_id, str) or not user_id:
+        return set()
+    user = await hass.auth.async_get_user(user_id)
+    if not user or not user.is_active:
+        return set()
+    from .explorer import permitted
+
+    # Push messages may be opened offsite, even when delivered on local Wi-Fi.
+    return {permission for permission in ("live", "playback")
+            if permitted(policy, user, channel, permission, None, entry_id)}
 
 
 def notification_identity(entry, channel, event, stamp):
@@ -204,6 +228,7 @@ def setup_presence(hass, entry, device):
             data["subtitle"] = (event_time + " · " if event_time else "") + "Current snapshot"
         if data.get("image"):
             data["attachment"] = {"url": data["image"], "content-type": "jpeg"}
+        current_image = bool(data.get("subtitle", "").endswith("Current snapshot"))
         # Presence and configuration can change while the recorder prepares the image.
         async def deliver(service, payload):
             current = entry.options
@@ -213,10 +238,34 @@ def setup_presence(hass, entry, device):
                     or (current.get("notification_events") and event_id not in current["notification_events"])):
                 return False
             try:
+                explorer = getattr(hass, "data", {}).get(f"{DOMAIN}_explorer")
+                policy = getattr(explorer, "data", {}).get("policy", {})
+                grants = await notification_permissions(hass, policy, service, entry.entry_id, channel,
+                                                        restricted=entry.options.get("panel_only", False))
+                if not active or (getattr(explorer, "data", {}).get("policy", {}) is not policy and policy):
+                    return False
+                if not grants or ("live" not in grants and not event.data.get("time")):
+                    return False
+                outgoing = dict(payload)
+                if current_image and "live" not in grants:
+                    outgoing.pop("image", None)
+                    outgoing.pop("attachment", None)
+                    if "subtitle" in outgoing:
+                        outgoing["subtitle"] = outgoing["subtitle"].removesuffix(" · Current snapshot")
+                        if outgoing["subtitle"] == "Current snapshot":
+                            outgoing.pop("subtitle")
+                if "playback" not in grants:
+                    # Event media is historical footage and requires playback access.
+                    for field in ("image", "video", "attachment"):
+                        outgoing.pop(field, None)
+                    outgoing.update(url=live_path, clickAction=live_path,
+                                    actions=[{"action": "URI", "title": "Live view", "uri": live_path}])
+                elif "live" not in grants:
+                    outgoing["actions"] = [a for a in outgoing.get("actions", []) if a.get("title") != "Live view"]
                 await hass.services.async_call("notify", service.split(".", 1)[1],
                     {"title": "CCTV alert", "message": f"{event.data.get('camera_name', '')}: "
                      f"{event.data.get('event_label') or event.data.get('event_id', '')}",
-                     "data": payload}, blocking=True)
+                     "data": outgoing}, blocking=True)
                 return True
             except Exception:
                 _LOGGER.warning("CCTV notification delivery failed for a configured service")
@@ -231,9 +280,11 @@ def setup_presence(hass, entry, device):
         update_lock = asyncio.Lock()
 
         async def publish_update(changes, *, image_attachment=False):
-            nonlocal data
+            nonlocal data, current_image
             async with update_lock:
                 data = {**data, **changes, "alert_once": True}
+                if image_attachment:
+                    current_image = changes.get("subtitle", "").endswith("Current snapshot")
                 if image_attachment and not data.get("video"):
                     data["attachment"] = {"url": data["image"], "content-type": "jpeg"}
                 await asyncio.gather(*(deliver(service, data) for service, success

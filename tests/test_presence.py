@@ -8,9 +8,79 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from custom_components.hik_assistant.presence import (
-    all_away, notification_cooldown_key, notification_event_frame, notification_identity, notification_recorded_image, notification_services,
+    all_away, notification_cooldown_key, notification_event_frame, notification_identity, notification_permissions, notification_recorded_image, notification_services,
     recorded_event_image, setup_presence,
 )
+
+
+async def test_push_resolves_registered_users_and_remote_permissions():
+    users = {
+        "live": SimpleNamespace(id="live", is_admin=False, is_active=True),
+        "local": SimpleNamespace(id="local", is_admin=False, is_active=True),
+        "admin": SimpleNamespace(id="admin", is_admin=True, is_active=True),
+    }
+    registrations = {key: SimpleNamespace(data={"device_name": key, "user_id": key}) for key in users}
+    hass = SimpleNamespace(data={"mobile_app": {"config_entries": registrations}},
+                           auth=SimpleNamespace(async_get_user=AsyncMock(side_effect=users.get)))
+    policy = {"enforce_panel_only": True, "local_networks": ["127.0.0.0/8"], "users": {
+        "live": {"rec:1": {"remote": ["live"]}},
+        "local": {"rec:1": {"local": ["live", "playback"]}},
+    }}
+    assert await notification_permissions(hass, policy, "notify.mobile_app_live", "rec", 1) == {"live"}
+    assert await notification_permissions(hass, policy, "notify.mobile_app_local", "rec", 1) == set()
+    assert await notification_permissions(hass, policy, "notify.mobile_app_admin", "rec", 1) == {"live", "playback"}
+    assert await notification_permissions(hass, policy, "notify.group", "rec", 1) == set()
+    registrations["duplicate"] = SimpleNamespace(data={"device_name": "admin", "user_id": "live"})
+    assert await notification_permissions(hass, policy, "notify.mobile_app_admin", "rec", 1) == set()
+
+
+async def test_push_strips_recordings_for_live_only_recipient():
+    user = SimpleNamespace(id="u", is_admin=False, is_active=True)
+    policy = {"enforce_panel_only": True, "users": {"u": {"rec:1": {"remote": ["live"]}}}}
+    hass = SimpleNamespace(
+        states=SimpleNamespace(get=lambda _: SimpleNamespace(state="not_home")),
+        bus=SimpleNamespace(async_listen=Mock(return_value=lambda: None)),
+        services=SimpleNamespace(async_call=AsyncMock()), auth=SimpleNamespace(async_get_user=AsyncMock(return_value=user)),
+        data={"hik_assistant_explorer": SimpleNamespace(data={"policy": policy}),
+              "mobile_app": {"config_entries": {"id": SimpleNamespace(data={"device_name": "Phone", "user_id": "u"})}}},
+    )
+    entry = SimpleNamespace(entry_id="rec", domain="hik_assistant", options={"presence_entities": ["person.a"],
+        "notify_service": "notify.mobile_app_phone", "notification_video": False}, async_on_unload=Mock())
+    setup_presence(hass, entry, SimpleNamespace(get_camera_by_id=lambda _: None))
+    await hass.bus.async_listen.call_args.args[1](SimpleNamespace(data={"entry_id": "rec", "channel_id": 1,
+        "time": "2026-01-01T12:00:00Z", "snapshot": "token"}))
+    data = hass.services.async_call.await_args.args[2]["data"]
+    assert "image" not in data and "attachment" not in data and "video" not in data
+    assert "view=live" in data["url"]
+    assert [action["title"] for action in data["actions"]] == ["Live view"]
+
+
+async def test_playback_only_push_never_includes_current_snapshot(monkeypatch):
+    user = SimpleNamespace(id="u", is_admin=False, is_active=True)
+    policy = {"enforce_panel_only": True, "users": {"u": {"rec:1": {"remote": ["playback"]}}}}
+    explorer = SimpleNamespace(data={"policy": policy}, snapshot=Mock(return_value="current"))
+    hass = SimpleNamespace(
+        states=SimpleNamespace(get=lambda _: SimpleNamespace(state="not_home")),
+        bus=SimpleNamespace(async_listen=Mock(return_value=lambda: None)),
+        services=SimpleNamespace(async_call=AsyncMock()), auth=SimpleNamespace(async_get_user=AsyncMock(return_value=user)),
+        data={"hik_assistant_explorer": explorer,
+              "mobile_app": {"config_entries": {"id": SimpleNamespace(data={"device_name": "Phone", "user_id": "u"})}}},
+    )
+    entry = SimpleNamespace(entry_id="rec", domain="hik_assistant", options={"presence_entities": ["person.a"],
+        "notify_service": "notify.mobile_app_phone", "notification_video": False, "panel_only": True}, async_on_unload=Mock())
+    camera = SimpleNamespace(streams=[SimpleNamespace(id=101)])
+    device = SimpleNamespace(get_camera_by_id=lambda _: camera, device_info=SimpleNamespace(serial_no="serial"),
+                             get_camera_image=AsyncMock(return_value=b"jpeg"))
+    monkeypatch.setattr("custom_components.hik_assistant.presence.er.async_get",
+                        lambda _: SimpleNamespace(async_get_entity_id=lambda *_: None))
+    monkeypatch.setattr("custom_components.hik_assistant.presence.notification_event_frame", AsyncMock(return_value=None))
+    setup_presence(hass, entry, device)
+    await hass.bus.async_listen.call_args.args[1](SimpleNamespace(data={"entry_id": "rec", "channel_id": 1,
+        "time": "2026-01-01T12:00:00Z"}))
+    for call in hass.services.async_call.await_args_list:
+        data = call.args[2]["data"]
+        assert "image" not in data and "attachment" not in data
+        assert [action["title"] for action in data["actions"]] == ["Play event"]
 
 
 async def test_recent_notification_retries_until_recording_is_indexed(monkeypatch):
