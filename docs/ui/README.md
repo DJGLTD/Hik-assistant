@@ -18,6 +18,8 @@ The dashboard builds administrator settings on first opening. During timeline dr
 
 Timeline event pages load progressively while the timeline remains open. The recording track remains usable during loading. Failed later pages can be retried without repeating the recording search. Timeline requests return marker metadata without generating image previews.
 
+The camera event list retains existing rows and thumbnails when new events arrive. Unchanged refreshes skip DOM updates. Camera capability requests are shared for the same Home Assistant connection and entity state for up to one minute, reducing repeat requests when switching cameras. Access checks still run when opening each stream.
+
 In a local desktop Chromium fixture with 10,000 synthetic events, 30 synchronous cached updates took about 0.3 ms versus 35.7 ms with forced layer rebuilds. This excludes browser painting, network and recorder latency.
 
 Camera previews load near the viewport with up to four concurrent browser requests. The recorder refreshes cached previews in the background with two concurrent captures. Existing previews remain available during refresh and retain their capture timestamps. Timeline recordings appear as soon as the recording search returns, with event layers loaded independently. A time index limits marker rendering to the visible range and cached formatters reduce work during scrubbing.

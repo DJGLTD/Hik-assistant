@@ -1655,7 +1655,13 @@ class HikAssistantPanel extends HTMLElement {
     if (history.entry !== entry || history.channel !== channel) return;
     // Keep previously loaded pages when refreshing the newest page.
     for (const [key, event] of history.events) if (Date.parse(event.time) < history.floor) history.events.delete(key);
-    for (const event of data.result || []) history.events.set(this.viewerEventKey(event), event);
+    for (const event of data.result || []) {
+      const key = this.viewerEventKey(event);
+      history.events.set(key, event);
+      // Refresh expiring tokens for thumbnails that have not entered view yet.
+      const image = history.rows?.get(key)?.row.querySelector("img[data-token]");
+      if (image && event.image?.previewToken) image.dataset.token = event.image.previewToken;
+    }
     this.renderHistory(history, data.accessSignature);
   }
   viewerEventKey(event) {
@@ -1664,10 +1670,8 @@ class HikAssistantPanel extends HTMLElement {
   renderHistory(history, accessSignature) {
     this.historyObserver?.disconnect();
     const events = [...history.events.values()].sort((a,b) => Date.parse(b.time)-Date.parse(a.time));
-    const signature = JSON.stringify(events.map(e => [e.time, e.type, e.accessEventId]));
-    if (signature !== this.viewerEventSignature || !this.eventList.firstChild) {
-      this.renderViewerEvents({result:events, accessSignature}, history.entry, history.channel);
-    } else this.accessSignature = accessSignature;
+    this.reconcileViewerHistory(history, events);
+    this.accessSignature = accessSignature;
     this.eventList.querySelector?.(".history-more")?.remove();
     if (!history.nextPage && history.cursor <= history.floor) return;
     const more = this.el("div", undefined, this.eventList); more.className = "history-more";
@@ -1682,6 +1686,49 @@ class HikAssistantPanel extends HTMLElement {
       this.historyObserver.observe(more);
     }
   }
+  reconcileViewerHistory(history, events) {
+    // Keep existing rows and their loaded images when new events arrive.
+    // Rebuilding the list also interrupts scrolling and repeats image requests.
+    if (!history.rows) {
+      history.rows = new Map();
+      this.eventList.replaceChildren();
+    }
+    const signature = JSON.stringify(events.map(event => [this.viewerEventKey(event), event.time,
+      event.type, event.deviceName, !!event.image?.previewToken]));
+    if (history.renderSignature === signature) return;
+    history.renderSignature = signature;
+    this.eventList.querySelector?.(".history-empty")?.remove();
+    const wanted = new Set(events.map(event => this.viewerEventKey(event)));
+    for (const [key, item] of history.rows) {
+      if (wanted.has(key)) continue;
+      const img = item.row.querySelector("img");
+      if (img) this.eventImageObserver?.unobserve(img);
+      item.row.remove();
+      history.rows.delete(key);
+    }
+    let cursor = this.eventList.firstElementChild;
+    for (const event of events) {
+      const key = this.viewerEventKey(event);
+      const shape = JSON.stringify([event.time, event.type, event.deviceName, !!event.image?.previewToken]);
+      let item = history.rows.get(key);
+      if (item && item.shape !== shape) {
+        const img = item.row.querySelector("img");
+        if (img) this.eventImageObserver?.unobserve(img);
+        if (cursor === item.row) cursor = cursor.nextElementSibling;
+        item.row.remove();
+        history.rows.delete(key);
+        item = null;
+      }
+      if (!item) {
+        const row = this.renderViewerEvents({result:[event]}, history.entry, history.channel, true);
+        item = {row, shape};
+        history.rows.set(key, item);
+      }
+      if (item.row !== cursor) this.eventList.insertBefore(item.row, cursor);
+      cursor = item.row.nextElementSibling;
+    }
+    if (!events.length) this.el("p", "No events in this time range.", this.eventList).className = "history-empty";
+  }
   async loadOlderEvents(history, more, button) {
     if (history.loading || history !== this.viewerHistory) return;
     history.loading = true;
@@ -1694,23 +1741,14 @@ class HikAssistantPanel extends HTMLElement {
         start:new Date(start).toISOString(), end:new Date(end).toISOString(), page:history.nextPage || {offset:0}
       });
       if (history !== this.viewerHistory) return;
-      const oldest = [...history.events.values()].reduce((time, event) => Math.min(time, Date.parse(event.time)), Infinity);
-      const added = [];
       for (const event of data.result || []) {
         const key = this.viewerEventKey(event);
-        if (!history.events.has(key)) added.push(event);
         history.events.set(key, event);
       }
       history.cursor = start;
       history.windowEnd = end;
       history.nextPage = data.nextPage;
       more.remove();
-      // Append older pages without replacing existing thumbnails or moving the viewport.
-      if (added.every(e => Date.parse(e.time) <= oldest)) {
-        this.renderViewerEvents({result:added}, history.entry, history.channel, true);
-        this.viewerEventSignature = JSON.stringify([...history.events.values()].sort((a,b) => Date.parse(b.time)-Date.parse(a.time))
-          .map(e => [e.time, e.type, e.accessEventId]));
-      }
       this.renderHistory(history, this.accessSignature);
     } catch (error) {
       button.textContent = "Retry loading older events";
@@ -1719,14 +1757,15 @@ class HikAssistantPanel extends HTMLElement {
   }
   renderViewerEvents(data, entry, channel, append = false) {
     if (!append) {
-      this.viewerEventSignature = JSON.stringify((data.result || []).map(e => [e.time, e.type, e.accessEventId]));
       this.eventList.replaceChildren();
     }
     const events = (data.result || []).slice().sort((a,b) => Date.parse(b.time)-Date.parse(a.time));
     if (!append) this.accessSignature = data.accessSignature;
     if (!events.length && !append) this.el("p", "No events in this time range.", this.eventList);
+    let lastRow;
     for (const event of events) {
       const row = this.el("div", undefined, this.eventList); row.className = "viewer-event";
+      lastRow = row;
       const names = {peopleDetection:"Person detection", vehicleDetection:"Vehicle detection", faceDetection:"Face detection",
         VMD:"Motion detection", lineDetection:"Line crossing detection", fieldDetection:"Intrusion detection",
         linedetection:"Line crossing detection"};
@@ -1742,6 +1781,7 @@ class HikAssistantPanel extends HTMLElement {
         this.observeEventImage(img, event.image.previewToken);
       }
     }
+    return lastRow;
   }
   observeEventImage(img, token) {
     if (!window.IntersectionObserver) { this.loadImage(img, token); return; }
@@ -2538,8 +2578,7 @@ class HikAssistantPanel extends HTMLElement {
         if (attempt !== this.liveAttempt) return;
         const session = await this.api("native_live", selection);
         token = session.token;
-        const caps = await this._hass.connection.sendMessagePromise({
-          type:"camera/capabilities", entity_id:session.entity_id});
+        const caps = await this.cameraCapabilities(session.entity_id);
         if (attempt !== this.liveAttempt || !this._hass.states[session.entity_id]
             || !caps.frontend_stream_types?.includes("web_rtc")) throw new Error("WebRTC unavailable");
         this.showViewer("live");
@@ -2621,6 +2660,24 @@ class HikAssistantPanel extends HTMLElement {
       }
     }
     throw new Error("Live video could not start. " + (lastError?.message || "Check the recorder stream configuration."));
+  }
+  cameraCapabilities(entity) {
+    const connection = this._hass.connection;
+    if (this.capabilityConnection !== connection) {
+      this.capabilityConnection = connection;
+      this.capabilityCache = new Map();
+    }
+    const state = this._hass.states[entity];
+    const cached = this.capabilityCache.get(entity);
+    if (cached && cached.state === state && Date.now() - cached.time < 60000) return cached.promise;
+    const item = {state, time:Date.now()};
+    item.promise = connection.sendMessagePromise({type:"camera/capabilities", entity_id:entity})
+      .catch(error => {
+        if (this.capabilityCache.get(entity) === item) this.capabilityCache.delete(entity);
+        throw error;
+      });
+    this.capabilityCache.set(entity, item);
+    return item.promise;
   }
   async endWatch() {
     this.playbackOrigin = null;

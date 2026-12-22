@@ -2,6 +2,43 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("event refresh preserves existing rows while inserting new events", async ({page}) => {
+  await openPanel(page);
+  const result = await page.locator("hik-assistant-panel").evaluate(panel => {
+    const history = {entry:"fixture", channel:1};
+    const old = {time:"2026-12-21T12:00:00Z", type:"VMD"};
+    const latest = {time:"2026-12-21T12:01:00Z", type:"peopleDetection"};
+    panel.reconcileViewerHistory(history, [old]);
+    const original = panel.eventList.querySelector(".viewer-event");
+    panel.reconcileViewerHistory(history, [latest, old]);
+    const rows = [...panel.eventList.querySelectorAll(".viewer-event")];
+    panel.reconcileViewerHistory(history, [latest, old]);
+    return {preserved:rows[1] === original, count:rows.length,
+      stable:panel.eventList.querySelectorAll(".viewer-event")[1] === original,
+      newest:rows[0].textContent.includes("Person detection")};
+  });
+  expect(result).toEqual({preserved:true, count:2, stable:true, newest:true});
+});
+
+test("camera capability requests share work and invalidate on state changes", async ({page}) => {
+  await openPanel(page);
+  const result = await page.locator("hik-assistant-panel").evaluate(async panel => {
+    const original = panel._hass;
+    let calls = 0;
+    const connection = {sendMessagePromise:async () => { calls++; return {frontend_stream_types:["web_rtc"]}; }};
+    const states = {"camera.fixture":{}};
+    panel._hass = {connection, states};
+    await Promise.all([panel.cameraCapabilities("camera.fixture"), panel.cameraCapabilities("camera.fixture")]);
+    await panel.cameraCapabilities("camera.fixture");
+    const reused = calls;
+    states["camera.fixture"] = {};
+    await panel.cameraCapabilities("camera.fixture");
+    panel._hass = original;
+    return {reused, calls};
+  });
+  expect(result).toEqual({reused:1, calls:2});
+});
+
 test("timeline loads subsequent event pages and retries failures", async ({page}) => {
   await openPanel(page);
   await page.getByRole("button", {name:"View North entrance live"}).click();
