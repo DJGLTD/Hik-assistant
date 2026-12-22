@@ -553,6 +553,49 @@ def picture_search_rect(value, recorded=False):
     return {k: round(v / 1000, 3) for k, v in rect.items()}
 
 
+async def recorder_picture(device, path):
+    """Fetch an indexed picture from the configured recorder without following redirects."""
+    if not isinstance(path, str) or not (path.startswith("/ISAPI/") or path == "/picture"
+            or path.startswith("/picture?") or path.startswith("/picture/")):
+        raise ValueError("Invalid recorder image path")
+    async with device._session.stream("GET", device.host.rstrip("/") + path,
+            auth=device._auth_method, timeout=20, follow_redirects=False) as response:
+        response.raise_for_status()
+        image = bytearray()
+        async for chunk in response.aiter_bytes():
+            image.extend(chunk)
+            if len(image) > 8 * 1024 * 1024:
+                raise ValueError("Recorder image exceeds the size limit")
+    if not image.startswith(b"\xff\xd8"):
+        raise ValueError("Recorder did not return a JPEG image")
+    return bytes(image)
+
+
+async def human_picture_model(device, image, image_url, rect):
+    """Create the target model required by the recorder's asynchronous human search."""
+    # The modelling endpoint requires a non-empty normalized target rectangle.
+    condition = {"Rect": rect if rect.get("width") and rect.get("height") else
+                 {"x": 0, "y": 0, "width": 1, "height": 1}}
+    if image is None:
+        condition["URL"] = image_url
+        kwargs = {"json": condition}
+    else:
+        kwargs = {"files": {
+            "humanModel": (None, json.dumps(condition), "text/json"),
+            "human": ("picture.jpg", bytes(image), "application/octet-stream"),
+        }}
+    response = await device._session.post(device.get_isapi_url("Intelligent/humanModel?format=json"),
+        auth=device._auth_method, timeout=90, follow_redirects=False, **kwargs)
+    try:
+        result = image_search_json(response)
+    except DeviceSearchError as error:
+        raise DeviceSearchError(f"Person image modelling failed. {error}") from None
+    model = result.get("modelData")
+    if not isinstance(model, str) or not model:
+        raise DeviceSearchError("The recorder could not model the selected person image. Try a clearer image.")
+    return model
+
+
 async def picture_search(device, ref, channels, start, end, similarity=60):
     """Run the recorder web client's asynchronous picture search task."""
     kind = str(ref["target"]["type"]).lower()
@@ -573,12 +616,20 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
             raise ValueError("Invalid recorder image path")
         image_url = device.host.rstrip("/") + image_path
     rect = picture_search_rect(ref["target"].get("rect"), recorded=image is not None)
+    if image is None:
+        # Upload indexed pictures when possible. The recorder may be unable to
+        # authenticate to its own picture URL, even though Home Assistant can.
+        try:
+            image = await recorder_picture(device, ref["path"])
+            image_url = ""
+        except (httpx.HTTPError, ValueError):
+            pass  # Some firmware only accepts its own picture URL.
     times = {"startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}
     choice = [{"channelID": str(c)} for c in channels]
     if kind == "human":
-        field, binary_field = "searchByPic", "picInfo"
-        payload = {**times, "choiceChannel": choice, "maxResults": 30, "rect": rect,
-                   "picInfo": {"filePathType": "URL" if image is None else "multipart", "filePath": image_url}}
+        model = await human_picture_model(device, image, image_url, rect)
+        payload = {**times, "choiceChannel": choice, "maxResults": 100,
+                   "similarity": similarity / 100, "modelData": model}
     elif kind == "vehicle":
         field, binary_field = "vehicleInfo", "vehicleImage"
         payload = {"vehicleInfo": {**times, "Rect": rect, "channels": channels}}
@@ -588,7 +639,7 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
         field, binary_field = "faceInfo", "faceImage"
         payload = {**times, "choiceChannel": choice, "similarityMin": 0, "picURL": image_url, "rect": rect}
     path = paths[kind]
-    kwargs = {"json": payload} if image is None else {
+    kwargs = {"json": payload} if kind == "human" or image is None else {
         "files": {field: (None, json.dumps(payload[field] if kind == "vehicle" else payload)),
                   binary_field: ("picture.jpg", bytes(image), "image/jpeg")}}
     response = await device._session.post(device.get_isapi_url(path + "?format=json"),
@@ -619,6 +670,8 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
                 query["taskID"] = str(task_id)
             body = {"taskID": task_id, "searchResultPosition": offset, "maxResults": 100,
                     "similarity": similarity / 100, "similaritySortType": "reverse"}
+            if kind == "human":
+                body = {"taskID": task_id, "searchResultPosition": offset, "maxResults": 100}
             response = await device._session.post(device.get_isapi_url(result_path), params=query,
                 auth=device._auth_method, json=body, timeout=90, follow_redirects=False)
             page = image_search_json(response)
