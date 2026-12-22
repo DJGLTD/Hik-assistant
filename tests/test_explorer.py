@@ -675,7 +675,8 @@ async def test_picture_search_collects_beyond_500_results():
             return httpx.Response(200, json={"taskID": "task"})
         offset = body["searchResultPosition"]
         offsets.append(offset)
-        return httpx.Response(200, json={"totalMatches": 501, "targetInfo": [{"channelID": 1}]})
+        return httpx.Response(200, json={"totalMatches": 501, "targetInfo": [
+            {"channelID": 1, "index": i} for i in range(offset, min(offset + 100, 501))]})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         device = SimpleNamespace(host="http://recorder", _session=client, _auth_method=httpx.BasicAuth("a", "b"),
@@ -684,8 +685,39 @@ async def test_picture_search_collects_beyond_500_results():
         result = await explorer.picture_search(device, {"path": "/picture?id=1", "target": {"type": "human"}},
                                                [1], start, start.replace(minute=1))
     assert offsets == [0, 100, 200, 300, 400, 500]
-    assert len(result["targetInfo"]) == 6
+    assert len(result["targetInfo"]) == 501
     assert not result["resultLimitReached"]
+
+
+@pytest.mark.parametrize("repeated", [False, True])
+async def test_picture_search_handles_short_or_repeated_pages(repeated):
+    offsets = []
+
+    async def handler(request):
+        if request.url.path.endswith("/humanModel"):
+            return httpx.Response(200, json={"modelData": "model"})
+        if request.method == "GET":
+            return httpx.Response(200, json={"progress": 100})
+        if request.method == "DELETE":
+            return httpx.Response(200, json={"statusCode": 1})
+        body = json.loads(await request.aread())
+        if "searchResultPosition" not in body:
+            return httpx.Response(200, json={"taskID": "task"})
+        offset = body["searchResultPosition"]
+        offsets.append(offset)
+        start = 0 if repeated else offset
+        return httpx.Response(200, json={"totalMatches": 5, "matchResults": [
+            {"channelID": 1, "index": i} for i in range(start, min(start + 2, 5))]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(host="http://recorder", _session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        start = parse_time("2026-01-01T12:00:00Z")
+        result = await explorer.picture_search(device, {"image": b"jpeg", "target": {"type": "human"}},
+                                               [1], start, start.replace(minute=1))
+    assert offsets == ([0, 2] if repeated else [0, 2, 4])
+    assert len(result["targetInfo"]) == (2 if repeated else 5)
+    assert bool(result.get("resultsIncomplete")) == repeated
 
 
 async def test_indexed_person_picture_is_fetched_and_modelled_before_search():

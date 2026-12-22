@@ -694,32 +694,48 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
         else:
             raise DeviceSearchError("Recorder picture search did not finish within three minutes.")
         combined = None
+        matches = []
+        seen_pages = set()
+        position = 0
         result_path = path + (f"/result/{task_id}" if kind == "vehicle" else "/result")
-        for offset in range(0, result_limit, 100):
+        for _ in range(200):
             query = {"format": "json"}
             if kind == "face":
                 query["taskID"] = str(task_id)
-            body = {"taskID": task_id, "searchResultPosition": offset, "maxResults": 100,
+            size = min(100, result_limit - position)
+            body = {"taskID": task_id, "searchResultPosition": position, "maxResults": size,
                     "similarity": similarity / 100, "similaritySortType": "reverse"}
             if kind == "human":
-                body = {"taskID": task_id, "searchResultPosition": offset, "maxResults": 100}
+                body = {"taskID": task_id, "searchResultPosition": position, "maxResults": size}
             elif kind == "face":
-                body = {"searchResultPosition": offset, "maxResults": 100}
+                body = {"searchResultPosition": position, "maxResults": size}
             response = await device._session.post(device.get_isapi_url(result_path), params=query,
                 auth=device._auth_method, json=body, timeout=90, follow_redirects=False)
             page = image_search_json(response)
             if combined is None:
-                combined = page
-                if kind == "face" and "targets" in combined:
-                    combined["targetInfo"] = combined.pop("targets")
-            else:
-                combined.setdefault("targetInfo", []).extend(page.get("targetInfo", page.get("targets", [])) or [])
-            if not (page.get("targetInfo") or page.get("targets")):
-                combined["resultsIncomplete"] = offset < int(combined.get("totalMatches", 0))
+                combined = {k: v for k, v in page.items() if k not in ("targetInfo", "targets", "matchResults")}
+            rows = page.get("targetInfo", page.get("targets", page.get("matchResults"))) or []
+            if isinstance(rows, dict):
+                rows = [rows]
+            if not isinstance(rows, list):
+                raise DeviceSearchError("Recorder returned an invalid picture search page.")
+            total = int(page.get("totalMatches", combined.get("totalMatches", 0)))
+            fingerprint = json.dumps(rows, sort_keys=True, separators=(",", ":"))
+            if not rows or fingerprint in seen_pages:
+                if position < total:
+                    combined["resultsIncomplete"] = True
                 break
-            if offset + 100 >= int(page.get("totalMatches", 0)):
+            seen_pages.add(fingerprint)
+            matches.extend(rows[:size])
+            position += len(rows)
+            if position >= result_limit or (total and position >= total):
                 break
+            if not total and len(rows) < size:
+                break
+        else:
+            combined["resultsIncomplete"] = True
         if combined is not None:
+            combined["targetInfo"] = matches
             combined["resultLimitReached"] = int(combined.get("totalMatches", 0)) > result_limit
             combined["resultLimit"] = result_limit
         return combined
