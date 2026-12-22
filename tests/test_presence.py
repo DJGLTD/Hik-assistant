@@ -267,7 +267,39 @@ async def test_optional_video_attachment(available):
     payload = hass.services.async_call.await_args.args[2]["data"]
     clips.capture.assert_awaited_once()
     if available:
+        assert hass.services.async_call.await_count == 2
+        initial = hass.services.async_call.await_args_list[0].args[2]["data"]
+        assert initial["tag"] == payload["tag"]
+        assert "video" not in initial
         assert payload["video"].endswith("/clip-token")
         assert payload["attachment"]["content-type"] == "mpeg4"
+        assert payload["alert_once"] is True
     else:
+        assert hass.services.async_call.await_count == 1
         assert "video" not in payload
+
+
+async def test_video_update_rechecks_presence():
+    """An alert already sent must not be updated after someone returns home."""
+    state = SimpleNamespace(state="not_home")
+    hass = SimpleNamespace(
+        states=SimpleNamespace(get=lambda _: state),
+        bus=SimpleNamespace(async_listen=Mock(return_value=lambda: None)),
+        services=SimpleNamespace(async_call=AsyncMock()), data={},
+    )
+    async def capture(*args):
+        hass.services.async_call.assert_awaited_once()
+        state.state = "home"
+        return b"clip"
+
+    clips = SimpleNamespace(capture=capture, put=Mock(return_value="clip-token"))
+    hass.data["hik_assistant_explorer"] = SimpleNamespace(clips=clips)
+    entry = SimpleNamespace(entry_id="entry", domain="hik_assistant", options={
+        "presence_entities": ["person.a"], "notify_service": "notify.mobile_app_test",
+        "notification_video": True,
+    }, async_on_unload=Mock())
+    setup_presence(hass, entry, SimpleNamespace(get_camera_by_id=lambda _: None))
+    await hass.bus.async_listen.call_args.args[1](SimpleNamespace(data={
+        "entry_id": "entry", "channel_id": 1, "time": "2026-01-01T12:00:00Z",
+    }))
+    hass.services.async_call.assert_awaited_once()

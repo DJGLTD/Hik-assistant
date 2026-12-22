@@ -193,20 +193,8 @@ def setup_presence(hass, entry, device):
         if data.get("image"):
             # iOS needs an explicit type for API URLs without a file extension.
             data["attachment"] = {"url": data["image"], "content-type": "jpeg"}
-        if options.get("notification_video", False) and event.data.get("time"):
-            explorer = hass.data.get(f"{entry.domain}_explorer")
-            if explorer and channel:
-                try:
-                    async with asyncio.timeout(25):
-                        clip = await explorer.clips.capture(hass, device, channel, stamp)
-                    if clip:
-                        token = explorer.clips.put(clip, entry.entry_id, channel)
-                        data["video"] = "/api/hik_assistant/explorer/clip/" + token
-                        data["attachment"] = {"url": data["video"], "content-type": "mpeg4"}
-                except Exception as err:
-                    _LOGGER.debug("CCTV notification clip unavailable (%s)", type(err).__name__)
         # Presence and configuration can change while the recorder prepares the image.
-        async def deliver(service):
+        async def deliver(service, payload):
             current = entry.options
             if (notification_services(current) != services
                     or not all_away(hass, current.get("presence_entities", []))
@@ -217,15 +205,32 @@ def setup_presence(hass, entry, device):
                 await hass.services.async_call("notify", service.split(".", 1)[1],
                     {"title": "CCTV alert", "message": f"{event.data.get('camera_name', '')}: "
                      f"{event.data.get('event_label') or event.data.get('event_id', '')}",
-                     "data": data}, blocking=True)
+                     "data": payload}, blocking=True)
                 return True
             except Exception:
                 _LOGGER.warning("CCTV notification delivery failed for a configured service")
                 return False
 
-        delivered = await asyncio.gather(*(deliver(service) for service in recipients))
+        delivered = await asyncio.gather(*(deliver(service, data) for service in recipients))
         for service, success in zip(recipients, delivered):
             key = (*event_key, service)
             if not success and last_sent.get(key) == now:
                 last_sent.pop(key, None)
+        # Deliver the initial alert promptly. Replace only successful deliveries
+        # with a clip under the same tag once the recording is available.
+        if options.get("notification_video", False) and event.data.get("time") and any(delivered):
+            explorer = hass.data.get(f"{entry.domain}_explorer")
+            if explorer and channel:
+                try:
+                    async with asyncio.timeout(25):
+                        clip = await explorer.clips.capture(hass, device, channel, stamp)
+                    if clip and entry.options.get("notification_video", False):
+                        token = explorer.clips.put(clip, entry.entry_id, channel)
+                        video = "/api/hik_assistant/explorer/clip/" + token
+                        updated = {**data, "video": video, "alert_once": True,
+                                   "attachment": {"url": video, "content-type": "mpeg4"}}
+                        await asyncio.gather(*(deliver(service, updated) for service, success
+                                               in zip(recipients, delivered) if success))
+                except Exception as err:
+                    _LOGGER.debug("CCTV notification clip unavailable (%s)", type(err).__name__)
     entry.async_on_unload(hass.bus.async_listen(HIKVISION_EVENT, notify))
