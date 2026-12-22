@@ -397,6 +397,7 @@ class LiveRelay:
         self.tasks: set[asyncio.Task] = set()
         self.url = ""
         self.failure: str | None = None
+        self.audio_status = {"state": "unobserved", "codec": None}
         self.on_failure = on_failure
         self.on_ready = on_ready
         self.lock = asyncio.Lock()
@@ -519,6 +520,8 @@ class _Session:
         self.pending: dict[str, tuple[Message, bool, bool]] = {}
         self.video_channel: int | None = None
         self.video_control: str | None = None
+        self.audio_controls: set[str] = set()
+        self.audio_channels: set[int] = set()
         self.video_codec = "unknown"
         self.ready = False
         self.decryptor: H264Decryptor | None = None
@@ -567,11 +570,15 @@ class _Session:
             msg = await read_message(reader)
             if isinstance(msg, bytes):
                 video_packet = len(msg) >= 4 and msg[1] == self.video_channel
+                if len(msg) >= 4 and msg[1] in self.audio_channels:
+                    state = "encrypted" if encrypted_rtp(msg) else "clear"
+                    if self.relay.audio_status["state"] != state:
+                        self.relay.audio_status = {**self.relay.audio_status, "state": state}
                 if video_packet and self.decryptor is None and encrypted_rtp(msg):
                     raise LiveRejected(
                         "Encrypted video detected; enter the stream verification code in Hik Assistant options"
                     )
-                if not video_packet and self.relay.code and encrypted_rtp(msg):
+                if not video_packet and (self.relay.code or msg[1] in self.audio_channels) and encrypted_rtp(msg):
                     # Audio encryption is unsupported. Never forward encrypted payload as clear audio.
                     continue
                 frames = (
@@ -633,6 +640,17 @@ class _Session:
                                     else "unknown")
                 control = re.search(r"(?m)^a=control:([^\r\n]+)", video)
                 self.video_control = control[1] if control and control[1] != "*" else None
+                audio = [track for track in tracks if track.startswith("audio ")]
+                self.audio_controls = {
+                    match[1] for track in audio
+                    if (match := re.search(r"(?m)^a=control:([^\r\n]+)", track)) and match[1] != "*"
+                }
+                codec = next((match[1].upper() for track in audio
+                    if (match := re.search(r"(?im)^a=rtpmap:\d+ ([a-z0-9_-]{1,24})/", track))), None)
+                if not codec and audio:
+                    payload = audio[0].split()[3:4]
+                    codec = {"0": "PCMU", "8": "PCMA", "18": "G729"}.get(payload[0] if payload else "")
+                self.relay.audio_status = {"state": "advertised" if audio else "none", "codec": codec}
                 if self.relay.code and ("H264/90000" in video.upper() or "H265/90000" in video.upper()
                                         or "HEVC/90000" in video.upper()):
                     self.decryptor = (H264Decryptor if "H264/90000" in video.upper() else H265Decryptor)(self.relay.code)
@@ -646,6 +664,12 @@ class _Session:
                 if not match:
                     raise LiveError("DVR did not accept interleaved TCP transport")
                 uri = request.line.split()[1]
+                path = urlsplit(uri).path
+                if any(path == urlsplit(control).path or
+                       path.endswith("/" + urlsplit(control).path.lstrip("/")) or
+                       path.rsplit("/", 1)[-1] == urlsplit(control).path.rsplit("/", 1)[-1]
+                       for control in self.audio_controls):
+                    self.audio_channels.add(int(match[1]))
                 control_path = urlsplit(self.video_control).path if self.video_control else None
                 if (control_path and urlsplit(uri).path.endswith("/" + control_path.lstrip("/"))
                         or not control_path and self.video_channel is None

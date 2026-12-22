@@ -498,6 +498,7 @@ async def test_stream_diagnostics_never_exposes_codes(response, expected):
     assert result["encryptionEnabled"] is expected
     assert result["codeConfigured"] is False
     assert result["codeSource"] == "clear"
+    assert result["streams"][0]["audio"] is None
     assert "private" not in str(result)
 
 

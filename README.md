@@ -190,6 +190,10 @@ For streams that report audio enabled, the compatibility player converts clear c
 
 Administrators can open **Stream diagnostics** in the Hik Assistant dashboard to check the NVR's reported encryption setting, whether a verification code is configured for the selected camera, and any recorded relay failure. The check never displays verification codes. The NVR setting may differ from a directly connected camera's setting.
 
+After opening a live stream, check its audio status in Stream diagnostics. The relay reports the advertised codec and whether it observed clear or encrypted audio packets. A clear packet confirms transport only, and does not establish that the browser decoded or played sound. Encrypted audio is currently dropped.
+
+For local troubleshooting, `python -m scripts.probe_stream_audio` accepts a JSON connection configuration on standard input. Supply credentials securely through a local process, without placing them in shell history. The optional `decode` flag checks audio decoding with FFmpeg and reports volume levels without saving media.
+
 In the integration’s Configure dialog, enter the recorder verification code as the default. To use a different code for a camera, select **Configure a camera verification code**, choose the camera, and select **set**. Select **clear** for an unencrypted camera or **inherit** to restore the recorder default. Repeat Configure for additional cameras. The selected code applies to live video, playback and event frame extraction.
 
 The loopback RTSP relay handles recorder authentication for live and recorded streams. In Configure, enter the NVR's stream verification code to decrypt H.264 or H.265 video. The code is stored in the Home Assistant config entry. Encrypted audio is unsupported. The relay is based on the Apache-2.0 licensed implementation in [Hikvision Bridge](https://github.com/yannik2480/hikvision_bridge), with its license included in `LICENSE-relay.txt`. HEVC protocol findings come from [Sentinel Eye](https://github.com/dsameendra/sentinel-eye), whose MIT license is in `LICENSE-hevc-reference.txt`. The bundled HLS player license is in `frontend/hls.js.LICENSE.txt`.

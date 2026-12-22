@@ -2,6 +2,19 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("stream diagnostics distinguish observed encrypted audio", async ({page}) => {
+  await configureFixture(page);
+  await page.route("**/api/hik_assistant/explorer", route => {
+    if (route.request().postDataJSON()?.action !== "stream_status") return route.continue();
+    return route.fulfill({json:{encryptionEnabled:false, codeConfigured:false, codeSource:"clear",
+      streams:[{id:"101", codec:"H.264", enabled:true, audio:{state:"encrypted", codec:"PCMU"}}]}});
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Settings", exact:true}).click();
+  await page.getByRole("button", {name:"Check stream configuration"}).click();
+  await expect(page.getByText("Audio: Encrypted audio detected; decoding is unsupported · PCMU")).toBeVisible();
+});
+
 test("search controls initialize on demand and remain available after camera navigation", async ({page}) => {
   await openPanel(page);
   const panel = page.locator("hik-assistant-panel");

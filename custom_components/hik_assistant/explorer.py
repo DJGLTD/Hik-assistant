@@ -329,6 +329,7 @@ async def stream_diagnostics(device, entry, camera):
         relay = device.live_relays.get(stream.id)
         streams.append({"id": str(stream.id), "codec": str(stream.codec),
                         "enabled": bool(stream.enabled), "failure": getattr(relay, "failure", None)})
+        streams[-1]["audio"] = getattr(relay, "audio_status", None)
     return {"encryptionEnabled": enabled, "codeConfigured": bool(verification_code_for_channel(options, camera.id)),
             "codeSource": source, "streams": streams}
 

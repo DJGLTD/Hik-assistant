@@ -3248,6 +3248,13 @@ class HikAssistantPanel extends HTMLElement {
       for (const stream of status.streams) {
         this.el("p", "Stream " + stream.id + " · " + stream.codec +
           (stream.enabled ? "" : " · Disabled") + (stream.failure ? " · " + stream.failure : ""), output);
+        if (stream.audio) {
+          const labels = {unobserved:"Open live view to inspect", advertised:"Advertised, no packets observed",
+            none:"No audio track advertised", clear:"Clear audio packets received",
+            encrypted:"Encrypted audio detected; decoding is unsupported"};
+          this.el("small", "Audio: " + (labels[stream.audio.state] || "Unknown") +
+            (stream.audio.codec ? " · " + stream.audio.codec : ""), output);
+        }
       }
     });
   }
