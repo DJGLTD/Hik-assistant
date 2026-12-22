@@ -325,7 +325,7 @@ class HikAssistantPanel extends HTMLElement {
       .timeline-actions .hik-icon { width:19px; height:19px }
       .timeline-actions .timeline-play span { display:none }
       .timeline-panel > p { text-align:center; font-weight:650; font-variant-numeric:tabular-nums; margin:12px 0 4px }
-      .plate-list { margin:14px 0 }
+      .plate-list { margin:0 }
       .plate-list label { display:flex; flex-direction:column; gap:5px; margin:8px 0; max-width:360px }
       .plate-list > select { display:block; margin:8px 0; width:min(100%,360px) }
       .plate-list-results { display:grid; gap:5px; margin-top:12px; max-width:540px }
