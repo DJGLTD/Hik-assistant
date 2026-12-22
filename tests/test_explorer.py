@@ -589,12 +589,26 @@ async def test_picture_search_uses_recorder_task_flow(kind, binary):
                 body = await request.aread()
                 assert b'name="humanModel"' in body and b'name="human"' in body
             return httpx.Response(200, json={"statusCode": 1, "modelData": "test-model"})
+        if path == "/ISAPI/SDT/Face/pictureAnalysis":
+            assert kind == "face"
+            body = await request.aread()
+            assert b"faceDetect,faceModel" in body
+            if binary:
+                assert b"recorded-jpeg" in body
+            else:
+                assert json.loads(body)["imagesData"] == "http://recorder/picture?id=1"
+            return httpx.Response(200, json={"targets": [{"targetModelData": "test-face-model"}]})
         if request.method == "POST" and path == endpoints[kind]:
             body = await request.aread()
             if kind == "human":
                 payload = json.loads(body)
                 assert payload["modelData"] == "test-model"
                 assert payload["similarity"] == 0.85
+            elif kind == "face":
+                payload = json.loads(body)
+                assert payload["dataType"] == "modelData"
+                assert payload["targetModelData"] == "test-face-model"
+                assert payload["similarityMin"] == 0.85
             elif binary:
                 assert b"recorded-jpeg" in body
                 for field in fields[kind]:
@@ -609,9 +623,13 @@ async def test_picture_search_uses_recorder_task_flow(kind, binary):
         if request.method == "POST":
             assert "/result" in path
             payload = json.loads(await request.aread())
-            if kind != "human":
+            if kind == "vehicle":
                 assert payload["similarity"] == 0.85
-            assert payload["taskID"] == "task1"
+            if kind == "face":
+                assert request.url.params["taskID"] == "task1"
+                assert payload == {"searchResultPosition": 0, "maxResults": 100}
+            else:
+                assert payload["taskID"] == "task1"
             return httpx.Response(200, json={"targets" if kind == "face" else "targetInfo": [],
                                             "totalMatches": 0})
         assert request.method == "DELETE"
@@ -626,6 +644,19 @@ async def test_picture_search_uses_recorder_task_flow(kind, binary):
         result = await explorer.picture_search(device, ref, [1], start, start.replace(minute=1), 85)
     assert result["targetInfo"] == []
     assert calls[-1][0] == "DELETE"
+
+
+@pytest.mark.parametrize("targets", [[], [{"targetModelData": "a"}, {"targetModelData": "b"}]])
+async def test_face_model_rejects_missing_or_ambiguous_targets(targets):
+    async def handler(request):
+        assert request.url.path == "/ISAPI/SDT/Face/pictureAnalysis"
+        return httpx.Response(200, json={"targets": targets})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
+                                 get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
+        with pytest.raises(explorer.DeviceSearchError, match="Choose a clearer image"):
+            await explorer.face_picture_model(device, b"jpeg", "", {})
 
 
 async def test_picture_search_collects_beyond_500_results():

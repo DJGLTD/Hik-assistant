@@ -596,6 +596,32 @@ async def human_picture_model(device, image, image_url, rect):
     return model
 
 
+async def face_picture_model(device, image, image_url, rect):
+    """Detect and model the selected face before submitting an asynchronous search."""
+    condition = {"algorithmType": "faceDetect,faceModel"}
+    if rect.get("width") and rect.get("height"):
+        condition["roi"] = rect
+    if image is None:
+        condition.update(imagesType="URL", imagesData=image_url)
+        kwargs = {"json": condition}
+    else:
+        # ISAPI multipart places the JSON condition before the image part.
+        kwargs = {"files": {"": (None, json.dumps(condition), "application/json"),
+                            "Picture_Name": ("picture.jpg", bytes(image), "image/jpeg")}}
+    response = await device._session.post(device.get_isapi_url("SDT/Face/pictureAnalysis"),
+        auth=device._auth_method, timeout=90, follow_redirects=False, **kwargs)
+    try:
+        result = image_search_json(response)
+    except DeviceSearchError as error:
+        raise DeviceSearchError(f"Face image modelling failed. {error}") from None
+    models = [target for target in (result.get("targets") or [])
+              if isinstance(target, dict) and isinstance(target.get("targetModelData"), str)
+              and target["targetModelData"]]
+    if len(models) != 1:
+        raise DeviceSearchError("The recorder could not select one face. Choose a clearer image or a smaller region.")
+    return models[0]["targetModelData"]
+
+
 async def picture_search(device, ref, channels, start, end, similarity=60):
     """Run the recorder web client's asynchronous picture search task."""
     kind = str(ref["target"]["type"]).lower()
@@ -626,6 +652,7 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
             pass  # Some firmware only accepts its own picture URL.
     times = {"startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}
     choice = [{"channelID": str(c)} for c in channels]
+    result_limit = SEARCH_RESULT_LIMIT
     if kind == "human":
         model = await human_picture_model(device, image, image_url, rect)
         payload = {**times, "choiceChannel": choice, "maxResults": 100,
@@ -636,10 +663,14 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
         if image is None:
             payload["vehicleInfo"]["URL"] = image_url
     else:
-        field, binary_field = "faceInfo", "faceImage"
-        payload = {**times, "choiceChannel": choice, "similarityMin": 0, "picURL": image_url, "rect": rect}
+        model = await face_picture_model(device, image, image_url, rect)
+        result_limit = min(SEARCH_RESULT_LIMIT, 1000)
+        payload = {**times, "choiceChannel": choice, "dataType": "modelData", "targetModelData": model,
+                   "similarityMin": similarity / 100, "similarityMax": 1, "modelMaxNum": result_limit,
+                   "ageGroup": "any", "gender": "unknown", "glasses": "unknown", "smile": "unknown",
+                   "mask": "unknown", "faceExpression": "unknown", "sortType": "similarity"}
     path = paths[kind]
-    kwargs = {"json": payload} if kind == "human" or image is None else {
+    kwargs = {"json": payload} if kind in ("human", "face") or image is None else {
         "files": {field: (None, json.dumps(payload[field] if kind == "vehicle" else payload)),
                   binary_field: ("picture.jpg", bytes(image), "image/jpeg")}}
     response = await device._session.post(device.get_isapi_url(path + "?format=json"),
@@ -664,7 +695,7 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
             raise DeviceSearchError("Recorder picture search did not finish within three minutes.")
         combined = None
         result_path = path + (f"/result/{task_id}" if kind == "vehicle" else "/result")
-        for offset in range(0, SEARCH_RESULT_LIMIT, 100):
+        for offset in range(0, result_limit, 100):
             query = {"format": "json"}
             if kind == "face":
                 query["taskID"] = str(task_id)
@@ -672,6 +703,8 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
                     "similarity": similarity / 100, "similaritySortType": "reverse"}
             if kind == "human":
                 body = {"taskID": task_id, "searchResultPosition": offset, "maxResults": 100}
+            elif kind == "face":
+                body = {"searchResultPosition": offset, "maxResults": 100}
             response = await device._session.post(device.get_isapi_url(result_path), params=query,
                 auth=device._auth_method, json=body, timeout=90, follow_redirects=False)
             page = image_search_json(response)
@@ -687,8 +720,8 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
             if offset + 100 >= int(page.get("totalMatches", 0)):
                 break
         if combined is not None:
-            combined["resultLimitReached"] = int(combined.get("totalMatches", 0)) > SEARCH_RESULT_LIMIT
-            combined["resultLimit"] = SEARCH_RESULT_LIMIT
+            combined["resultLimitReached"] = int(combined.get("totalMatches", 0)) > result_limit
+            combined["resultLimit"] = result_limit
         return combined
     finally:
         with suppress(Exception):

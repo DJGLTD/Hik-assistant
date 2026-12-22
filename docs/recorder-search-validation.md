@@ -37,6 +37,17 @@ Successful human picture matching on that firmware remains unverified.
 The automated tests cover the modelling sequence, authenticated image retrieval,
 redirect rejection, result paging and cleanup. They use synthetic responses.
 No recorder settings or plate lists were changed during these checks.
+
+## Face-picture search
+
+The face search now requests a model from the recorder before submitting a
+model-data search. It rejects ambiguous or missing targets. The local tests
+cover both URL and multipart request paths. The test recorder returned HTTP 403
+for face-analysis capabilities and had no indexed face image in the checked
+interval, so successful hardware modelling and matching remain unverified.
+The diagnostic can be run with `--mode face-check`. It reports status without
+printing images or model data.
+
 # Recorder plate-list validation
 
 `python -m scripts.probe_plate_list --host <origin> --username <user>` checks the
