@@ -130,6 +130,8 @@ The recorded-image search was also tested against the supplied recorder using an
 
 Administrators receive full access automatically. Other users see no cameras until an administrator opens **Search, ANPR and settings → Access and activity**, loads settings, selects a Home Assistant user and camera, and grants individual onsite or remote permissions. Save the policy after making changes. Unlisted cameras remain unavailable. The JSON editor also accepts the config entry ID and channel number together as the key.
 
+Saving a policy rechecks active Hik Assistant sessions and background searches against their original connection scope. Revoked searches are cancelled and integration-managed streams are stopped. Native Home Assistant players close on their next failed heartbeat, typically within ten seconds. Native camera access outside the panel remains subject to the Home Assistant camera access settings described below.
+
 ```json
 {
   "local_networks": ["192.168.1.0/24"],

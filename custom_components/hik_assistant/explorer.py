@@ -763,7 +763,7 @@ class Explorer:
     def save(self):
         self.store.async_delay_save(lambda: self.data, 1)
 
-    def start_search(self, user, factory, entry, channel, channels, permission, target=None, source=None):
+    def start_search(self, user, factory, entry, channel, channels, permission, target=None, source=None, address=None):
         """Start a search with the permission scopes needed to retrieve it."""
         scopes = [(entry, c, permission) for c in channels]
         if source:
@@ -772,8 +772,25 @@ class Explorer:
                 scopes.append((source["entry"], source["channel"], "playback"))
         return self.search_jobs.start(user.id, factory, {
             "entry": entry, "channel": channel, "channels": channels,
-            "permission": permission, "target": target, "scopes": scopes,
+            "permission": permission, "target": target, "scopes": scopes, "user": user, "address": address,
         })
+
+    def recheck_sessions(self):
+        """Stop work that no longer has permission after a policy change."""
+        policy = self.data["policy"]
+        for token, job in list(self.search_jobs.jobs.items()):
+            if any(not permitted(policy, job["user"], channel, permission, job["address"], entry)
+                   for entry, channel, permission in job["scopes"]):
+                self.search_jobs.remove(token)
+                self.audit(job["user"], "search_revoked", job["entry"], job["channel"])
+        for token, session in list(self.active.items()):
+            permission = "live" if session["kind"] == "live" else "playback"
+            if not permitted(policy, session["user"], session["channel"], permission,
+                             session.get("address"), session["entry"]):
+                del self.active[token]
+                self.close_stream(session["worker"])
+                self.audit(session["user"], "watch_revoked", session["entry"], session["channel"],
+                           self.watch_detail(session))
 
     def audit(self, user, action, entry, channel, detail=""):
         self.data["audit"].append({
@@ -848,7 +865,7 @@ class Explorer:
                 self.close_stream(session["worker"])
                 self.audit(session["user"], "watch_end", entry, session["channel"], self.watch_detail(session))
 
-    def watch(self, user, entry, channel, kind, worker, purpose="", media="", playback_range=None, position=None):
+    def watch(self, user, entry, channel, kind, worker, purpose="", media="", playback_range=None, position=None, address=None):
         token = str(uuid4())
         purpose = str(purpose or "").strip()[:128] or ("Live monitoring" if kind == "live" else "Recording review")
         self.active[token] = {"user": user, "entry": entry, "channel": channel,
@@ -856,7 +873,8 @@ class Explorer:
                               "playing_since": None, "played_seconds": 0,
                               "started_at": datetime.now(UTC).isoformat(), "purpose": purpose,
                               "media": str(media)[:100], "worker": worker,
-                              "playback_range": playback_range, "position": position.isoformat() if position else None}
+                              "playback_range": playback_range, "position": position.isoformat() if position else None,
+                              "address": address}
         self.audit(user, "watch_start", entry, channel, f"{kind} · {purpose}" + (f" · {media}" if media else "")
                    + (f" · Position {position.isoformat()}" if position else ""))
         from homeassistant.helpers.event import async_call_later
@@ -1172,6 +1190,7 @@ class ExplorerView(HomeAssistantView):
                             if not set(scopes.get(scope, [])).issubset(PERMISSIONS):
                                 raise ValueError("Invalid permission")
                 ex.data["policy"] = policy
+                ex.recheck_sessions()
                 from homeassistant.helpers.dispatcher import async_dispatcher_send
                 async_dispatcher_send(ex.hass, f"{DOMAIN}_access_policy_changed")
                 ex.audit(user, action, "", 0)
@@ -1389,7 +1408,8 @@ class ExplorerView(HomeAssistantView):
                         break
                 if not entity_id:
                     raise web.HTTPNotFound()
-                token = ex.watch(user, entry.entry_id, channel, "live", None, body.get("purpose"))
+                token = ex.watch(user, entry.entry_id, channel, "live", None, body.get("purpose"),
+                                 address=policy_address(request))
                 return web.json_response({"entity_id": entity_id, "token": token,
                                           "quality": stream_quality(selected_stream),
                                           "audio": bool(getattr(selected_stream, "audio", False)),
@@ -1408,7 +1428,8 @@ class ExplorerView(HomeAssistantView):
                 source = await device.async_stream_source(stream, channel)
                 worker = await ex.play(source, transcode=convert)
                 ex.audit(user, action, entry.entry_id, channel)
-                token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"))
+                token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"),
+                                 address=policy_address(request))
                 ex.active[token]["low_latency"] = body.get("lowLatency") is True
                 return web.json_response({"url": ex.stream_url(token), "token": token,
                                           "quality": stream_quality(stream), "audio": bool(getattr(stream, "audio", False)),
@@ -1483,7 +1504,7 @@ class ExplorerView(HomeAssistantView):
                         raise
                     media = f"{playback_from.isoformat()} – {end.isoformat()}"
                     token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"),
-                                     media, playback_range=(playback_from, end),
+                                     media, playback_range=(playback_from, end), address=policy_address(request),
                                      position=parse_time(body["eventTime"]) if body.get("eventTime") else playback_from)
                     return web.json_response({"url": ex.stream_url(token), "token": token,
                                               "playbackStart": playback_from.isoformat(),
@@ -1572,7 +1593,7 @@ class ExplorerView(HomeAssistantView):
                     payload["type"] = [body["type"]]
                 if body.get("background") is True:
                     token = ex.start_search(user, lambda: text_search(device, payload, similarity),
-                                            entry.entry_id, channel, channels, permission)
+                                            entry.entry_id, channel, channels, permission, address=policy_address(request))
                     return web.json_response({"status": "running", "token": token})
                 result = await text_search(device, payload, similarity)
             elif action == "search":
@@ -1593,7 +1614,8 @@ class ExplorerView(HomeAssistantView):
                            "rect": normalized_rect(body.get("rect", ref["target"]["rect"]))}}
                 if body.get("background") is True:
                     token = ex.start_search(user, lambda: picture_search(device, ref, channels, start, end, similarity),
-                                            entry.entry_id, channel, channels, permission, ref.get("target"), ref)
+                                            entry.entry_id, channel, channels, permission, ref.get("target"), ref,
+                                            address=policy_address(request))
                     return web.json_response({"status": "running", "token": token})
                 result = await picture_search(device, ref, channels, start, end, similarity)
             else:

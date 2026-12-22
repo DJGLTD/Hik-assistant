@@ -85,6 +85,34 @@ async def test_retained_event_images_require_playback(permissions, allowed):
         ex.audit.assert_not_called()
 
 
+def test_policy_change_revokes_only_sessions_without_remaining_access():
+    """Revocation also cancels searches with multiple camera scopes."""
+    user = SimpleNamespace(id="alice", is_admin=False)
+    admin = SimpleNamespace(id="admin", is_admin=True)
+    ex = explorer.Explorer.__new__(explorer.Explorer)
+    ex.data = {"policy": {"local_networks": ["192.168.1.0/24"], "users": {
+        "alice": {"rec:1": {"local": ["live", "acuseek"], "remote": ["live"]}},
+    }}}
+    ex.search_jobs = SimpleNamespace(jobs={
+        "allowed": {"user": user, "address": "192.168.1.5", "scopes": [("rec", 1, "acuseek")]},
+        "revoked": {"user": user, "address": "192.168.1.5", "entry": "rec", "channel": 1,
+                    "scopes": [("rec", 1, "acuseek"), ("rec", 2, "acuseek")]},
+    }, remove=Mock())
+    ex.active = {
+        "live": {"user": user, "entry": "rec", "channel": 1, "kind": "live", "address": None},
+        "playback": {"user": user, "entry": "rec", "channel": 1, "kind": "playback", "worker": "worker",
+                     "purpose": "Review"},
+        "admin": {"user": admin, "entry": "rec", "channel": 2, "kind": "live"},
+    }
+    ex.close_stream = Mock()
+    ex.audit = Mock()
+    ex.recheck_sessions()
+    ex.search_jobs.remove.assert_called_once_with("revoked")
+    ex.close_stream.assert_called_once_with("worker")
+    assert set(ex.active) == {"live", "admin"}
+    assert [call.args[1] for call in ex.audit.call_args_list] == ["search_revoked", "watch_revoked"]
+
+
 @pytest.mark.parametrize("header", ["Forwarded", "X-Forwarded-For", "x-real-ip", "X-Forwarded-Proto"])
 def test_forwarded_requests_never_receive_direct_network_permissions(header):
     policy = {"local_networks": ["192.168.1.0/24"], "users": {
@@ -1148,7 +1176,7 @@ async def test_native_live_requires_camera_permission_and_tracks_session(monkeyp
     user.is_admin = True
     response = await explorer.ExplorerView(ex).post(request)
     assert response.status == 200
-    ex.watch.assert_called_once_with(user, "nvr", 2, "live", None, None)
+    ex.watch.assert_called_once_with(user, "nvr", 2, "live", None, None, address="127.0.0.1")
 
 
 def test_closing_native_session_needs_no_hls_worker(hass):
