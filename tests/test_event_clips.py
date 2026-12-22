@@ -166,6 +166,24 @@ async def test_clip_range_response_requires_playback_permission():
     assert error.value.headers["Content-Range"] == "bytes */12"
 
 
+async def test_clip_selection_must_match_its_camera():
+    cache = event_clips.EventClips()
+    token = cache.put(b"\x00\x00\x00\x0cftypisom", "rec", 2)
+    ex = SimpleNamespace(clips=cache, data={"policy": {}}, audit=Mock())
+
+    class Request(dict):
+        remote = "192.0.2.1"
+        headers = {}
+        query = {"entry": "rec", "channel": "1"}
+
+    request = Request({explorer.KEY_HASS_USER: SimpleNamespace(id="admin", is_admin=True)})
+    with pytest.raises(web.HTTPNotFound):
+        await explorer.ExplorerClipView(ex).get(request, token)
+    ex.audit.assert_not_called()
+    request.query["channel"] = "2"
+    assert (await explorer.ExplorerClipView(ex).get(request, token)).status == 200
+
+
 @pytest.mark.parametrize(("audio", "audio_failure"), [(False, False), (True, False), (True, True)])
 async def test_capture_exports_decodable_video(monkeypatch, tmp_path, audio, audio_failure):
     """Exercise the export with synthetic footage and a mocked recorder."""

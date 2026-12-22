@@ -166,6 +166,9 @@ def setup_presence(hass, entry, device):
         path = "/hik-assistant?" + urlencode({"entry": entry.entry_id, "channel": channel or 0, "time": stamp})
         live_path = "/hik-assistant?" + urlencode({"entry": entry.entry_id, "channel": channel or 0, "view": "live"})
         playback_path = path + "&view=playback"
+        def alert_actions(event_path):
+            return [{"action": "URI", "title": "Play event", "uri": event_path},
+                    {"action": "URI", "title": "Live view", "uri": live_path}]
         try:
             event_time = dt_util.as_local(datetime.fromisoformat(stamp.replace("Z", "+00:00"))).strftime("%Y-%m-%d %H:%M:%S")
         except (TypeError, ValueError, AttributeError):
@@ -174,8 +177,7 @@ def setup_presence(hass, entry, device):
         data = {"group": group, "tag": tag,
                 **({"subtitle": event_time} if event_time else {}),
                 "url": playback_path, "clickAction": playback_path,
-                "actions": [{"action": "URI", "title": "Play event", "uri": playback_path},
-                            {"action": "URI", "title": "Live view", "uri": live_path}]}
+                "actions": alert_actions(playback_path)}
         explorer = hass.data.get(f"{entry.domain}_explorer") if camera and camera.streams else None
         needs_frame = False
         if event.data.get("snapshot"):
@@ -257,7 +259,10 @@ def setup_presence(hass, entry, device):
                     if clip and entry.options.get("notification_video", True):
                         token = explorer.clips.put(clip, entry.entry_id, channel, stamp)
                         video = "/api/hik_assistant/explorer/clip/" + token
+                        clip_path = playback_path + "&clip=" + token
                         await publish_update({"video": video,
+                                              "url": clip_path, "clickAction": clip_path,
+                                              "actions": alert_actions(clip_path),
                                               "attachment": {"url": video, "content-type": "mpeg4"}})
                 except Exception as err:
                     _LOGGER.debug("CCTV notification clip unavailable (%s)", type(err).__name__)

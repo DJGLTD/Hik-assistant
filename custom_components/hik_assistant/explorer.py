@@ -2187,6 +2187,10 @@ class ExplorerClipView(HomeAssistantView):
         if not ref:
             raise web.HTTPNotFound()
         clip, entry, channel, _, stamp = ref
+        selection = getattr(request, "query", {})
+        if (("entry" in selection or "channel" in selection)
+                and (selection.get("entry") != entry or selection.get("channel") != str(channel))):
+            raise web.HTTPNotFound()
         user = request[KEY_HASS_USER]
         if not permitted(ex.data["policy"], user, channel, "playback", policy_address(request), entry):
             raise web.HTTPForbidden()

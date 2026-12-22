@@ -13,6 +13,9 @@ ffmpeg="$("$python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_e
   -preset ultrafast -pix_fmt yuv420p -g 30 -sc_threshold 0 -f hls -hls_time 2 \
   -hls_list_size 0 -hls_segment_filename "$config/media/segment%03d.ts" "$config/media/live.m3u8"
 cp "$config/media/live.m3u8" "$config/media/play.m3u8"
+"$ffmpeg" -hide_banner -loglevel error -loop 1 -i "$config/media/scene.jpg" \
+  -vf "zoompan=z='1.0+0.0005*on':d=1:s=640x360:fps=15" -t 3 \
+  -c:v libx264 -preset ultrafast -pix_fmt yuv420p -movflags +faststart "$config/media/clip.mp4"
 cat > "$config/configuration.yaml" <<'YAML'
 frontend:
 recorder:

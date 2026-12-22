@@ -16,6 +16,8 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   async api(action, extra = {}, signal) {
+    // Fetch the player library while the recorder is preparing the stream.
+    if (action === "live" || action === "play") this.warmHls().catch(() => {});
     const response = await this._hass.fetchWithAuth("/api/hik_assistant/explorer", {
       method: "POST", signal, headers: {"Content-Type": "application/json"}, body: JSON.stringify({
       action, entry: this.entry?.value, channel: Number(this.channel?.value), purpose: this.purpose?.value || "",
@@ -27,6 +29,15 @@ class HikAssistantPanel extends HTMLElement {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Request failed (HTTP ${response.status}).`);
     return data;
+  }
+  warmHls() {
+    if (window.Hls) return Promise.resolve(window.Hls);
+    if (!this.hlsReady) {
+      this.hlsReady = import("/hik-assistant-static/media-loader.js")
+        .then(({loadHls}) => loadHls())
+        .catch(error => { this.hlsReady = null; throw error; });
+    }
+    return this.hlsReady;
   }
   el(tag, text, parent) {
     const node = document.createElement(tag);
@@ -445,6 +456,12 @@ class HikAssistantPanel extends HTMLElement {
     this.video.addEventListener("play", () => this.updatePlaybackControls());
     this.video.addEventListener("pause", () => this.updatePlaybackControls());
     this.video.addEventListener("ended", () => this.updatePlaybackControls());
+    const syncClipControls = () => {
+      if (!this.clipUrl) return;
+      this.setButtonIcon(this.pauseButton, this.video.paused || this.video.ended ? "Play" : "Pause");
+      this.setButtonIcon(this.audioButton, this.video.muted ? "Unmute" : "Mute");
+    };
+    for (const event of ["play", "pause", "ended", "volumechange"]) this.video.addEventListener(event, syncClipControls);
     this.stagePreview = this.el("img", undefined, this.stage); this.stagePreview.className = "stage-preview";
     this.stagePreview.alt = "Camera preview"; this.stagePreview.hidden = true;
     this.badge = this.el("span", "Connecting", this.stage); this.badge.className = "badge";
@@ -938,9 +955,13 @@ class HikAssistantPanel extends HTMLElement {
   refreshTiles() {
     if (document.hidden || this.grid.hidden) return;
     for (const tile of this.tiles || []) {
-      const rect = tile.tile.getBoundingClientRect();
-      if (rect.bottom >= -150 && rect.top <= window.innerHeight + 150 &&
-          (!tile.loadedAt || Date.now() - tile.loadedAt >= 3600000)) this.queueTile(tile);
+      // Reuse visibility observations to avoid forcing layout on every tile.
+      let near = tile.nearViewport;
+      if (near === undefined) {
+        const rect = tile.tile.getBoundingClientRect();
+        near = rect.bottom >= -150 && rect.top <= window.innerHeight + 150;
+      }
+      if (near && (!tile.loadedAt || Date.now() - tile.loadedAt >= 3600000)) this.queueTile(tile);
     }
   }
   queueTile(tile) {
@@ -1424,7 +1445,7 @@ class HikAssistantPanel extends HTMLElement {
     const span = this.timelineWindow || 3600, value = Number(this.timelineSlider.value);
     const left = this.timelineLeft = value - span / 2;
     const cached = this.timelineLayerCache;
-    if (this.timelineDragging && cached && cached.span === span &&
+    if (cached && cached.span === span &&
         cached.start === this.timelineStart && cached.events === this.timelineEvents &&
         cached.items === this.timelineItems && cached.width === this.timelineWidth &&
         Math.abs(left - cached.left) <= span * 0.3) {
@@ -1438,8 +1459,8 @@ class HikAssistantPanel extends HTMLElement {
     content.replaceChildren(bar);
     this.timelineLayerCache = {layer:bar, span, left, start:this.timelineStart,
       events:this.timelineEvents, items:this.timelineItems, width:this.timelineWidth};
-    // Keep extra content on either side while dragging so frames only move the layer.
-    const padding = this.timelineDragging ? span * 0.35 : 0;
+    // Keep a margin during playback and dragging to reuse the rendered layer.
+    const padding = span * 0.35;
     const renderLeft = left - padding, renderRight = left + span + padding;
     const position = seconds => (seconds - left) / span * 100;
     const tickCount = Math.max(2, Math.min(8, Math.floor((this.timelineWidth || 600) / 80)));
@@ -2249,8 +2270,9 @@ class HikAssistantPanel extends HTMLElement {
         const moment = new Date(params.get("time"));
         if (isNaN(moment)) throw new Error("Invalid event timestamp.");
         if (params.get("view") === "playback") {
-          await this.reviewPlate(moment.toISOString(), this.entry.value, Number(this.channel.value),
-            {current, retryRecent:true});
+          const openedClip = params.has("clip") && await this.openNotificationClip(params.get("clip"), current);
+          if (!openedClip && current()) await this.reviewPlate(moment.toISOString(), this.entry.value,
+            Number(this.channel.value), {current, retryRecent:true});
         } else {
           const local = d => new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,19);
           this.start.value = local(new Date(moment.getTime() - 15000));
@@ -2260,10 +2282,45 @@ class HikAssistantPanel extends HTMLElement {
       }
       if (current()) this.lastNotificationLink = href;
     } catch (error) {
+      if (error.name === "AbortError") return;
       if (current()) this.notificationRetry.hidden = false;
       throw error;
     } finally {
       if (this.pendingNotificationLink === href) this.pendingNotificationLink = null;
+    }
+  }
+  async openNotificationClip(token, current) {
+    // Clip URLs are always constructed locally and require the signed-in user's access.
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)) return false;
+    await this.endWatch();
+    const attempt = this.liveAttempt;
+    const cancelled = () => !current() || attempt !== this.liveAttempt;
+    try {
+      const query = new URLSearchParams({entry:this.entry.value, channel:this.channel.value});
+      const response = await this._hass.fetchWithAuth("/api/hik_assistant/explorer/clip/" + token + "?" + query);
+      if (cancelled()) throw new DOMException("Navigation changed", "AbortError");
+      if (!response.ok) return false;
+      const blob = await response.blob();
+      if (cancelled()) throw new DOMException("Navigation changed", "AbortError");
+      this.showViewer("clip");
+      this.viewCamera = {entry:this.entry.value, channel:Number(this.channel.value)};
+      this.timelinePanel.hidden = true;
+      if (this.stagePreview) this.stagePreview.hidden = true;
+      this.clipUrl = URL.createObjectURL(blob);
+      this.video.hidden = false;
+      this.video.controls = true;
+      this.video.muted = true;
+      this.streamAudio = undefined;
+      this.setButtonIcon(this.audioButton, "Unmute");
+      this.setButtonIcon(this.pauseButton, "Play");
+      this.video.src = this.clipUrl;
+      this.badge.textContent = "● Event clip";
+      this.stopViewing.hidden = false;
+      this.video.play()?.catch(() => {});
+      return true;
+    } catch (_) {
+      if (cancelled()) throw new DOMException("Navigation changed", "AbortError");
+      return false;
     }
   }
   async reviewPlate(time, entry, channel, {current = () => true, retryRecent = false} = {}) {
@@ -2745,12 +2802,7 @@ class HikAssistantPanel extends HTMLElement {
     if (!forceHls && (customElements.get("hik-assistant-realtime") || window.loadCardHelpers) &&
         this._hass?.connection && window.RTCPeerConnection) {
       try {
-        if (!customElements.get("hik-assistant-realtime") && !customElements.get("ha-camera-stream")) {
-          const helpers = await window.loadCardHelpers();
-          helpers.createCardElement({type:"picture-entity", entity:"camera.placeholder", camera_view:"live"});
-          await Promise.race([customElements.whenDefined("ha-camera-stream"),
-            new Promise((_, reject) => setTimeout(() => reject(new Error("Player unavailable")), 5000))]);
-        }
+        await this.ensureNativePlayer();
         if (attempt !== this.liveAttempt) return;
         const session = await this.api("native_live", selection);
         token = session.token;
@@ -2806,7 +2858,7 @@ class HikAssistantPanel extends HTMLElement {
         if (camera?.permissions.includes("ptz")) this.setupPtz(selection.entry, Number(selection.channel)).catch(() => {});
         return;
       } catch (_) {
-        if (token && this.token !== token) await this.api("watch_end", {token}).catch(() => {});
+        if (token && this.token !== token) this.api("watch_end", {token}).catch(() => {});
       }
     }
     if (attempt !== this.liveAttempt) return;
@@ -2836,6 +2888,21 @@ class HikAssistantPanel extends HTMLElement {
       }
     }
     throw new Error("Live video could not start. " + (lastError?.message || "Check the recorder stream configuration."));
+  }
+  ensureNativePlayer() {
+    if (customElements.get("hik-assistant-realtime") || customElements.get("ha-camera-stream")) return Promise.resolve();
+    if (!this.nativePlayerReady) {
+      this.nativePlayerReady = (async () => {
+        const helpers = await window.loadCardHelpers();
+        helpers.createCardElement({type:"picture-entity", entity:"camera.placeholder", camera_view:"live"});
+        let timer;
+        try {
+          await Promise.race([customElements.whenDefined("ha-camera-stream"),
+            new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Player unavailable")), 5000); })]);
+        } finally { clearTimeout(timer); }
+      })().catch(error => { this.nativePlayerReady = null; throw error; });
+    }
+    return this.nativePlayerReady;
   }
   cameraCapabilities(entity) {
     const connection = this._hass.connection;
@@ -2871,6 +2938,13 @@ class HikAssistantPanel extends HTMLElement {
       this.video.hidden = false;
       this.video.onplaying = this.video.onpause = this.video.onended = this.video.ontimeupdate = null;
       this.video.pause();
+      if (this.clipUrl) {
+        this.video.controls = false;
+        this.video.removeAttribute("src");
+        this.video.load();
+        URL.revokeObjectURL(this.clipUrl);
+        this.clipUrl = null;
+      }
     }
     if (this.hls) { this.hls.destroy(); this.hls = null; }
     if (this.stopViewing) this.stopViewing.hidden = true;
@@ -2952,8 +3026,7 @@ class HikAssistantPanel extends HTMLElement {
     if (this.hls) this.hls.destroy();
     if (!window.Hls) {
       try {
-        const {loadHls} = await import("/hik-assistant-static/media-loader.js");
-        await loadHls();
+        await this.warmHls();
       } catch (error) { if (this.token === token) await this.endWatch(); throw error; }
     }
     if (this.token !== token) return;

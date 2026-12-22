@@ -2,6 +2,33 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("notification clips open directly and expired clips fall back to recordings", async ({page}) => {
+  await configureFixture(page);
+  const token = "12345678-1234-1234-1234-123456789abc";
+  const time = new Date().toISOString();
+  let expired = false, recordings = 0;
+  await page.route("**/api/hik_assistant/explorer/clip/**", route => expired
+    ? route.fulfill({status:404}) : route.fetch({url:"http://127.0.0.1:8124/api/hik_assistant/stream/clip.mp4"})
+      .then(response => route.fulfill({response})));
+  await page.route("**/api/hik_assistant/explorer", route => {
+    if (route.request().postDataJSON()?.action === "recordings") recordings++;
+    return route.continue();
+  });
+  const url = "/hik-assistant?" + new URLSearchParams({
+    entry:"recorder", channel:"1", time, view:"playback", clip:token
+  });
+  await page.goto(url);
+  await expect(page.locator(".viewer .badge")).toHaveText("● Event clip");
+  await expect(page.locator(".stage video")).toHaveAttribute("src", /^blob:/);
+  await expect.poll(() => page.locator(".stage video").evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
+  await expect(page.getByRole("button", {name:"Live view", exact:true})).toBeVisible();
+  expect(recordings).toBe(0);
+  await page.getByRole("button", {name:"‹ Cameras"}).click();
+  expired = true;
+  await page.reload();
+  await expect.poll(() => recordings).toBeGreaterThan(0);
+});
+
 test("ANPR searches cameras independently and scopes review marks", async ({page}) => {
   await openPanel(page);
   const writes = [];
@@ -242,10 +269,18 @@ test("dashboard defers settings and reuses timeline layers while dragging", asyn
     const transformed = !!layer.style.transform;
     p.timelineDragging = false;
     p.timelineLayerCache = null;
-    return {reused, transformed, elapsed, markers};
+    p.timelineSlider.value = 43200;
+    p.renderTimeline();
+    const playbackLayer = p.timelineLayerCache.layer;
+    p.timelineSlider.value = 43201;
+    p.renderTimeline();
+    const playbackReused = playbackLayer === p.timelineLayerCache.layer && !!playbackLayer.style.transform;
+    p.timelineLayerCache = null;
+    return {reused, transformed, playbackReused, elapsed, markers};
   });
   expect(result.reused).toBe(true);
   expect(result.transformed).toBe(true);
+  expect(result.playbackReused).toBe(true);
   expect(result.markers).toBeLessThan(1000);
   await page.getByRole("button", {name:"Settings", exact:true}).click();
   await expect(page.getByRole("button", {name:"Load settings and activity"})).toBeVisible();

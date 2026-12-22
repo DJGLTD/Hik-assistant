@@ -338,6 +338,10 @@ async def test_optional_video_attachment(available, enabled):
         assert initial["tag"] == payload["tag"]
         assert "video" not in initial
         assert payload["video"].endswith("/clip-token")
+        assert payload["url"].endswith("&view=playback&clip=clip-token")
+        assert payload["clickAction"] == payload["url"]
+        assert payload["actions"][0]["uri"] == payload["url"]
+        assert payload["actions"][1] == initial["actions"][1]
         assert payload["attachment"]["content-type"] == "mpeg4"
         assert payload["alert_once"] is True
     else:

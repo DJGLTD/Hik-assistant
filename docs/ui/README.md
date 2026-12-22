@@ -107,6 +107,10 @@ For legacy entries with native camera entities enabled, Home Assistant Repairs o
 
 The activity view shows the last playback position reported by the panel. Playback starts and buffered seeks record the selected time in the audit history. Position reports are approximate and update with the viewing heartbeat.
 
+Playback and dragging reuse the timeline layer while the selected time remains within its padded range. The layer is rebuilt when the range, data or viewport changes. Preview refreshes use existing visibility observations where available. Live relay and playback requests load the shared HLS library concurrently with recorder startup. Native player initialization is shared across camera switches.
+
+Notification playback opens an available prepared clip directly after checking access. Expired or unavailable clips fall back to recorder playback. Native notification expansion and attachment behavior depend on the Companion platform and require physical-device validation.
+
 Camera navigation cancels pending preview requests when the grid is hidden or a tile leaves the viewport. Returning to the grid reuses loaded previews and resumes visible requests. Stream sessions are released in the background so recorder cleanup does not delay navigation or the next player. Native camera players receive a state update only when their entity state changes.
 
 Concurrent camera-history requests share the recorder's first event page for up to three seconds. Each response still receives its own permission-scoped image references. Camera navigation cancels obsolete history requests and offscreen event rows defer layout and painting. The panel and camera cards share one HLS library load when several players start together.

@@ -62,7 +62,7 @@ class Stream(HomeAssistantView):
     name = "api:hik_ui_fixture:stream"
 
     async def get(self, request, name):
-        if Path(name).name != name or not name.endswith((".m3u8", ".ts")):
+        if Path(name).name != name or not name.endswith((".m3u8", ".ts", ".mp4")):
             raise web.HTTPNotFound()
         return web.FileResponse(request.app["hass"].config.path("media", name))
 
