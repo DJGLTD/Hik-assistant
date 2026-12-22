@@ -777,7 +777,7 @@ class Explorer:
         self.recorded_previews = RecordedPreviews(hass)
         self.snapshots = EventSnapshots(Store(hass, 1, f"{DOMAIN}.event_snapshots"))
         from .event_clips import EventClips
-        self.clips = EventClips()
+        self.clips = EventClips(Store(hass, 1, f"{DOMAIN}.event_clips"))
         self.live_previews = {}
         self.live_preview_locks = {}
         self.plate_locks = {}
@@ -888,6 +888,7 @@ class Explorer:
     async def load(self):
         self.data = await self.store.async_load() or {"policy": {}, "marks": {}, "audit": []}
         await self.snapshots.load()
+        await self.clips.load()
         self.data.setdefault("plates", [])
         self.data.setdefault("access_links", [])
 
@@ -2313,6 +2314,7 @@ async def setup_explorer(hass):
     @callback
     def clean_snapshots(_now):
         ex.snapshots.cleanup()
+        ex.clips.cleanup()
 
     async_track_time_interval(hass, clean_snapshots, timedelta(hours=1))
     from .access_events import AccessFrames

@@ -15,7 +15,7 @@ from custom_components.hik_assistant import event_clips, explorer
 
 async def test_clips_expire_and_are_bounded(monkeypatch):
     now = [100]
-    monkeypatch.setattr(event_clips, "monotonic", lambda: now[0])
+    monkeypatch.setattr(event_clips, "time", lambda: now[0])
     monkeypatch.setattr(event_clips, "MAX_TOTAL", 24)
     cache = event_clips.EventClips()
     clip = b"\x00\x00\x00\x0cftypisom"
@@ -29,6 +29,28 @@ async def test_clips_expire_and_are_bounded(monkeypatch):
     assert cache.get(third) is None
     with pytest.raises(ValueError):
         cache.put(b"invalid", "entry", 1)
+
+
+async def test_clips_survive_restart_and_discard_invalid_records(monkeypatch):
+    now = [100]
+    monkeypatch.setattr(event_clips, "time", lambda: now[0])
+    stored = {}
+
+    def save(serializer, _delay):
+        stored.update(serializer())
+
+    store = SimpleNamespace(async_delay_save=save, async_load=AsyncMock(side_effect=lambda: stored))
+    cache = event_clips.EventClips(store)
+    clip = b"\x00\x00\x00\x0cftypisom"
+    token = cache.put(clip, "entry", 2)
+    stored["entries"]["invalid"] = {"clip": "bad"}
+    restored = event_clips.EventClips(store)
+    await restored.load()
+    assert restored.get(token)[:3] == (clip, "entry", 2)
+    assert "invalid" not in stored["entries"]
+    now[0] += event_clips.RETENTION
+    assert restored.get(token) is None
+    assert stored["entries"] == {}
 
 
 @pytest.mark.parametrize("permission", ["live", "playback"])

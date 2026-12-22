@@ -1,29 +1,77 @@
 """Short, access-controlled recording clips for companion notifications."""
 
 import asyncio
+import base64
+import binascii
 from collections import OrderedDict
 from contextlib import suppress
 from datetime import timedelta
 from pathlib import Path
 import tempfile
-from time import monotonic
-from uuid import uuid4
+from time import time
+from uuid import UUID, uuid4
 
 MAX_CLIP = 8 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
 MAX_ITEMS = 64
-RETENTION = 3600
+RETENTION = 48 * 3600
 
 
 class EventClips:
     """Bound memory use and concurrent recording exports."""
 
-    def __init__(self):
+    def __init__(self, store=None):
         self.entries = OrderedDict()
         self.exports = asyncio.Semaphore(2)
+        self.store = store
+
+    def _save(self):
+        if self.store:
+            def serialize():
+                return {"entries": {token: {"clip": base64.b64encode(clip).decode("ascii"),
+                        "entry": entry, "channel": channel, "expires": expires}
+                        for token, (clip, entry, channel, expires) in self.entries.items()}}
+            self.store.async_delay_save(serialize, 1)
+
+    async def load(self):
+        """Restore bounded, unexpired clips after a Home Assistant restart."""
+        if not self.store:
+            return
+        data = await self.store.async_load() or {}
+        if not isinstance(data, dict):
+            return
+        records = data.get("entries", {})
+        if not isinstance(records, dict):
+            return
+        now = time()
+        for token, record in list(records.items())[-MAX_ITEMS:]:
+            try:
+                if not isinstance(token, str) or not isinstance(record, dict):
+                    continue
+                UUID(token)
+                encoded, entry, channel, expires = (record[k] for k in ("clip", "entry", "channel", "expires"))
+                if (not isinstance(encoded, str) or len(encoded) > (MAX_CLIP + 2) // 3 * 4
+                        or not isinstance(entry, str) or type(channel) is not int
+                        or not isinstance(expires, (int, float)) or not now < expires <= now + RETENTION):
+                    continue
+                clip = base64.b64decode(encoded, validate=True)
+                if len(clip) <= MAX_CLIP and clip[4:8] == b"ftyp":
+                    self.entries[token] = (clip, entry, channel, expires)
+                    self._prune()
+            except (ValueError, TypeError, KeyError, binascii.Error):
+                continue
+        if len(self.entries) != len(records):
+            self._save()
+
+    def cleanup(self):
+        """Remove expired clips and persist any changes."""
+        count = len(self.entries)
+        self._prune()
+        if count != len(self.entries):
+            self._save()
 
     def _prune(self):
-        now = monotonic()
+        now = time()
         for token, (_, _, _, expires) in list(self.entries.items()):
             if expires <= now:
                 del self.entries[token]
@@ -35,12 +83,13 @@ class EventClips:
         if len(clip) > MAX_CLIP or clip[4:8] != b"ftyp":
             raise ValueError("Invalid event clip")
         token = str(uuid4())
-        self.entries[token] = (clip, entry, int(channel), monotonic() + RETENTION)
+        self.entries[token] = (clip, entry, int(channel), time() + RETENTION)
         self._prune()
+        self._save()
         return token
 
     def get(self, token):
-        self._prune()
+        self.cleanup()
         return self.entries.get(token)
 
     async def capture(self, hass, device, channel, stamp):
