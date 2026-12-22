@@ -437,6 +437,32 @@ async def test_text_search_collects_multiple_pages(monkeypatch):
     assert request.await_args_list[2].args[2]["searchResultPosition"] == 101
 
 
+async def test_text_search_refetches_missing_first_page(monkeypatch):
+    """Completion metadata can arrive before the recorder exposes its first page."""
+    request = AsyncMock(side_effect=[
+        {"taskID": "task"},
+        {"runStatus": "completed", "totalMatches": 2},
+        {"matchResults": [{"channelID": 1}, {"channelID": 2}]},
+        {},
+    ])
+    monkeypatch.setattr(explorer, "json_request", request)
+    result = await explorer.text_search(object(), {"text": "person"}, 80)
+    assert result["matchResults"] == [{"channelID": 1}, {"channelID": 2}]
+    assert not result.get("resultsIncomplete")
+    assert request.await_args_list[2].args[2]["searchResultPosition"] == 1
+    assert request.await_args_list[2].args[2]["similarity"] == 80
+    assert request.await_args_list[-1].args[1] == "ContentMgmt/DeleteAsynSearchByTextTask"
+
+
+async def test_text_search_reports_unavailable_first_page(monkeypatch):
+    request = AsyncMock(side_effect=[{"taskID": "task"},
+        {"runStatus": "completed", "totalMatches": 3, "matchResults": []}, {"matchResults": []}, {}])
+    monkeypatch.setattr(explorer, "json_request", request)
+    result = await explorer.text_search(object(), {"text": "person"})
+    assert result["resultsIncomplete"] is True
+    assert result["matchResults"] == []
+
+
 @pytest.mark.parametrize("total,limited", [(5000, False), (5001, True)])
 async def test_text_search_reports_result_limit(monkeypatch, total, limited):
     request = AsyncMock(side_effect=[{"taskID": "task"},

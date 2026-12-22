@@ -2278,6 +2278,13 @@ async def text_search(device, payload, similarity=60):
                 if str(result.get("runStatus", "")).lower() in ("failed", "error", "cancelled", "canceled"):
                     raise DeviceSearchError("Recorder stopped the AcuSeek task. Check the NVR's search status.")
                 if result.get("runStatus") == "completed" or result.get("progress") == 100:
+                    # Some recorders report completion before exposing the first result page.
+                    # Fetch it once more at position 1 before declaring the search incomplete.
+                    if not result.get("matchResults") and int(result.get("totalMatches", 0)) > 0:
+                        first_page = await json_request(device, "ContentMgmt/SearchTextTaskStatus",
+                            {"taskID": task_id, "searchResultPosition": 1,
+                             "maxResults": 100, "similarity": similarity})
+                        result["matchResults"] = first_page.get("matchResults") or []
                     if result.get("matchResults") is None:
                         result["matchResults"] = []
                     result["resultLimitReached"] = int(result.get("totalMatches", 0)) > SEARCH_RESULT_LIMIT
