@@ -16,6 +16,8 @@ Playback controls share one row with 10-second back and forward buttons, play/pa
 
 The dashboard builds administrator settings on first opening. During timeline dragging, a cached layer moves with the pointer and is rebuilt as the visible range changes. Dense event markers of the same type within 12 screen pixels are grouped, with the event count shown in the marker label. Zoom in to separate events.
 
+Timeline event pages load progressively while the timeline remains open. The recording track remains usable during loading. Failed later pages can be retried without repeating the recording search. Timeline requests return marker metadata without generating image previews.
+
 In a local desktop Chromium fixture with 10,000 synthetic events, 30 synchronous cached updates took about 0.3 ms versus 35.7 ms with forced layer rebuilds. This excludes browser painting, network and recorder latency.
 
 Camera previews load near the viewport with up to four concurrent browser requests. The recorder refreshes cached previews in the background with two concurrent captures. Existing previews remain available during refresh and retain their capture timestamps. Timeline recordings appear as soon as the recording search returns, with event layers loaded independently. A time index limits marker rendering to the visible range and cached formatters reduce work during scrubbing.

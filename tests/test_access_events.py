@@ -257,9 +257,11 @@ async def test_automatic_viewer_updates_require_matching_session(hass, monkeypat
 
     class Request(dict):
         remote = "127.0.0.1"
+        markers = False
 
         async def json(self):
-            return {"action": self.action, "entry": "nvr", "channel": 2, "token": self.token}
+            return {"action": self.action, "entry": "nvr", "channel": 2, "token": self.token,
+                    "markersOnly": self.markers}
 
     request = Request({explorer.KEY_HASS_USER: user})
     request.action, request.token = "access_revision", "wrong"
@@ -273,3 +275,12 @@ async def test_automatic_viewer_updates_require_matching_session(hass, monkeypat
     response = await view.post(request)
     assert json.loads(response.text)["result"] == []
     ex.audit.assert_not_called()
+    ex.attach_images.reset_mock()
+    ex.attach_recorded_previews.reset_mock()
+    ex.cached_events.return_value = [{"time": "2026-01-01T12:00:00Z", "type": "peopleDetection",
+                                      "image": {"filePath": "/private"}}]
+    request.markers = True
+    response = await view.post(request)
+    assert json.loads(response.text)["result"] == [{"time": "2026-01-01T12:00:00Z", "type": "peopleDetection"}]
+    ex.attach_images.assert_not_called()
+    ex.attach_recorded_previews.assert_not_called()

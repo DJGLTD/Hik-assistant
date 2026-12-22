@@ -543,6 +543,9 @@ class HikAssistantPanel extends HTMLElement {
       ["Person detected","#c59cff"],["Vehicle detected","#ffc45c"]]) {
       const label = this.el("span", name, legend); label.style.setProperty("--event-color", color);
     }
+    this.timelineEventStatus = this.el("div", undefined, this.timelinePanel);
+    this.timelineEventStatus.setAttribute("role", "status");
+    this.timelineEventStatus.hidden = true;
     this.timelineLabel = this.el("p", "", this.timelinePanel);
     this.timelineSlider.oninput = () => this.updateTimelineLabel();
     const timelineActions = this.el("div", undefined, this.timelinePanel); timelineActions.className = "timeline-actions";
@@ -1174,6 +1177,7 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   async closeViewer() {
+    this.timelineGeneration = (this.timelineGeneration || 0) + 1;
     if (this.immersiveTarget === this.viewer) this.exitImmersive();
     this.cancelTimelineSeek();
     clearInterval(this.accessEventTimer);
@@ -1192,18 +1196,21 @@ class HikAssistantPanel extends HTMLElement {
     if (isNaN(start)) throw new Error("Select a valid date.");
     const end = new Date(start.getTime() + 86400000);
     const generation = this.timelineGeneration = (this.timelineGeneration || 0) + 1;
-    const current = () => generation === this.timelineGeneration && this.isConnected &&
+    const current = () => generation === this.timelineGeneration && this.isConnected && !this.timelinePanel.hidden &&
       this.entry.value === entry && Number(this.channel.value) === channel &&
       this.timelineDate.value === `${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,"0")}-${String(start.getDate()).padStart(2,"0")}`;
     this.timelineStart = start.getTime();
     this.timelineItems = [];
     this.timelineEvents = [];
+    this.timelineEventStatus.replaceChildren();
+    this.timelineEventStatus.hidden = true;
     this.timelineAccess.replaceChildren();
     // Load secondary layers independently so the recording track can appear immediately.
     const accessRequest = this.api("access_events", {entry, channel, start:start.toISOString(), end:end.toISOString()}).catch(() => null);
     const camera = this.devices?.find(d => d.id === entry)?.cameras.find(c => c.id === channel);
     const eventsRequest = camera?.permissions.includes("playback")
-      ? this.api("viewer_events", {entry, channel, start:start.toISOString(), end:end.toISOString()}).catch(() => null)
+      ? this.api("viewer_events", {entry, channel, start:start.toISOString(), end:end.toISOString(),
+          markersOnly:true, page:{offset:0}}).catch(() => null)
       : Promise.resolve(null);
     const data = await this.api("recordings", {start:start.toISOString(), end:end.toISOString()});
     if (!current()) return;
@@ -1253,11 +1260,57 @@ class HikAssistantPanel extends HTMLElement {
     }
     }), eventsRequest.then(events => {
       if (!current()) return;
-      if (events) {
-        cameraMarkers = (events.result || []).map(event => ({...event,
-          category:event.source === "AK Access Control" ? "access" : /intrusion/i.test(event.type || "") ? "intrusion" :
-            /vehicle|car|motor/i.test(event.type || "") ? "vehicle" : /person|human/i.test(event.type || "") ? "person" : null}));
-        updateMarkers();
+      if (!camera?.permissions.includes("playback")) return;
+      const append = page => {
+        for (const event of page.result || []) {
+          const type = event.type || "";
+          const category = event.source === "AK Access Control" ? "access" :
+            /intrusion|fieldDetection/i.test(type) ? "intrusion" :
+            /vehicle|car|motor/i.test(type) ? "vehicle" : /person|human|people/i.test(type) ? "person" : null;
+          if (category) cameraMarkers.push({...event, category});
+        }
+      };
+      const loadMore = async cursor => {
+        let lastPaint = performance.now();
+        while (cursor && current()) {
+          try {
+            const page = await this.api("viewer_events", {entry, channel, start:start.toISOString(),
+              end:end.toISOString(), markersOnly:true, page:cursor});
+            if (!current()) return;
+            if (page.nextPage && page.nextPage.offset <= cursor.offset) throw new Error("Invalid event page");
+            append(page);
+            cursor = page.nextPage;
+            if (!cursor || performance.now() - lastPaint > 250) {
+              updateMarkers();
+              lastPaint = performance.now();
+            }
+          } catch (_) {
+            if (!current()) return;
+            updateMarkers();
+            this.timelineEventStatus.hidden = false;
+            this.timelineEventStatus.replaceChildren();
+            this.el("span", "Some timeline events could not be loaded. ", this.timelineEventStatus);
+            this.button(this.timelineEventStatus, "Retry timeline events", () => {
+              this.timelineEventStatus.hidden = true;
+              return loadMore(cursor);
+            });
+            return;
+          }
+        }
+        if (current()) this.timelineEventStatus.hidden = true;
+      };
+      if (!events) {
+        this.timelineEventStatus.hidden = false;
+        this.el("span", "Timeline events unavailable. ", this.timelineEventStatus);
+        this.button(this.timelineEventStatus, "Retry timeline events", () => this.loadTimeline());
+        return;
+      }
+      append(events);
+      updateMarkers();
+      if (events.nextPage) {
+        this.timelineEventStatus.hidden = false;
+        this.timelineEventStatus.textContent = "Loading additional timeline events…";
+        void loadMore(events.nextPage);
       }
     })]);
   }

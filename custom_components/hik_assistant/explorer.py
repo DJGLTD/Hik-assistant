@@ -1841,8 +1841,13 @@ class ExplorerView(HomeAssistantView):
                         if not linked:
                             raise
                         _LOGGER.debug("Recorder event search unavailable (%s)", type(err).__name__)
-                    ex.attach_images(result, user, entry.entry_id, channel, permission, require_playback=True)
-                    ex.attach_recorded_previews(result, user, entry.entry_id, channel, permission)
+                    if action == "viewer_events" and body.get("markersOnly") is True:
+                        # Timeline markers need no image references or preview tokens.
+                        result = [{key: event[key] for key in ("time", "type", "source", "accessEventId")
+                                   if key in event} for event in result]
+                    else:
+                        ex.attach_images(result, user, entry.entry_id, channel, permission, require_playback=True)
+                        ex.attach_recorded_previews(result, user, entry.entry_id, channel, permission)
                 for event in linked if not (body.get("page") or {}).get("offset") else []:
                     result.append({"time": event["time"], "type": event["type"], "accessEventId": event["id"],
                                    "source": "AK Access Control", "deviceName": event["device_name"]})

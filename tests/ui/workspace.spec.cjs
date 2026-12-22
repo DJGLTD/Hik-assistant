@@ -2,6 +2,31 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("timeline loads subsequent event pages and retries failures", async ({page}) => {
+  await openPanel(page);
+  await page.getByRole("button", {name:"View North entrance live"}).click();
+  await page.locator(".toolbar").getByRole("button", {name:"Playback", exact:true}).click();
+  const panel = page.locator("hik-assistant-panel");
+  await expect.poll(() => panel.evaluate(p => p.timelineItems.length)).toBeGreaterThan(0);
+  await panel.evaluate(p => {
+    const original = p.api.bind(p);
+    let failed = false;
+    p.api = (action, data) => {
+      if (action !== "viewer_events") return original(action, data);
+      const start = Date.parse(data.start);
+      if (!data.page.offset) return Promise.resolve({result:[{time:new Date(start+1000).toISOString(),
+        type:"peopleDetection"}], nextPage:{id:"fixture",offset:100}});
+      if (!failed) { failed = true; return Promise.reject(new Error("fixture failure")); }
+      return Promise.resolve({result:[{time:new Date(start+2000).toISOString(),type:"fieldDetection"}]});
+    };
+    void p.loadTimeline();
+  });
+  await page.getByRole("button", {name:"Retry timeline events"}).click();
+  await expect.poll(() => panel.evaluate(p => p.timelineEvents.map(e => e.category).sort()))
+    .toEqual(["intrusion", "person"]);
+  await expect(page.getByRole("button", {name:"Retry timeline events"})).toBeHidden();
+});
+
 test("hidden grids cancel previews and release their request slots", async ({page}) => {
   await configureFixture(page);
   await page.goto("/hik-assistant");
