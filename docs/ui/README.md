@@ -44,6 +44,8 @@ Activity history reads only the requested slice when unfiltered. Filtered search
 
 Recent events are inserted at the top without sorting or reconciling the retained history when their timestamps permit it. Event polling pauses while the page is hidden and refreshes on return. Multi-camera state updates are coalesced per animation frame. Native live sessions and player loading start in parallel, with capability checks running as soon as the session opens.
 
+Incoming camera alerts refresh the open camera's history after a short delay. Bursts share one refresh, with at least three seconds between alert-triggered requests. The periodic refresh remains available when alerts are missed or recorder indexing is delayed.
+
 In one isolated desktop Chromium run with 1,000 synthetic history rows, inserting one new event took 0.2 ms of synchronous work. A subsequent full history reconciliation took 0.8 ms. These figures exclude painting, network and recorder time and are not device latency measurements.
 
 AcuSeek status shows the requesting user's latest search outcome per camera. The outcome is kept in memory until the integration restarts or the bounded cache evicts it. Search descriptions are excluded from this status cache. An engine reporting that it is analyzing does not establish that its search model is available.

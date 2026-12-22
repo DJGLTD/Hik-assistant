@@ -748,6 +748,10 @@ class HikAssistantPanel extends HTMLElement {
     }, "hik_assistant_plate_detected").then(unsubscribe => {
       if (this.isConnected) this.unsubscribePlates = unsubscribe; else unsubscribe();
     }).catch(() => {});
+    this._hass.connection.subscribeEvents(event => this.queueViewerEventRefresh(event.data),
+      "hik_assistant_event").then(unsubscribe => {
+      if (this.isConnected) this.unsubscribeCameraEvents = unsubscribe; else unsubscribe();
+    }).catch(() => {});
     await this.run(async () => {
       const {data:info, error} = await devicesRequest;
       if (error) throw error;
@@ -1339,6 +1343,8 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   async closeViewer() {
+    clearTimeout(this.viewerEventRefreshTimer);
+    this.viewerEventRefreshTimer = null;
     clearTimeout(this.viewerHistoryStartTimer);
     this.startViewerHistory = null;
     this.cancelViewerHistoryRequest();
@@ -1809,6 +1815,23 @@ class HikAssistantPanel extends HTMLElement {
   cancelViewerHistoryRequest() {
     this.viewerHistoryRequest?.controller.abort();
     this.viewerHistoryRequest = null;
+  }
+  queueViewerEventRefresh(event) {
+    // Coalesce bursts of motion alerts into one history request. The periodic
+    // refresh remains a fallback for missed alerts and linked access events.
+    if (!event || !this.isConnected || document.hidden || this.viewer?.hidden || !this.token ||
+        !this.viewerHistory || event.entry_id !== this.entry.value ||
+        Number(event.channel_id) !== Number(this.channel.value) || this.viewerEventRefreshTimer) return;
+    const wait = Math.max(500, 3000 - (Date.now() - (this.lastViewerEventRefresh || 0)));
+    this.viewerEventRefreshTimer = setTimeout(() => {
+      this.viewerEventRefreshTimer = null;
+      if (!this.isConnected || document.hidden || this.viewer.hidden || !this.token ||
+          !this.viewerHistory || event.entry_id !== this.entry.value ||
+          Number(event.channel_id) !== Number(this.channel.value)) return;
+      if (this.viewerHistoryRequest) { this.queueViewerEventRefresh(event); return; }
+      this.lastViewerEventRefresh = Date.now();
+      this.loadViewerEvents(this.entry.value, Number(this.channel.value), true).catch(() => {});
+    }, wait);
   }
   loadViewerEvents(entry, channel, automatic = false) {
     const pending = this.viewerHistoryRequest;
@@ -3886,6 +3909,8 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    clearTimeout(this.viewerEventRefreshTimer);
+    this.viewerEventRefreshTimer = null;
     this.stopPlateLive();
     clearTimeout(this.viewerHistoryStartTimer);
     this.startViewerHistory = null;
@@ -3922,6 +3947,7 @@ class HikAssistantPanel extends HTMLElement {
     }
     if (this.unsubscribe) this.unsubscribe();
     if (this.unsubscribePlates) this.unsubscribePlates();
+    if (this.unsubscribeCameraEvents) this.unsubscribeCameraEvents();
     this.setViewerMonitor(false);
     clearTimeout(this.previewTimer);
     if (this.onFullscreenChange) document.removeEventListener("fullscreenchange", this.onFullscreenChange);

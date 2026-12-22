@@ -363,6 +363,28 @@ test("new history events prepend without rebuilding the retained rows", async ({
   expect(result).toEqual({count:2, retained:true, newest:true});
 });
 
+test("camera alerts coalesce history refreshes for the selected viewer", async ({page}) => {
+  await openPanel(page);
+  const result = await page.locator("hik-assistant-panel").evaluate(async panel => {
+    panel.showViewer();
+    panel.token = "fixture";
+    panel.viewerHistory = {};
+    const calls = [];
+    panel.loadViewerEvents = async (...args) => calls.push(args);
+    const event = {entry_id:panel.entry.value, channel_id:Number(panel.channel.value)};
+    panel.queueViewerEventRefresh({...event, channel_id:event.channel_id + 1});
+    panel.queueViewerEventRefresh(event);
+    panel.queueViewerEventRefresh(event);
+    await new Promise(resolve => setTimeout(resolve, 750));
+    const count = calls.length;
+    panel.queueViewerEventRefresh(event);
+    await panel.closeViewer();
+    await new Promise(resolve => setTimeout(resolve, 550));
+    return {count, afterClose:calls.length, automatic:calls[0]?.[2]};
+  });
+  expect(result).toEqual({count:1, afterClose:1, automatic:true});
+});
+
 test("camera capability requests share work and invalidate on state changes", async ({page}) => {
   await openPanel(page);
   const result = await page.locator("hik-assistant-panel").evaluate(async panel => {
