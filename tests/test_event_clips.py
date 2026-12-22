@@ -166,20 +166,26 @@ async def test_clip_range_response_requires_playback_permission():
     assert error.value.headers["Content-Range"] == "bytes */12"
 
 
-async def test_capture_exports_decodable_video(monkeypatch, tmp_path):
+@pytest.mark.parametrize(("audio", "audio_failure"), [(False, False), (True, False), (True, True)])
+async def test_capture_exports_decodable_video(monkeypatch, tmp_path, audio, audio_failure):
     """Exercise the export with synthetic footage and a mocked recorder."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         ffmpeg = pytest.importorskip("imageio_ffmpeg").get_ffmpeg_exe()
     source = tmp_path / "source.mp4"
+    audio_input = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=24000", "-c:a", "aac"] if audio else []
     subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=5",
-                    "-t", "2", "-c:v", "libx264", str(source)], check=True, timeout=20)
+                    *audio_input, "-t", "2", "-c:v", "libx264", str(source)], check=True, timeout=20)
     monkeypatch.setattr("homeassistant.setup.async_setup_component", AsyncMock(return_value=True))
     monkeypatch.setitem(sys.modules, "homeassistant.components.ffmpeg",
                         SimpleNamespace(get_ffmpeg_manager=lambda _: SimpleNamespace(binary=ffmpeg)))
     create = asyncio.create_subprocess_exec
+    attempts = []
 
     async def local_input(*args, **kwargs):
+        attempts.append(args)
+        if audio_failure and len(attempts) == 1:
+            return SimpleNamespace(returncode=1, wait=AsyncMock(return_value=1))
         index = args.index("-rtsp_transport")
         return await create(*(args[:index] + args[index + 2:]), **kwargs)
 
@@ -201,4 +207,8 @@ async def test_capture_exports_decodable_video(monkeypatch, tmp_path):
     decoded = subprocess.run([ffmpeg, "-v", "error", "-i", "pipe:0", "-f", "null", "-"],
                              input=clip, capture_output=True, timeout=20)
     assert decoded.returncode == 0
+    audio_decode = subprocess.run([ffmpeg, "-v", "error", "-i", "pipe:0", "-map", "0:a:0",
+                                   "-f", "null", "-"], input=clip, capture_output=True, timeout=20)
+    assert (audio_decode.returncode == 0) is (audio and not audio_failure)
+    assert len(attempts) == (2 if audio_failure else 1)
     relay.close.assert_awaited_once()

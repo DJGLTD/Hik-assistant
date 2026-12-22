@@ -194,15 +194,21 @@ class EventClips:
             try:
                 directory = await hass.async_add_executor_job(tempfile.TemporaryDirectory)
                 path = Path(directory.name) / "event.mp4"
-                process = await asyncio.create_subprocess_exec(
-                    get_ffmpeg_manager(hass).binary, "-nostdin", "-loglevel", "error",
-                    "-rtsp_transport", "tcp", "-i", source, "-t", str((end - start).total_seconds()),
-                    "-an", "-vf", "scale=w='min(960,iw)':h=-2", "-c:v", "libx264",
-                    "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
-                    "-movflags", "+faststart", "-fs", str(MAX_CLIP), str(path),
-                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-                )
-                await process.wait()
+                # Preserve available audio for expanded notifications. Retry video-only
+                # when a recorder advertises an audio codec FFmpeg cannot decode.
+                for audio in (True, False):
+                    audio_args = ("-map", "0:a:0?", "-c:a", "aac", "-b:a", "64k", "-ac", "1") if audio else ("-an",)
+                    process = await asyncio.create_subprocess_exec(
+                        get_ffmpeg_manager(hass).binary, "-nostdin", "-y", "-loglevel", "error",
+                        "-rtsp_transport", "tcp", "-i", source, "-t", str((end - start).total_seconds()),
+                        "-map", "0:v:0", *audio_args, "-vf", "scale=w='min(960,iw)':h=-2", "-c:v", "libx264",
+                        "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
+                        "-movflags", "+faststart", "-fs", str(MAX_CLIP), str(path),
+                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    await process.wait()
+                    if not process.returncode:
+                        break
                 if process.returncode:
                     return None
                 def read_clip():

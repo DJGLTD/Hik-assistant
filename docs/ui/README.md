@@ -115,6 +115,8 @@ Retained clips support authenticated byte-range requests for seeking. Clip downl
 
 Notification video exports are limited to the recording interval containing the event. Motion-only recordings may produce shorter clips when the requested lead-in or post-roll is unavailable.
 
+Notification clips retain the first available audio track as AAC. If audio conversion fails, export retries with video alone. Encrypted audio packets remain unsupported by the relay.
+
 Encrypted stream tests generate H.264 and HEVC footage, reassemble encrypted RTP fragments and compare decoded frames. An encrypted HEVC VPS can also detect an incorrect verification code using its reserved field. Real recorder encryption variants still require hardware validation.
 
 ## Tooling
