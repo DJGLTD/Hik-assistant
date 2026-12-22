@@ -1,13 +1,31 @@
 """Tests for CCTV notification presence gating without sending real notifications."""
 
 from types import SimpleNamespace
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from custom_components.hik_assistant.presence import (
-    all_away, notification_identity, notification_recorded_image, notification_services, recorded_event_image, setup_presence,
+    all_away, notification_event_frame, notification_identity, notification_recorded_image, notification_services,
+    recorded_event_image, setup_presence,
 )
+
+
+async def test_recent_notification_retries_until_recording_is_indexed(monkeypatch):
+    capture = AsyncMock(side_effect=[ValueError("not indexed"), None, b"jpeg"])
+    monkeypatch.setattr("custom_components.hik_assistant.presence.notification_recorded_image", capture)
+    stamp = datetime.now(UTC).isoformat()
+    assert await notification_event_frame(None, None, None, {}, stamp, (0, 0, 0)) == b"jpeg"
+    assert capture.await_count == 3
+
+
+async def test_old_notification_does_not_wait_for_indexing(monkeypatch):
+    capture = AsyncMock(return_value=None)
+    monkeypatch.setattr("custom_components.hik_assistant.presence.notification_recorded_image", capture)
+    stamp = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    assert await notification_event_frame(None, None, None, {}, stamp, (0, 0, 0)) is None
+    capture.assert_awaited_once()
 
 
 def test_notification_identity_preserves_individual_event_links():

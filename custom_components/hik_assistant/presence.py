@@ -56,6 +56,26 @@ async def notification_recorded_image(hass, entry, device, event, stamp):
     return await recorded_event_image(hass, device, event["channel_id"], stamp)
 
 
+async def notification_event_frame(hass, entry, device, event, stamp, delays=(0, 2, 5)):
+    """Retry recent events while the recorder indexes their footage."""
+    try:
+        moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        age = (datetime.now(UTC) - moment).total_seconds()
+        recent = 0 <= age <= 120
+    except (AttributeError, TypeError, ValueError):
+        recent = False
+    for delay in delays if recent else delays[:1]:
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            image = await notification_recorded_image(hass, entry, device, event, stamp)
+            if image:
+                return image
+        except Exception as err:
+            _LOGGER.debug("CCTV event frame not ready (%s)", type(err).__name__)
+    return None
+
+
 def all_away(hass, entities):
     """Require a known state for every selected presence entity."""
     if not entities:
@@ -152,8 +172,8 @@ def setup_presence(hass, entry, device):
                 image = None
                 if event.data.get("time"):
                     try:
-                        async with asyncio.timeout(10):
-                            image = await notification_recorded_image(hass, entry, device, event.data, stamp)
+                        async with asyncio.timeout(15):
+                            image = await notification_event_frame(hass, entry, device, event.data, stamp)
                     except Exception:
                         _LOGGER.debug("CCTV event frame unavailable")
                 if not image:
