@@ -75,13 +75,15 @@ The existing backend and API contracts remain unchanged. This branch can be reve
 - `frontend/camera-card.js` corrects the HLS latency configuration used by the card.
 - `tests/ui/`, `playwright.config.cjs` and npm files provide the isolated browser fixture and test suite.
 - `tests/test_camera_card.cjs` checks the corrected HLS settings.
-- The manifest version is 2.0.0. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
+- The manifest version is 2.0.1. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
 
 Access settings expose restricted camera mode per recorder. New installations use restricted mode by default. Existing installations retain their current setting until an administrator confirms a change. The change reloads the integration and can affect standard camera cards.
 
 The activity view shows the last playback position reported by the panel. Playback starts and buffered seeks record the selected time in the audit history. Position reports are approximate and update with the viewing heartbeat.
 
 Event thumbnails use the recorder's picture when available. When it is missing or cannot be retrieved, the integration attempts to decode a frame from the recording at the event time. This requires playback permission and a retained recording. Concurrent extraction is limited and recent results are cached.
+
+Encrypted stream tests generate H.264 and HEVC footage, reassemble encrypted RTP fragments and compare decoded frames. An encrypted HEVC VPS can also detect an incorrect verification code using its reserved field. Real recorder encryption variants still require hardware validation.
 
 ## Tooling
 

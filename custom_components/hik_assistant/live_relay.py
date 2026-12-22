@@ -231,7 +231,12 @@ class H265Decryptor(H264Decryptor):
         count = min(4096, max(0, (len(data) - 2) // 16 * 16))
         if not count:
             return data
-        return data[:2] + self.cipher.decryptor().update(data[2:2 + count]) + data[2 + count:]
+        plain = data[:2] + self.cipher.decryptor().update(data[2:2 + count]) + data[2 + count:]
+        # HEVC VPS has a fixed 16-bit reserved field after its first two bytes.
+        # This provides a reliable check when the recorder encrypts its VPS.
+        if (data[0] >> 1) & 63 == 32 and plain[4:6] != b"\xff\xff":
+            raise LiveRejected("Live verification code does not fit the encrypted stream")
+        return plain
 
     def feed(self, frame: bytes) -> list[bytes]:
         packet = frame[4:]
