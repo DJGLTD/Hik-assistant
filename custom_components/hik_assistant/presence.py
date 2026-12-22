@@ -280,10 +280,14 @@ def setup_presence(hass, entry, device):
                         token = explorer.clips.put(clip, entry.entry_id, channel, stamp)
                         video = "/api/hik_assistant/explorer/clip/" + token
                         clip_path = playback_path + "&clip=" + token
-                        await publish_update({"video": video,
-                                              "url": clip_path, "clickAction": clip_path,
-                                              "actions": alert_actions(clip_path),
-                                              "attachment": {"url": video, "content-type": "mpeg4"}})
+                        changes = {"url": clip_path, "clickAction": clip_path,
+                                   "actions": alert_actions(clip_path)}
+                        # Video attachments replace the image and are platform dependent.
+                        # Keep the snapshot by default and open the clip through the action.
+                        if entry.options.get("notification_video_attachment", False):
+                            changes.update({"video": video,
+                                            "attachment": {"url": video, "content-type": "mpeg4"}})
+                        await publish_update(changes)
                 except Exception as err:
                     _LOGGER.debug("CCTV notification clip unavailable (%s)", type(err).__name__)
 

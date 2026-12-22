@@ -175,6 +175,7 @@ class HikOptionsFlow(OptionsFlow):
                 selector.NumberSelector(selector.NumberSelectorConfig(min=0, max=3600, step=1,
                     unit_of_measurement="seconds", mode=selector.NumberSelectorMode.BOX)),
             vol.Optional("notification_video", default=options.get("notification_video", True)): bool,
+            vol.Optional("notification_video_attachment", default=options.get("notification_video_attachment", False)): bool,
             vol.Optional("configure_camera_codes", default=False): bool,
         })
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

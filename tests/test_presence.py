@@ -377,6 +377,7 @@ async def test_optional_video_attachment(available, enabled):
     )
     entry = SimpleNamespace(entry_id="entry", domain="hik_assistant", options={
         "presence_entities": ["person.a"], "notify_service": "notify.mobile_app_test",
+        "notification_video_attachment": True,
         **({"notification_video": enabled} if enabled is not None else {}),
     }, async_on_unload=Mock())
     setup_presence(hass, entry, SimpleNamespace(get_camera_by_id=lambda _: None))
@@ -434,7 +435,8 @@ async def test_video_update_rechecks_presence():
 
 
 @pytest.mark.parametrize("first", ["image", "video"])
-async def test_image_and_video_prepare_concurrently_and_merge(monkeypatch, first):
+@pytest.mark.parametrize("inline_video", [False, True])
+async def test_image_and_video_prepare_concurrently_and_merge(monkeypatch, first, inline_video):
     started = {name: asyncio.Event() for name in ("image", "video")}
     finish = {name: asyncio.Event() for name in started}
     published = {name: asyncio.Event() for name in started}
@@ -452,7 +454,7 @@ async def test_image_and_video_prepare_concurrently_and_merge(monkeypatch, first
     async def send(domain, service, payload, **kwargs):
         data = payload["data"]
         for name in published:
-            if name in data:
+            if name in data or (name == "video" and "clip=video-token" in data.get("url", "")):
                 published[name].set()
 
     monkeypatch.setattr("custom_components.hik_assistant.presence.notification_event_frame", image)
@@ -466,6 +468,7 @@ async def test_image_and_video_prepare_concurrently_and_merge(monkeypatch, first
         data={"hik_assistant_explorer": explorer})
     entry = SimpleNamespace(entry_id="entry", domain="hik_assistant", options={
         "presence_entities": ["person.a"], "notify_service": "notify.mobile_app_test", "notification_video": True,
+        "notification_video_attachment": inline_video,
     }, async_on_unload=Mock())
     device = SimpleNamespace(device_info=SimpleNamespace(serial_no="test"),
                              get_camera_by_id=lambda _: SimpleNamespace(streams=[SimpleNamespace(id=1)]))
@@ -483,5 +486,11 @@ async def test_image_and_video_prepare_concurrently_and_merge(monkeypatch, first
         await task
     final = hass.services.async_call.await_args.args[2]["data"]
     assert final["image"].endswith("/image-token")
-    assert final["video"].endswith("/video-token")
-    assert final["attachment"]["content-type"] == "mpeg4"
+    assert final["url"].endswith("&clip=video-token")
+    if inline_video:
+        assert final["video"].endswith("/video-token")
+        assert final["attachment"]["content-type"] == "mpeg4"
+    else:
+        assert "video" not in final
+        assert final["attachment"]["url"].endswith("/image-token")
+        assert final["attachment"]["content-type"] == "jpeg"
