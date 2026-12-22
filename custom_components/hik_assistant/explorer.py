@@ -1639,15 +1639,27 @@ class ExplorerView(HomeAssistantView):
                 scope = body.get("scope", "recorder")
                 if scope not in ("recorder", "channel"):
                     raise ValueError("Invalid plate list scope")
+                detail = f"{plate} · {'allow' if group else 'block'} · {scope}"
+                ex.audit(user, "nvr_mark_attempt", entry.entry_id, channel, detail)
                 async with lock:
                     try:
                         if scope == "channel":
                             await update_recorder_plate(ex.hass, device, plate, group, channel=channel)
                         else:
                             await update_recorder_plate(ex.hass, device, plate, group)
+                    except web.HTTPConflict:
+                        ex.audit(user, "nvr_mark_conflict", entry.entry_id, channel, detail)
+                        raise
                     except (httpx.HTTPError, web.HTTPBadGateway, ET.ParseError):
+                        ex.audit(user, "nvr_mark_unverified", entry.entry_id, channel, detail)
+                        ex.hass.bus.async_fire(f"{DOMAIN}_plate_mark", {
+                            "entry_id": entry.entry_id, "channel": channel,
+                        })
                         return web.json_response({"error": "Recorder update could not be verified. Check the NVR list before retrying."}, status=502)
-                ex.audit(user, action, entry.entry_id, channel, f"{plate} · {'allow' if group else 'block'}")
+                    except ValueError:
+                        ex.audit(user, "nvr_mark_failed", entry.entry_id, channel, detail)
+                        raise
+                ex.audit(user, action, entry.entry_id, channel, detail)
                 if action == "mark_and_nvr":
                     save_plate_mark(ex, user, entry.entry_id, channel, plate, label or ("Allowlist" if group else "Blocklist"))
                 else:

@@ -1567,10 +1567,45 @@ async def test_combined_plate_mark_waits_for_recorder_verification(monkeypatch, 
         assert response.status == 400
         assert ex.data["marks"]["nvr:2"] == {"test1": "Old"}
         hass.bus.async_fire.assert_not_called()
+        assert [call.args[1] for call in ex.audit.call_args_list] == ["nvr_mark_attempt", "nvr_mark_failed"]
     else:
         assert response.status == 200
         assert ex.data["marks"]["nvr:2"] == {"TEST1": "Visitor"}
         hass.bus.async_fire.assert_called_once()
+        assert [call.args[1] for call in ex.audit.call_args_list] == ["nvr_mark_attempt", "mark_and_nvr", "mark"]
+
+
+@pytest.mark.parametrize(("error", "outcome", "status"), [
+    (explorer.web.HTTPConflict, "nvr_mark_conflict", 409),
+    (explorer.web.HTTPBadGateway, "nvr_mark_unverified", 502),
+])
+async def test_plate_mark_records_uncertain_or_conflicting_writes(monkeypatch, error, outcome, status):
+    user = SimpleNamespace(id="admin", is_admin=True)
+    device = SimpleNamespace(get_camera_by_id=lambda channel: True)
+    config = SimpleNamespace(entry_id="nvr", domain="hik_assistant", runtime_data=device)
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda key: config),
+                           bus=SimpleNamespace(async_fire=Mock()))
+    ex = SimpleNamespace(hass=hass, data={"policy": {}, "marks": {}}, plate_locks={}, audit=Mock())
+    update = AsyncMock(side_effect=error())
+    monkeypatch.setattr(explorer, "update_recorder_plate", update)
+
+    class Request(dict):
+        remote = "127.0.0.1"
+
+        async def json(self):
+            return {"action": "mark_and_nvr", "entry": "nvr", "channel": 2,
+                    "plate": "test1", "group": 1, "scope": "channel"}
+
+    if status == 409:
+        with pytest.raises(explorer.web.HTTPConflict):
+            await explorer.ExplorerView(ex).post(Request({explorer.KEY_HASS_USER: user}))
+    else:
+        response = await explorer.ExplorerView(ex).post(Request({explorer.KEY_HASS_USER: user}))
+        assert response.status == status
+    assert [call.args[1] for call in ex.audit.call_args_list] == ["nvr_mark_attempt", outcome]
+    assert "channel" in ex.audit.call_args.args[4]
+    assert ex.data["marks"] == {}
+    assert hass.bus.async_fire.call_count == (1 if status == 502 else 0)
 
 
 async def test_native_live_requires_camera_permission_and_tracks_session(monkeypatch):

@@ -180,6 +180,8 @@ Tapping the notification opens event playback. The notification also includes **
 
 The open recorder plate-list review refreshes after Hik Assistant marks change. While the review is visible, it also checks the recorder every 60 seconds for changes made elsewhere. Unchanged lists retain their loaded pages. Changed lists return to the first page.
 
+Recorder plate updates log the attempt and outcome, including the selected list scope. An unverified write triggers a list refresh so reviewers can check the recorder before retrying.
+
 ## Camera audio
 
 For streams that report audio enabled, the compatibility player converts clear camera audio to AAC while copying the video when it already matches the selected format. This allows the Home Assistant stream worker to carry audio from cameras that use codecs such as G.711. Video conversion still runs when browser compatibility requires it. Audio availability depends on the selected stream and the recorder sending an audio track.
