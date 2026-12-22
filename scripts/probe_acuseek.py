@@ -19,7 +19,22 @@ from custom_components.hik_assistant.explorer import (
 
 async def probe(args, password):
     """Create and release one search task without printing footage or credentials."""
-    async with httpx.AsyncClient(timeout=90, follow_redirects=False) as client:
+    async def report_search_stage(response):
+        if args.mode != "human-check" or not any(part in response.request.url.path for part in
+                ("/humanModel", "/humanRecognition/searchByPic")):
+            return
+        await response.aread()
+        try:
+            data = response.json()
+            code = str(data.get("subStatusCode", ""))
+            code = code if re.fullmatch(r"[A-Za-z0-9_-]{0,64}", code) else "redacted"
+            print(f"{response.request.method} {response.request.url.path.rsplit('/', 1)[-1]}: "
+                  f"HTTP {response.status_code}, code {code}, model available {bool(data.get('modelData'))}")
+        except (ValueError, AttributeError):
+            print(f"Search stage: HTTP {response.status_code}, non-JSON response")
+
+    async with httpx.AsyncClient(timeout=90, follow_redirects=False,
+                                 event_hooks={"response": [report_search_stage]}) as client:
         device = SimpleNamespace(
             _session=client,
             _auth_method=httpx.DigestAuth(args.username, password),
@@ -37,8 +52,19 @@ async def probe(args, password):
         }
         try:
             async with asyncio.timeout(args.timeout):
-                if args.mode in ("picture", "image-check", "model-check", "face-check"):
+                if args.mode in ("picture", "image-check", "model-check", "face-check", "human-check"):
                     events = await indexed_events(device, args.channel, end - timedelta(minutes=args.minutes), end)
+                    if args.mode == "human-check":
+                        human = next((item for item in events if item.get("targetType") == "human"
+                                      and item.get("image", {}).get("filePath")), None)
+                        if not human:
+                            print("No indexed person image found in the requested interval.")
+                            return 1
+                        result = await picture_search(device, {"target": {"type": "human"},
+                            "path": human["image"]["filePath"]}, [args.channel],
+                            end - timedelta(minutes=args.minutes), end)
+                        print(f"Person search completed. Matches: {result.get('totalMatches', 'unknown')}")
+                        return 0
                     if args.mode == "face-check":
                         face = next((item for item in events if item.get("targetType") == "face" and item.get("image")), None)
                         if not face:
@@ -114,7 +140,7 @@ def main():
     parser.add_argument("--host", required=True, help="Recorder origin, including http:// or https://")
     parser.add_argument("--username", required=True)
     parser.add_argument("--channel", type=int, required=True)
-    parser.add_argument("--mode", choices=("text", "picture", "image-check", "model-check", "face-check"), default="text")
+    parser.add_argument("--mode", choices=("text", "picture", "image-check", "model-check", "face-check", "human-check"), default="text")
     parser.add_argument("--minutes", type=int, default=60)
     parser.add_argument("--timeout", type=int, default=90)
     args = parser.parse_args()

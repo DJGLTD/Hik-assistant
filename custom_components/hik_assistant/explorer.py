@@ -632,10 +632,10 @@ def image_search_json(response):
     if response.is_error or data.get("statusCode", 1) != 1:
         code = str(data.get("subStatusCode", ""))
         code = code if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", code) else ""
-        if "get target info timeout" in str(data.get("errorMsg", "")).lower():
-            raise DeviceSearchError("The recorder timed out reading the target image. Try a different event image.")
         if hint := search_error_hint(code):
             raise DeviceSearchError(hint)
+        if "get target info timeout" in str(data.get("errorMsg", "")).lower():
+            raise DeviceSearchError("The recorder timed out reading the target image. Try a different event image.")
         raise DeviceSearchError(f"Recorder rejected the image search (HTTP {response.status_code}"
                                 + (f", {code}" if code else "") + ").")
     return data
@@ -678,6 +678,35 @@ async def recorder_picture(device, path):
     return bytes(image)
 
 
+async def human_picture_model(device, image, image_url, rect):
+    """Build the model required by Hikvision's asynchronous human search API."""
+    if not rect.get("width") and not rect.get("height"):
+        rect = {"x": 0, "y": 0, "width": 1, "height": 1}
+    if image is not None:
+        kwargs = {"files": {"humanModel": (None, json.dumps({"Rect": rect}), "text/json"),
+                            "human": ("picture.jpg", bytes(image), "application/octet-stream")}}
+    else:
+        kwargs = {"json": {"URL": image_url, "Rect": rect}}
+    response = await device._session.post(device.get_isapi_url("Intelligent/humanModel?format=json"),
+        auth=device._auth_method, timeout=90, follow_redirects=False, **kwargs)
+    # Some recorder versions accept pictures directly and do not implement modelling.
+    # Only fall back for explicit unsupported/invalid-content responses.
+    if response.status_code in (404, 405, 501):
+        return None
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+    if response.status_code not in (401, 403) and isinstance(data, dict) and str(
+            data.get("subStatusCode", "")).lower() in ("invalidcontent", "notsupport", "notsupported"):
+        return None
+    data = image_search_json(response)
+    model = data.get("modelData")
+    if not isinstance(model, str) or not model or data.get("errorCode", 1) != 1:
+        raise DeviceSearchError("The recorder could not model the selected person image.")
+    return model
+
+
 async def picture_search(device, ref, channels, start, end, similarity=60):
     """Run the recorder web client's asynchronous picture search task."""
     kind = str(ref["target"]["type"]).lower()
@@ -709,12 +738,15 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
     times = {"startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}
     choice = [{"channelID": str(c)} for c in channels]
     result_limit = SEARCH_RESULT_LIMIT
+    model = await human_picture_model(device, image, image_url, rect) if kind == "human" else None
     if kind == "human":
-        # The recorder's person search accepts the picture directly. Its separate
-        # humanModel endpoint is unavailable on some NVR firmware versions.
-        payload = {**times, "choiceChannel": choice, "maxResults": 30, "rect": rect,
-                   "picInfo": {"filePathType": "multipart" if image is not None else "URL",
-                               "filePath": "" if image is not None else image_url}}
+        if model:
+            payload = {**times, "choiceChannel": choice, "maxResults": 30,
+                       "similarity": similarity / 100, "modelData": model}
+        else:
+            payload = {**times, "choiceChannel": choice, "maxResults": 30, "rect": rect,
+                       "picInfo": {"filePathType": "multipart" if image is not None else "URL",
+                                   "filePath": "" if image is not None else image_url}}
     elif kind == "vehicle":
         field, binary_field = "vehicleInfo", "vehicleImage"
         payload = {"vehicleInfo": {**times, "Rect": rect, "channels": channels}}
@@ -725,7 +757,9 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
         payload = {**times, "choiceChannel": choice, "similarityMin": 0, "rect": rect,
                    "picURL": "" if image is not None else image_url}
     path = paths[kind]
-    if kind == "human" and image is not None:
+    if kind == "human" and model:
+        kwargs = {"json": payload}
+    elif kind == "human" and image is not None:
         kwargs = {"files": {"searchByPic": (None, json.dumps(payload)),
                             "picInfo": ("picture.jpg", bytes(image), "image/jpeg")}}
     elif kind == "face" and image is not None:
@@ -1218,11 +1252,11 @@ class Explorer:
                     target = {"type": node["targetType"], "rect": node.get("targetRect"),
                               "imageUUID": node.get("imageUUID")}
                 for key, item in list(node.items()):
-                    if key in ("filePath", "picUrl") and isinstance(item, str):
+                    if key in ("filePath", "picUrl", "picURL", "subPicUrl", "URL") and isinstance(item, str):
                         parsed = urlsplit(item)
                         path = parsed.path + ("?" + parsed.query if parsed.query else "")
                         node.pop(key)
-                        if (parsed.path.startswith("/ISAPI/") or parsed.path == "/picture"
+                        if "previewToken" not in node and (parsed.path.startswith("/ISAPI/") or parsed.path == "/picture"
                                 or parsed.path.startswith("/picture/")):
                             token = str(uuid4())
                             self.images[token] = {"user": user.id, "entry": entry, "channel": image_channel,

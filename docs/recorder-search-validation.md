@@ -14,6 +14,7 @@ Use the recorder's origin and a channel you are authorized to search.
 python -m scripts.probe_acuseek --host http://RECORDER --username USER --channel 1 --mode text
 python -m scripts.probe_acuseek --host http://RECORDER --username USER --channel 1 --mode image-check
 python -m scripts.probe_acuseek --host http://RECORDER --username USER --channel 1 --mode model-check
+python -m scripts.probe_acuseek --host http://RECORDER --username USER --channel 1 --mode human-check --minutes 1440
 python -m scripts.probe_acuseek --host http://RECORDER --username USER --channel 1 --mode picture
 ```
 
@@ -29,10 +30,14 @@ failed to return text-search results during the check. The recorder reported a
 model-loading error to the integration. The selected channel's reported
 analysis engines were still analysing.
 
-The SDK's human picture-search flow requires target modelling before submitting
-the search. The integration now follows this sequence. On the tested recorder,
-both uploaded-picture and URL modelling requests returned `invalidContent`.
-Successful human picture matching on that firmware remains unverified.
+The [Hikvision SDK guide](https://www.scribd.com/document/656238222/PDF) describes
+target modelling before submitting asynchronous human picture searches. The
+integration follows this sequence and falls back to the direct-picture format
+when the model endpoint explicitly rejects the content or is unavailable.
+On the tested recorder, the model endpoint returned `invalidContent` and the
+direct-picture search returned `analysisEnginesAbnormaError`. Successful human
+picture matching on that firmware remains unverified. The human-check probe
+reports each stage without printing pictures or model data.
 
 The automated tests cover the modelling sequence, authenticated image retrieval,
 redirect rejection, result paging and cleanup. They use synthetic responses.
