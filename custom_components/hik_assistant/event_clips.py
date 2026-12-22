@@ -245,7 +245,8 @@ class EventClips:
                         get_ffmpeg_manager(hass).binary, "-nostdin", "-y", "-loglevel", "error",
                         "-rtsp_transport", "tcp", "-i", source, "-t", str((end - start).total_seconds()),
                         "-map", "0:v:0", *audio_args, "-vf", "scale=w='min(960,iw)':h=-2", "-c:v", "libx264",
-                        "-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p",
+                        "-preset", "ultrafast", "-crf", "26", "-maxrate", "1200k", "-bufsize", "2400k",
+                        "-pix_fmt", "yuv420p",
                         "-movflags", "+faststart", "-fs", str(MAX_CLIP), str(path),
                         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
                     )

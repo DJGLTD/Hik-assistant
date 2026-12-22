@@ -345,4 +345,5 @@ async def test_capture_exports_decodable_video(monkeypatch, tmp_path, audio, aud
                                    "-f", "null", "-"], input=clip, capture_output=True, timeout=20)
     assert (audio_decode.returncode == 0) is (audio and not audio_failure)
     assert len(attempts) == (2 if audio_failure else 1)
+    assert all(args[args.index("-maxrate") + 1] == "1200k" for args in attempts)
     relay.close.assert_awaited_once()

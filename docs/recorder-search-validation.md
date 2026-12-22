@@ -100,3 +100,9 @@ compatibility player. Browser and Companion playback still require device testin
 Run `python scripts/probe_streams.py --host <origin> --username <user> --channel <number> --audio` with FFmpeg installed. The password is prompted for or read from `HIK_PROBE_PASSWORD`. The probe discovers advertised channels, decodes live and indexed recording streams through the integration relay, and discards the output. Use `--mode live` or `--mode recorded` to limit the check. `--sub` selects the live substream. Recording checks use the main recording track and default to two hours ago. Use `--minutes-ago` to select another interval. `--encrypted` prompts for the stream verification code.
 
 On the authorized test recorder, one clear channel decoded 90 live and 90 recorded video frames and three seconds of audio in each mode. All four FFmpeg checks exited successfully. Encrypted hardware, browser playback and Companion playback remain unverified by this check.
+
+## Event media decoding check
+
+Run `python -m scripts.probe_event_media --host <origin> --username <user> --channel <number>` with the integration dependencies and FFmpeg installed. The probe prompts for the password or reads `HIK_PROBE_PASSWORD`. It selects an indexed recording and exercises the integration's frame and notification clip extraction. It reports byte counts without retaining footage. Use `--encrypted` to prompt for a stream verification code.
+
+On the authorized recorder, a clear channel produced a 97,692-byte JPEG and a 2,167,319-byte bitrate-limited MP4. The probe used a recording timestamp selected from the index, not an actual alarm. Push delivery and encrypted event media remain unverified on hardware.
