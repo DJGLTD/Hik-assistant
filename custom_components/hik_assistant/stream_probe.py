@@ -10,11 +10,11 @@ from .live_relay import LiveRelay
 
 async def probe_stream(hass, device, entry, camera, stream, *, timeout=30):
     """Decode a few frames through an isolated relay without retaining footage."""
-    from homeassistant.components.ffmpeg import get_ffmpeg_manager
     from homeassistant.setup import async_setup_component
 
     if not await async_setup_component(hass, "ffmpeg", {}):
         return {"state": "ffmpeg_unavailable", "frames": 0}
+    from homeassistant.components.ffmpeg import get_ffmpeg_manager
     relay = LiveRelay(device.device_info.ip_address,
                       device.rtsp_port_forced or device.protocols.rtsp_port,
                       str(stream.id), device.username, device.password,

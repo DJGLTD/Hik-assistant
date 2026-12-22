@@ -1,12 +1,20 @@
 """Exercise bounded stream diagnostics without exposing recorder credentials."""
 
 import asyncio
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from custom_components.hik_assistant import stream_probe
+
+
+@pytest.fixture(autouse=True)
+def mock_ffmpeg_module(monkeypatch):
+    """Keep unit tests independent of the optional Home Assistant FFmpeg package."""
+    module = SimpleNamespace(get_ffmpeg_manager=lambda _: SimpleNamespace(binary="ffmpeg"))
+    monkeypatch.setitem(sys.modules, "homeassistant.components.ffmpeg", module)
 
 
 @pytest.mark.parametrize(("output", "failure", "state", "frames"), [
@@ -22,7 +30,6 @@ async def test_video_test_closes_private_relay(monkeypatch, output, failure, sta
     spawn = AsyncMock(return_value=process)
     monkeypatch.setattr(stream_probe, "LiveRelay", factory)
     monkeypatch.setattr("homeassistant.setup.async_setup_component", AsyncMock(return_value=True))
-    monkeypatch.setattr("homeassistant.components.ffmpeg.get_ffmpeg_manager", lambda _: SimpleNamespace(binary="ffmpeg"))
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
     device = SimpleNamespace(device_info=SimpleNamespace(ip_address="192.0.2.1"), rtsp_port_forced=None,
                              protocols=SimpleNamespace(rtsp_port=554), username="user", password="secret")
@@ -41,7 +48,6 @@ async def test_video_test_timeout_kills_process(monkeypatch):
     process = SimpleNamespace(communicate=hang, returncode=None, kill=Mock(), wait=AsyncMock())
     monkeypatch.setattr(stream_probe, "LiveRelay", Mock(return_value=relay))
     monkeypatch.setattr("homeassistant.setup.async_setup_component", AsyncMock(return_value=True))
-    monkeypatch.setattr("homeassistant.components.ffmpeg.get_ffmpeg_manager", lambda _: SimpleNamespace(binary="ffmpeg"))
     monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
     device = SimpleNamespace(device_info=SimpleNamespace(ip_address="192.0.2.1"), rtsp_port_forced=554,
                              username="user", password="secret")
