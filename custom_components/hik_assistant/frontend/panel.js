@@ -318,12 +318,13 @@ class HikAssistantPanel extends HTMLElement {
       .split-actions button { display:inline-flex; align-items:center; gap:6px; font-size:14px }
       .timeline-panel { background:var(--hik-raised); padding:16px; border-radius:13px }
       .timeline { background:var(--hik-bg); border-radius:10px; height:96px }
-      .timeline-actions { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px;
+      .timeline-actions { display:grid; align-items:stretch; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px;
         width:min(100%,360px); margin:12px auto 0 }
       .timeline-actions button { display:flex; align-items:center; justify-content:center; gap:4px;
         min-height:44px; min-width:0; margin:0; padding:5px 3px; white-space:nowrap }
       .timeline-actions .hik-icon { width:19px; height:19px }
-      .timeline-actions .timeline-play span { display:none }
+      .timeline-actions .timeline-play { flex-direction:column; gap:1px; min-height:48px }
+      .timeline-actions .timeline-play span { display:block; font-size:11px; line-height:1.1 }
       .timeline-actions .timeline-play { background:var(--hik-accent); color:var(--text-primary-color,#fff); border-color:transparent }
       .timeline-actions .timeline-play .hik-icon { width:22px; height:22px }
       .timeline-actions .timeline-speed { font-weight:650; font-variant-numeric:tabular-nums }
