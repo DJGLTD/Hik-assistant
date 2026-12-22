@@ -2194,8 +2194,10 @@ class ExplorerView(HomeAssistantView):
                     source, relay = await device.async_playback_source(safe_rtsp(device, uri, playback_from, end), channel)
                     # Recorder search metadata can report a different codec from the RTSP track.
                     convert = bool(body.get("compatible"))
+                    # Recorded audio can differ from the current live stream settings.
+                    # The relay maps audio optionally, so silent recordings still work.
                     worker = await ex.play(source, relay, transcode=convert,
-                                           audio=any(getattr(s, "audio", False) for s in camera.streams))
+                                           audio=True)
                     media = f"{playback_from.isoformat()} – {end.isoformat()}"
                     token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"),
                                      media, playback_range=(playback_from, end), address=policy_address(request),
