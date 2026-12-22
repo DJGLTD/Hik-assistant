@@ -433,6 +433,7 @@ class HikAssistantPanel extends HTMLElement {
     this.video = this.el("video", undefined, this.stage); this.video.playsInline = true; this.video.muted = true;
     this.video.addEventListener("play", () => this.updatePlaybackControls());
     this.video.addEventListener("pause", () => this.updatePlaybackControls());
+    this.video.addEventListener("ended", () => this.updatePlaybackControls());
     this.stagePreview = this.el("img", undefined, this.stage); this.stagePreview.className = "stage-preview";
     this.stagePreview.alt = "Camera preview"; this.stagePreview.hidden = true;
     this.badge = this.el("span", "Connecting", this.stage); this.badge.className = "badge";
@@ -1273,7 +1274,7 @@ class HikAssistantPanel extends HTMLElement {
   }
   updatePlaybackControls() {
     if (!this.timelinePlayButton) return;
-    const playing = this.viewerKind === "playback" && !!this.token && !this.video.paused;
+    const playing = this.viewerKind === "playback" && !!this.token && !this.video.paused && !this.video.ended;
     this.setButtonIcon(this.timelinePlayButton, playing ? "Pause" : "Play");
   }
   updatePlaybackSpeedButton(rate) {
