@@ -79,6 +79,8 @@ The existing backend and API contracts remain unchanged. This branch can be reve
 
 Access settings expose restricted camera mode per recorder. New installations use restricted mode by default. Existing installations retain their current setting until an administrator confirms a change. The change reloads the integration and can affect standard camera cards.
 
+For legacy entries with native camera entities enabled, Home Assistant Repairs offers a confirmation flow to restrict access. Standard camera and image entities become unavailable after confirmation. Hik Assistant cards can continue resolving the existing camera identity and use the policy-controlled stream fallback.
+
 The activity view shows the last playback position reported by the panel. Playback starts and buffered seeks record the selected time in the audit history. Position reports are approximate and update with the viewing heartbeat.
 
 Event thumbnails use the recorder's picture when available. When it is missing or cannot be retrieved, the integration attempts to decode a frame from the recording at the event time. This requires playback permission and a retained recording. Concurrent extraction is limited and recent results are cached.

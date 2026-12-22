@@ -19,6 +19,49 @@ import homeassistant.helpers.entity_registry as er
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+async def test_native_camera_access_repair_requires_confirmation(hass, init_integration):
+    """Legacy entries retain native cards until the administrator confirms restriction."""
+    from homeassistant.helpers import issue_registry as ir
+    from custom_components.hik_assistant.explorer import ExplorerView
+    from custom_components.hik_assistant.repairs import async_create_fix_flow
+    import json
+
+    entry = init_integration
+    entity_id = hass.states.async_entity_ids("camera")[0]
+    key = ("hik_assistant", f"native_camera_access_{entry.entry_id}")
+    issue = ir.async_get(hass).issues[key]
+    assert issue.is_fixable
+    assert not entry.options.get("panel_only", False)
+    flow = await async_create_fix_flow(hass, key[1], {"entry_id": entry.entry_id})
+    flow.hass = hass
+    form = await flow.async_step_init()
+    assert form["type"] == "form" and form["step_id"] == "confirm"
+    assert not entry.options.get("panel_only", False)
+    result = await flow.async_step_confirm({})
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+    assert entry.options["panel_only"] is True
+    assert key not in ir.async_get(hass).issues
+    assert all(hass.states.get(entity_id).state == "unavailable"
+               for entity_id in hass.states.async_entity_ids("camera"))
+    # Existing Hik Assistant cards can still resolve their registry identity.
+    user = SimpleNamespace(id="admin", is_admin=True)
+    class Request:
+        remote = "127.0.0.1"
+
+        async def json(self):
+            return {"action": "resolve_camera", "entity_id": entity_id}
+
+        def __getitem__(self, key):
+            if key == KEY_HASS_USER:
+                return user
+            raise KeyError(key)
+
+    response = await ExplorerView(hass.data["hik_assistant_explorer"]).post(Request())
+    assert json.loads(response.body)["entry"] == entry.entry_id
+
+
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
 async def test_panel_only_removes_native_entities_and_blocks_native_stream(hass, init_integration):
     """Panel-only mode removes native endpoints while retaining policy-controlled access."""
     from aiohttp import web

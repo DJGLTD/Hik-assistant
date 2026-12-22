@@ -1,5 +1,17 @@
 {
   "issues": {
+    "native_camera_access": {
+      "title": "Review camera access for {recorder}",
+      "description": "Standard Home Assistant camera entities bypass Hik Assistant's per-user camera permissions and activity history. Restrict this recorder to Hik Assistant to enforce those rules. Existing standard camera cards will stop working. Use the Hik Assistant camera card or panel instead.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Restrict camera access",
+            "description": "Restrict {recorder} to Hik Assistant? This reloads the integration and makes its standard camera and image entities unavailable. Update any standard camera cards to use the Hik Assistant card."
+          }
+        }
+      }
+    },
     "alarm_server_conflict": {
       "title": "Recorder alarm destination is in use",
       "description": "Hik Assistant left the alarm destination on {recorder} unchanged. Check which integration should receive recorder alerts. Disable alarm destination management in the other integration before clearing the destination on the recorder and reloading Hik Assistant."
