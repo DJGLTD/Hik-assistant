@@ -681,12 +681,6 @@ async def test_picture_search_uses_recorder_task_flow(kind, binary):
         path = request.url.path
         if path == "/picture":
             return httpx.Response(404)
-        if path == "/ISAPI/Intelligent/humanModel":
-            assert kind == "human"
-            if binary:
-                body = await request.aread()
-                assert b'name="humanModel"' in body and b'name="human"' in body
-            return httpx.Response(200, json={"statusCode": 1, "modelData": "test-model"})
         if path == "/ISAPI/SDT/Face/pictureAnalysis":
             assert kind == "face"
             body = await request.aread()
@@ -699,9 +693,13 @@ async def test_picture_search_uses_recorder_task_flow(kind, binary):
         if request.method == "POST" and path == endpoints[kind]:
             body = await request.aread()
             if kind == "human":
-                payload = json.loads(body)
-                assert payload["modelData"] == "test-model"
-                assert payload["similarity"] == 0.85
+                if binary:
+                    assert b'name="searchByPic"' in body and b'name="picInfo"' in body
+                    assert b"recorded-jpeg" in body and b'"filePathType": "multipart"' in body
+                else:
+                    payload = json.loads(body)
+                    assert payload["picInfo"] == {"filePathType": "URL", "filePath": "http://recorder/picture?id=1"}
+                assert b"modelData" not in body
             elif kind == "face":
                 payload = json.loads(body)
                 assert payload["dataType"] == "modelData"
@@ -728,6 +726,8 @@ async def test_picture_search_uses_recorder_task_flow(kind, binary):
                 assert payload == {"searchResultPosition": 0, "maxResults": 100}
             else:
                 assert payload["taskID"] == "task1"
+                if kind == "human":
+                    assert payload["similarity"] == 0.85
             return httpx.Response(200, json={"targets" if kind == "face" else "targetInfo": [],
                                             "totalMatches": 0})
         assert request.method == "DELETE"
@@ -762,8 +762,6 @@ async def test_picture_search_collects_beyond_500_results():
 
     offsets = []
     async def handler(request):
-        if request.url.path == "/ISAPI/Intelligent/humanModel":
-            return httpx.Response(200, json={"modelData": "model"})
         if request.method == "GET":
             return httpx.Response(200, json={"progress": 100})
         if request.method == "DELETE":
@@ -792,8 +790,8 @@ async def test_picture_search_handles_short_or_repeated_pages(repeated):
     offsets = []
 
     async def handler(request):
-        if request.url.path.endswith("/humanModel"):
-            return httpx.Response(200, json={"modelData": "model"})
+        if request.method == "POST" and request.url.path.endswith("/searchByPic"):
+            return httpx.Response(200, json={"taskID": "task"})
         if request.method == "GET":
             return httpx.Response(200, json={"progress": 100})
         if request.method == "DELETE":
@@ -818,7 +816,7 @@ async def test_picture_search_handles_short_or_repeated_pages(repeated):
     assert bool(result.get("resultsIncomplete")) == repeated
 
 
-async def test_indexed_person_picture_is_fetched_and_modelled_before_search():
+async def test_indexed_person_picture_is_fetched_and_uploaded_for_search():
     import json
 
     calls = []
@@ -828,21 +826,16 @@ async def test_indexed_person_picture_is_fetched_and_modelled_before_search():
         assert request.headers["authorization"].startswith("Basic ")
         if request.url.path == "/picture":
             return httpx.Response(200, content=b"\xff\xd8test-picture")
-        if request.url.path.endswith("/humanModel"):
-            body = await request.aread()
-            assert b'name="humanModel"' in body and b'name="human"' in body
-            assert b"\xff\xd8test-picture" in body
-            return httpx.Response(200, json={"statusCode": 1, "modelData": "model"})
         if request.url.path.endswith("/searchByPic"):
-            payload = json.loads(await request.aread())
-            assert payload["modelData"] == "model"
-            assert payload["similarity"] == 0.7
+            body = await request.aread()
+            assert b'name="searchByPic"' in body and b'name="picInfo"' in body
+            assert b"\xff\xd8test-picture" in body
             return httpx.Response(200, json={"taskID": "task"})
         if request.url.path.endswith("/progress"):
             return httpx.Response(200, json={"progress": 100})
         if request.url.path.endswith("/result"):
             payload = json.loads(await request.aread())
-            assert set(payload) == {"taskID", "searchResultPosition", "maxResults"}
+            assert set(payload) == {"taskID", "searchResultPosition", "maxResults", "similarity", "similaritySortType"}
             return httpx.Response(200, json={"targetInfo": [], "totalMatches": 0})
         assert request.method == "DELETE"
         return httpx.Response(200, json={"statusCode": 1})
@@ -854,7 +847,7 @@ async def test_indexed_person_picture_is_fetched_and_modelled_before_search():
         await explorer.picture_search(device, {"path": "/picture?id=1", "target": {"type": "human"}},
                                       [1], start, start.replace(minute=1), 70)
     assert [path.rsplit("/", 1)[-1] for _, path in calls] == [
-        "picture", "humanModel", "searchByPic", "progress", "result", "searchByPic"]
+        "picture", "searchByPic", "progress", "result", "searchByPic"]
 
 
 @pytest.mark.parametrize("path", ["https://other/picture", "//other/picture", "/etc/passwd"])
@@ -877,7 +870,7 @@ async def test_recorder_picture_does_not_follow_redirects():
     assert calls == ["recorder"]
 
 
-async def test_person_model_failure_does_not_submit_search():
+async def test_person_search_reports_recorder_rejection():
     calls = []
 
     async def handler(request):
@@ -888,10 +881,10 @@ async def test_person_model_failure_does_not_submit_search():
         device = SimpleNamespace(_session=client, _auth_method=httpx.BasicAuth("a", "b"),
                                  get_isapi_url=lambda path: "http://recorder/ISAPI/" + path)
         start = parse_time("2026-01-01T12:00:00Z")
-        with pytest.raises(explorer.DeviceSearchError, match="Person image modelling failed"):
+        with pytest.raises(explorer.DeviceSearchError, match="Recorder rejected the image search"):
             await explorer.picture_search(device, {"image": b"picture", "target": {"type": "human"}},
                                           [1], start, start.replace(minute=1))
-    assert calls == ["/ISAPI/Intelligent/humanModel"]
+    assert calls == ["/ISAPI/Intelligent/humanRecognition/searchByPic"]
 
 
 async def test_recorder_anpr_search_uses_event_index(monkeypatch):
@@ -1156,8 +1149,6 @@ async def test_picture_search_reports_device_error_and_cleans_up():
     calls = []
     async def handler(request):
         calls.append(request.method)
-        if request.url.path.endswith("/humanModel"):
-            return httpx.Response(200, json={"modelData": "model"})
         if request.method == "POST" and request.url.path.endswith("searchByPic"):
             return httpx.Response(200, json={"taskID": "task1"})
         if request.method == "GET":
@@ -1171,7 +1162,7 @@ async def test_picture_search_reports_device_error_and_cleans_up():
         with pytest.raises(explorer.DeviceSearchError):
             await explorer.picture_search(device, {"image": b"jpeg", "target": {"type": "human"}},
                                           [1], start, start.replace(minute=1))
-    assert calls == ["POST", "POST", "GET", "DELETE"]
+    assert calls == ["POST", "GET", "DELETE"]
 
 
 async def test_camera_preview_is_shared_and_refreshed_hourly(monkeypatch):

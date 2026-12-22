@@ -677,31 +677,6 @@ async def recorder_picture(device, path):
     return bytes(image)
 
 
-async def human_picture_model(device, image, image_url, rect):
-    """Create the target model required by the recorder's asynchronous human search."""
-    # The modelling endpoint requires a non-empty normalized target rectangle.
-    condition = {"Rect": rect if rect.get("width") and rect.get("height") else
-                 {"x": 0, "y": 0, "width": 1, "height": 1}}
-    if image is None:
-        condition["URL"] = image_url
-        kwargs = {"json": condition}
-    else:
-        kwargs = {"files": {
-            "humanModel": (None, json.dumps(condition), "text/json"),
-            "human": ("picture.jpg", bytes(image), "application/octet-stream"),
-        }}
-    response = await device._session.post(device.get_isapi_url("Intelligent/humanModel?format=json"),
-        auth=device._auth_method, timeout=90, follow_redirects=False, **kwargs)
-    try:
-        result = image_search_json(response)
-    except DeviceSearchError as error:
-        raise DeviceSearchError(f"Person image modelling failed. {error}") from None
-    model = result.get("modelData")
-    if not isinstance(model, str) or not model:
-        raise DeviceSearchError("The recorder could not model the selected person image. Try a clearer image.")
-    return model
-
-
 async def face_picture_model(device, image, image_url, rect):
     """Detect and model the selected face before submitting an asynchronous search."""
     condition = {"algorithmType": "faceDetect,faceModel"}
@@ -760,9 +735,11 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
     choice = [{"channelID": str(c)} for c in channels]
     result_limit = SEARCH_RESULT_LIMIT
     if kind == "human":
-        model = await human_picture_model(device, image, image_url, rect)
-        payload = {**times, "choiceChannel": choice, "maxResults": 100,
-                   "similarity": similarity / 100, "modelData": model}
+        # The recorder's person search accepts the picture directly. Its separate
+        # humanModel endpoint is unavailable on some NVR firmware versions.
+        payload = {**times, "choiceChannel": choice, "maxResults": 30, "rect": rect,
+                   "picInfo": {"filePathType": "multipart" if image is not None else "URL",
+                               "filePath": "" if image is not None else image_url}}
     elif kind == "vehicle":
         field, binary_field = "vehicleInfo", "vehicleImage"
         payload = {"vehicleInfo": {**times, "Rect": rect, "channels": channels}}
@@ -776,9 +753,14 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
                    "ageGroup": "any", "gender": "unknown", "glasses": "unknown", "smile": "unknown",
                    "mask": "unknown", "faceExpression": "unknown", "sortType": "similarity"}
     path = paths[kind]
-    kwargs = {"json": payload} if kind in ("human", "face") or image is None else {
-        "files": {field: (None, json.dumps(payload[field] if kind == "vehicle" else payload)),
-                  binary_field: ("picture.jpg", bytes(image), "image/jpeg")}}
+    if kind == "human" and image is not None:
+        kwargs = {"files": {"searchByPic": (None, json.dumps(payload)),
+                            "picInfo": ("picture.jpg", bytes(image), "image/jpeg")}}
+    elif kind in ("human", "face") or image is None:
+        kwargs = {"json": payload}
+    else:
+        kwargs = {"files": {field: (None, json.dumps(payload[field])),
+                            binary_field: ("picture.jpg", bytes(image), "image/jpeg")}}
     response = await device._session.post(device.get_isapi_url(path + "?format=json"),
         auth=device._auth_method, timeout=90, follow_redirects=False, **kwargs)
     task = image_search_json(response)
@@ -812,7 +794,8 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
             body = {"taskID": task_id, "searchResultPosition": position, "maxResults": size,
                     "similarity": similarity / 100, "similaritySortType": "reverse"}
             if kind == "human":
-                body = {"taskID": task_id, "searchResultPosition": position, "maxResults": size}
+                body = {"taskID": task_id, "searchResultPosition": position, "maxResults": size,
+                        "similarity": similarity / 100, "similaritySortType": "reverse"}
             elif kind == "face":
                 body = {"searchResultPosition": position, "maxResults": size}
             response = await device._session.post(device.get_isapi_url(result_path), params=query,

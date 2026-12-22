@@ -22,6 +22,8 @@ Search by attributes loads the selected target's options from the recorder. Buil
 
 AcuSeek offers the languages advertised by the selected recorder and reloads examples when the language changes. Attribute descriptions use the selected language. Search execution still depends on the recorder's AI model availability.
 
+Person picture searches submit the selected image using the recorder web client's `searchByPic` format. Recorder analysis-engine errors can still prevent a search from starting.
+
 ## Screenshots
 
 All footage below is synthetic and the Home Assistant instance is an isolated test fixture.
