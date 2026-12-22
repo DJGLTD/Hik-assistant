@@ -298,7 +298,7 @@ test("timeline loads subsequent event pages and retries failures", async ({page}
     const original = p.api.bind(p);
     let failed = false;
     p.api = (action, data) => {
-      if (action !== "viewer_events") return original(action, data);
+      if (action !== "viewer_events" || !data.markersOnly) return original(action, data);
       const start = Date.parse(data.start);
       if (!data.page.offset) return Promise.resolve({result:[{time:new Date(start+1000).toISOString(),
         type:"peopleDetection"}], nextPage:{id:"fixture",offset:100}});
