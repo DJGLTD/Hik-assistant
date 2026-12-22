@@ -2,6 +2,28 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("AcuSeek loads recorder examples automatically and retries failures", async ({page}) => {
+  await configureFixture(page);
+  let attempts = 0;
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action !== "seek_examples") return route.continue();
+    attempts++;
+    if (attempts === 1) return route.fulfill({status:503, json:{error:"Unavailable"}});
+    return route.fulfill({json:{examples:[{key:1, text:"Person in White"}]}});
+  });
+  await page.goto("/hik-assistant");
+  await page.getByRole("button", {name:"Smart Search", exact:true}).click();
+  await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
+  await expect(page.getByText("Recorder examples unavailable.")).toBeVisible();
+  await page.getByRole("button", {name:"Retry examples"}).click();
+  const examples = page.getByLabel("Recorder search examples");
+  await expect(examples).toBeEnabled();
+  await examples.selectOption("1");
+  await expect(page.getByLabel("AcuSeek description")).toHaveValue("Person in White");
+  expect(attempts).toBe(2);
+});
+
 async function openPanel(page, baseline = false) {
   await configureFixture(page, baseline);
   await page.goto("/hik-assistant");

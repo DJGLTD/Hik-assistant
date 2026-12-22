@@ -634,20 +634,11 @@ class HikAssistantPanel extends HTMLElement {
       this.seekExample = example || null;
       if (example) this.text.value = example.text;
     };
-    this.seekLanguage.onchange = () => {
-      this.seekExample = null; this.exampleTerms = [];
-      this.seekExamples.replaceChildren();
-      this.el("option", "Choose an example", this.seekExamples).value = "";
-    };
-    this.button(this.seekOptions, "Load recorder examples", async () => {
-      const language = this.seekLanguage.value;
-      const {examples} = await this.api("seek_examples", {language});
-      if (this.seekLanguage.value !== language) return;
-      this.seekExample = null; this.exampleTerms = examples;
-      this.seekExamples.replaceChildren();
-      this.el("option", "Choose an example", this.seekExamples).value = "";
-      for (const example of examples) this.el("option", example.text, this.seekExamples).value = String(example.key);
-    });
+    this.seekLanguage.onchange = () => this.loadSeekExamples();
+    this.seekExamplesStatus = this.el("small", "", this.seekOptions);
+    this.seekExamplesStatus.setAttribute("role", "status");
+    this.retrySeekExamples = this.button(this.seekOptions, "Retry examples", () => this.loadSeekExamples());
+    this.retrySeekExamples.hidden = true;
     const typeLabel = this.el("label", "AcuSeek target", this.seekOptions);
     this.targetType = this.el("select", undefined, typeLabel);
     for (const type of ["all", "human", "vehicle", "nonmotorVehicle", "item", "animal"]) {
@@ -1515,6 +1506,7 @@ class HikAssistantPanel extends HTMLElement {
     const d = this.devices?.find(x => x.id === this.entry.value);
     for (const c of d?.cameras || []) this.el("option", c.name, this.channel).value = c.id;
     this.searchCameraOptions();
+    if (this.searchMode === "AcuSeek" && this.seekExamplesStatus) this.loadSeekExamples();
   }
   defaultDashboardPath() {
     const hass = this._hass;
@@ -1565,6 +1557,31 @@ class HikAssistantPanel extends HTMLElement {
     this.seekStatus.textContent = "";
     this.searchAction.textContent = mode === "ANPR" ? "Search plates" : mode === "AcuSeek" ? "Search by description" : "Search similar";
     this.results?.replaceChildren();
+    if (mode === "AcuSeek") this.loadSeekExamples();
+  }
+  async loadSeekExamples() {
+    const generation = this.seekExamplesGeneration = (this.seekExamplesGeneration || 0) + 1;
+    const language = this.seekLanguage.value, entry = this.entry.value;
+    this.seekExample = null;
+    this.exampleTerms = [];
+    this.seekExamples.replaceChildren();
+    this.el("option", "Choose an example", this.seekExamples).value = "";
+    this.seekExamples.disabled = true;
+    this.retrySeekExamples.hidden = true;
+    this.seekExamplesStatus.textContent = "Loading recorder examples…";
+    const current = () => generation === this.seekExamplesGeneration && language === this.seekLanguage.value && entry === this.entry.value;
+    try {
+      const {examples} = await this.api("seek_examples", {language});
+      if (!current()) return;
+      this.exampleTerms = Array.isArray(examples) ? examples : [];
+      for (const example of this.exampleTerms) this.el("option", example.text, this.seekExamples).value = String(example.key);
+      this.seekExamples.disabled = !this.exampleTerms.length;
+      this.seekExamplesStatus.textContent = this.exampleTerms.length ? "" : "No recorder examples available.";
+    } catch (error) {
+      if (!current()) return;
+      this.seekExamplesStatus.textContent = "Recorder examples unavailable.";
+      this.retrySeekExamples.hidden = false;
+    }
   }
   searchCameraOptions() {
     if (!this.searchChannels) return;
@@ -1618,6 +1635,7 @@ class HikAssistantPanel extends HTMLElement {
         this.seekLanguage.replaceChildren();
         for (const language of first.languages) this.el("option", language, this.seekLanguage).value = language;
         if (first.languages.includes(selected)) this.seekLanguage.value = selected;
+        else this.loadSeekExamples();
       }
     }
     this.seekStatus.textContent = lines.join("\n");

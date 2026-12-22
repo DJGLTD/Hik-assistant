@@ -16,6 +16,8 @@ Playback controls share one row with 10-second back and forward buttons, play/pa
 
 Intelligent search renders results in batches of 50. The recorder adapter collects up to 5,000 matches and explains when the limit is reached or the recorder stops returning pages early.
 
+AcuSeek loads the recorder's example descriptions when the mode or language changes. Failed requests offer a retry while free-text entry remains available.
+
 ## Screenshots
 
 All footage below is synthetic and the Home Assistant instance is an isolated test fixture.
@@ -73,7 +75,7 @@ The existing backend and API contracts remain unchanged. This branch can be reve
 - `frontend/camera-card.js` corrects the HLS latency configuration used by the card.
 - `tests/ui/`, `playwright.config.cjs` and npm files provide the isolated browser fixture and test suite.
 - `tests/test_camera_card.cjs` checks the corrected HLS settings.
-- The manifest version is 1.9.9. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
+- The manifest version is 2.0.0. Project guidance lives in `AGENTS.md` and `.agents/skills/hik-assist-ui-ux/`.
 
 Access settings expose restricted camera mode per recorder. New installations use restricted mode by default. Existing installations retain their current setting until an administrator confirms a change. The change reloads the integration and can affect standard camera cards.
 
