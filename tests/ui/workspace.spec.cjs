@@ -854,6 +854,51 @@ async function capture(page, name, project) {
   }
 }
 
+test("event playback opens directly and reuses authorised buffered video", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  const actions = [];
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/hik_assistant/explorer/image/synthetic-event", route =>
+    route.fulfill({path:path.join(__dirname, "generated/scene.jpg"), contentType:"image/jpeg"}));
+  await page.route("**/api/hik_assistant/stream/play.m3u8", async route => {
+    await held;
+    await route.continue();
+  });
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (["play","recordings","watch_seek"].includes(body.action)) actions.push(body.action);
+    if (body.action === "viewer_events") {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.result[0].image = {previewToken:"synthetic-event"};
+      return route.fulfill({json:data});
+    }
+    if (body.action !== "play") return route.continue();
+    const response = await route.fetch();
+    return route.fulfill({json:{...await response.json(), playbackStart:body.eventTime}});
+  });
+  await panel.getByRole("button", {name:"View North entrance live"}).click();
+  const event = panel.locator(".viewer-event").first().getByRole("button").first();
+  const thumbnail = panel.locator(".viewer-event img").first();
+  await thumbnail.scrollIntoViewIfNeeded();
+  await expect.poll(() => thumbnail.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+  await event.click();
+  try {
+    await expect(panel.locator(".stage .badge")).toContainText("Opening recording");
+    expect(actions[0]).toBe("play");
+    await expect(panel.locator(".stage canvas.stage-preview")).toBeVisible();
+    await panel.locator(".stage").evaluate(el => el.scrollIntoView({block:"center"}));
+    await capture(page, "event-start", info.project.name);
+  } finally { release(); }
+  await expect(panel.locator(".stage .badge")).toHaveText("Playback");
+  await expect(panel.locator(".stage canvas.stage-preview")).toHaveCount(0);
+  await event.click();
+  await expect.poll(() => actions.filter(a => a === "watch_seek").length).toBe(1);
+  expect(actions.filter(a => a === "play")).toHaveLength(1);
+});
+
 test("personal groups preserve recorder identity and two-camera views", async ({page},info) => {
   await configureFixture(page);
   await page.route("**/api/hik_assistant/explorer",async route => {

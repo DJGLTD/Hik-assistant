@@ -1,0 +1,32 @@
+# Event playback in 3.2.5
+
+Selecting an event sends its timestamp and a narrow time range directly to
+the existing play action. The recorder search, pagination, bounds checks and
+authorization stay on the server. The player starts loading before the panel
+requests the day index. Recent notification links retry an HTTP 400 while the
+recording is being indexed, with intervals of 1, 2, 4, 4 and 4 seconds.
+
+When available, the camera event's decoded thumbnail is displayed with
+“Opening recording” and the selected time until the player signals playback.
+It is a still image. Closing the viewer clears it. A buffered event on the same
+recorder and camera uses the authorized watch_seek action before moving the
+playhead. Selecting another event invalidates the previous request and closes
+any late stream it returns.
+
+## Verification
+
+Run `node --test tests/*.cjs` and the Playwright suite described in the
+[UI guide](README.md). The event playback test holds the synthetic HLS
+playlist, checks request ordering and the still, then releases the stream and
+checks that selecting the same event reuses the session. See the
+[desktop](screenshots/event-start-desktop.png) and
+[mobile](screenshots/event-start-mobile.png) captures.
+
+## Remaining measurement
+
+Synthetic playlists cannot establish cold recorder startup time. Compare
+several unbuffered events on the same recorder and network, measuring from
+selection to the first advancing frame. Separately measure a seek inside the
+existing buffer. Check recorded audio, timestamp alignment, rapid switching
+and the companion app on physical devices. Keep private media and signed
+request URLs out of test artifacts.

@@ -41,7 +41,7 @@ class HikAssistantPanel extends HTMLElement {
       })
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `Request failed (HTTP ${response.status}).`);
+    if (!response.ok) throw Object.assign(new Error(data.error || `Request failed (HTTP ${response.status}).`), {status:response.status});
     return data;
   }
   warmHls() {
@@ -897,7 +897,10 @@ class HikAssistantPanel extends HTMLElement {
       this.timelinePanel.hidden = false;
       await this.loadTimeline();
     });
-    this.stopViewing = this.button(this.toolbar, "Stop viewing", () => this.endWatch());
+    this.stopViewing = this.button(this.toolbar, "Stop viewing", () => {
+      this.cancelTimelineSeek();
+      return this.endWatch();
+    });
     this.stopViewing.hidden = true;
     this.playbackButton.className = this.liveButton.className = "review-key";
     this.stopViewing.className = this.ptzButton.className = "secondary-key";
@@ -2157,6 +2160,19 @@ class HikAssistantPanel extends HTMLElement {
     const time = this.timelineStart + Number(this.timelineSlider.value)*1000;
     const item = this.timelineItems?.find(r => Date.parse(r.startTime) <= time && Date.parse(r.endTime) > time);
     if (!item && !this.timelineRecordingsLoading) throw new Error("No recording at the selected time.");
+    if (await this.seekBuffered(time, entry, channel, generation)) return;
+    if (generation !== this.timelineSeekGeneration) return;
+    const end = Math.min(item ? Date.parse(item.endTime) : this.timelineStart + 86400000, time + 3600000);
+    const stream = await this.api("play", {start:new Date(time).toISOString(), end:new Date(end).toISOString(),
+      eventTime:new Date(time).toISOString()});
+    if (generation !== this.timelineSeekGeneration || this.timelinePanel.hidden ||
+        entry !== this.entry.value || channel !== Number(this.channel.value)) {
+      if (stream.token) await this.api("watch_end", {token:stream.token}).catch(() => {});
+      return;
+    }
+    await this.watch(stream, "playback");
+  }
+  async seekBuffered(time, entry, channel, generation) {
     const relative = (time - this.playbackOrigin) / 1000;
     if (generation === this.timelineSeekGeneration && this.token && this.playbackBufferToken === this.token &&
         this.viewerKind === "playback" &&
@@ -2168,25 +2184,18 @@ class HikAssistantPanel extends HTMLElement {
           try {
             await this.api("watch_seek", {token, time:new Date(time).toISOString()});
           } catch (error) {
-            if (this.token === token) await this.endWatch();
+            if (generation !== this.timelineSeekGeneration || this.token !== token) return true;
+            await this.endWatch();
             throw error;
           }
-          if (generation !== this.timelineSeekGeneration || this.token !== token || this.timelinePanel.hidden) return;
+          if (generation !== this.timelineSeekGeneration || this.token !== token || this.timelinePanel.hidden) return true;
           this.video.currentTime = relative;
           if (this.video.paused) await this.video.play().catch(() => {});
-          return;
+          return true;
         }
       }
     }
-    const end = Math.min(item ? Date.parse(item.endTime) : this.timelineStart + 86400000, time + 3600000);
-    const stream = await this.api("play", {start:new Date(time).toISOString(), end:new Date(end).toISOString(),
-      eventTime:new Date(time).toISOString()});
-    if (generation !== this.timelineSeekGeneration || this.timelinePanel.hidden ||
-        entry !== this.entry.value || channel !== Number(this.channel.value)) {
-      if (stream.token) await this.api("watch_end", {token:stream.token}).catch(() => {});
-      return;
-    }
-    await this.watch(stream, "playback");
+    return false;
   }
   async setupPtz(entry, channel) {
     const status = await this.api("ptz_status", {entry, channel}).catch(() => null);
@@ -2431,7 +2440,8 @@ class HikAssistantPanel extends HTMLElement {
       indicator.className = "event-icon";
       this.icon("Alert", indicator);
       const review = this.button(label, this.eventTitle(event), async () => {
-        await this.reviewPlate(event.time, entry, channel);
+        const image = row.querySelector("img");
+        await this.reviewPlate(event.time, entry, channel, {preview:image});
         row.classList.add("read");
       });
       const date = new Date(event.time);
@@ -3558,28 +3568,34 @@ class HikAssistantPanel extends HTMLElement {
       return false;
     }
   }
-  async reviewPlate(time, entry, channel, {current = () => true, retryRecent = false} = {}) {
+  async reviewPlate(time, entry, channel, {current:active = () => true, retryRecent = false, preview} = {}) {
     const moment = new Date(time);
     if (isNaN(moment)) throw new Error("The detection has no valid timestamp.");
     this.selectCamera(entry, channel);
+    this.cancelTimelineSeek();
+    const generation = this.timelineSeekGeneration;
+    const current = () => active() && this.isConnected && generation === this.timelineSeekGeneration &&
+      this.entry.value === entry && Number(this.channel.value) === Number(channel);
+    if (!current()) return;
+    if (!this.timelinePanel.hidden && await this.seekBuffered(moment.getTime(), entry, Number(channel), generation)) return;
     const range = {start:new Date(moment.getTime() - 15000).toISOString(),
       end:new Date(moment.getTime() + 45000).toISOString()};
-    let recording;
+    // The play endpoint already searches all pages and clamps to the matching recording.
     const attempts = retryRecent && Date.now() - moment.getTime() < 120000 &&
-      moment.getTime() <= Date.now() ? 4 : 1;
+      moment.getTime() <= Date.now() ? 6 : 1;
     for (let attempt = 0; attempt < attempts && current(); attempt++) {
-      const data = await this.api("recordings", {...range, entry, channel});
-      recording = data.result.find(r => Date.parse(r.startTime) <= moment.getTime() &&
-        Date.parse(r.endTime) >= moment.getTime());
-      if (recording || attempt === attempts - 1) break;
-      await new Promise(resolve => setTimeout(resolve, 4000));
+      let stream;
+      try {
+        stream = await this.api("play", {...range, entry, channel, eventTime:moment.toISOString()});
+      } catch (error) {
+        if (!current()) return;
+        if (error.status !== 400 || attempt === attempts - 1) throw error;
+        await new Promise(resolve => setTimeout(resolve, Math.min(4000, 1000 * (2 ** attempt))));
+        continue;
+      }
+      if (!current()) { await this.api("watch_end", {token:stream.token}).catch(() => {}); return; }
+      return this.watch(stream, "playback", {preview, eventTime:moment});
     }
-    if (!current()) return;
-    if (!recording) throw new Error("No recording contains this event.");
-    const stream = await this.api("play", {...this.recordingRange(recording, range),
-      entry, channel, eventTime:moment.toISOString()});
-    if (!current()) { await this.api("watch_end", {token:stream.token}).catch(() => {}); return; }
-    await this.watch(stream, "playback");
   }
   recordingRange(item, range) {
     const start = Math.max(Date.parse(range.start), Date.parse(item.startTime || range.start));
@@ -4445,6 +4461,11 @@ class HikAssistantPanel extends HTMLElement {
     return item.promise;
   }
   async endWatch() {
+    if (this.eventOpening) {
+      this.eventStill?.remove();
+      this.eventStill = null;
+      this.eventOpening = false;
+    }
     this.mediaDialog?.close();
     this.stopRecording();
     this.resetZoom?.();
@@ -4545,7 +4566,7 @@ class HikAssistantPanel extends HTMLElement {
       if (this.continuingPlayback === token) this.continuingPlayback = null;
     }
   }
-  async watch({url, token, playbackStart, playbackEnd, offset = 0}, kind = "live") {
+  async watch({url, token, playbackStart, playbackEnd, offset = 0}, kind = "live", {preview, eventTime} = {}) {
     await this.endWatch();
     if (kind === "playback" && this.stagePreview) this.stagePreview.hidden = true;
     this.showViewer(kind);
@@ -4562,10 +4583,18 @@ class HikAssistantPanel extends HTMLElement {
       const date = new Date(this.playbackMoment);
       this.timelineDate.value = `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,"0")}-${String(date.getDate()).padStart(2,"0")}`;
       this.timelinePanel.hidden = false;
-      this.loadTimeline().catch(() => {});
+      // Start fetching the video before issuing the day's three index searches.
+      this.timelineSlider.value = date.getHours()*3600 + date.getMinutes()*60 + date.getSeconds();
     }
     this.stopViewing.hidden = false;
     this.video.onplaying = () => {
+      if (this.token !== token) return;
+      if (this.eventOpening) {
+        this.eventStill?.remove();
+        this.eventStill = null;
+        this.eventOpening = false;
+        this.badge.textContent = "Playback";
+      }
       clearTimeout(this.playbackBoundaryTimer);
       if (kind === "playback") this.playbackBufferToken = token;
       this.reportPlayback(token, true);
@@ -4600,6 +4629,19 @@ class HikAssistantPanel extends HTMLElement {
       }
     } : null;
     this.badge.textContent = kind === "live" ? "Connecting" : "Playback";
+    if (eventTime) {
+      this.eventOpening = true;
+      this.badge.textContent = "Opening recording · " + eventTime.toLocaleTimeString();
+      if (preview?.naturalWidth) {
+        // Thumbnail blob URLs are revoked on load. Copy only the decoded pixels.
+        const still = this.el("canvas", undefined, this.stage);
+        still.className = "stage-preview";
+        still.width = Math.min(640, preview.naturalWidth);
+        still.height = Math.max(1, Math.round(still.width * preview.naturalHeight / preview.naturalWidth));
+        still.getContext("2d").drawImage(preview, 0, 0, still.width, still.height);
+        this.eventStill = still;
+      }
+    }
     this.heartbeat = setInterval(() => this.reportPlayback(token, !this.video.paused), 10000);
     this.video.onended = kind === "playback" && playbackEnd
       ? () => this.continuePlayback(token, playbackEnd) : () => this.endWatch();
@@ -4654,6 +4696,7 @@ class HikAssistantPanel extends HTMLElement {
     this.hls.loadSource(url);
     this.hls.attachMedia(this.video);
     this.video.play().catch(() => {});
+    if (kind === "playback" && playbackStart) this.loadTimeline().catch(() => {});
     if (kind === "live") {
       this.liveEdgeTimer = setInterval(() => this.checkLiveEdge(token), 5000);
       let playing = false;
