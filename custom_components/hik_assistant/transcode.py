@@ -2,11 +2,30 @@
 
 import asyncio
 from contextlib import suppress
+from dataclasses import replace
 import logging
 import re
 import secrets
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def tune_recording_worker(worker):
+    """Reduce the first playlist wait for our MPEG-TS recording relay only."""
+    # HA exposes no per-stream duration argument. Replace the worker's copy
+    # before add_provider, never edit the global settings or a live worker.
+    settings = getattr(worker, "_stream_settings", None)
+    if getattr(settings, "ll_hls", False):
+        with suppress(AttributeError, TypeError, ValueError):
+            # Keep the two-second event offset inside the first complete
+            # segment. HA allows 100ms tolerance for keyframe alignment.
+            target = max(3.0, 3 * settings.part_target_duration) - 0.1
+            if settings.min_segment_duration > target:
+                worker._stream_settings = replace(settings, min_segment_duration=target)
+    options = getattr(worker, "pyav_options", None)
+    if isinstance(options, dict):
+        # Our relay emits MPEG-TS with optional AAC, so avoid a long probe.
+        worker.pyav_options = {"analyzeduration": "700000", **options}
 
 
 def needs_h264(codec):
@@ -55,10 +74,11 @@ def stream_quality(stream):
 class TranscodeRelay:
     """Serve browser-compatible MPEG-TS over loopback HTTP."""
 
-    def __init__(self, binary, source, *, copy_video=False):
+    def __init__(self, binary, source, *, copy_video=False, recording=False):
         self.binary = binary
         self.source = source
         self.copy_video = copy_video
+        self.recording = recording
         self.token = secrets.token_urlsafe(32)
         self.server = None
         self.tasks = set()
@@ -84,7 +104,9 @@ class TranscodeRelay:
             output = self.output_arguments()
             process = await asyncio.create_subprocess_exec(
                 self.binary, "-nostdin", "-loglevel", "error", "-threads", "2",
-                "-rtsp_transport", "tcp", "-i", self.source,
+                "-rtsp_transport", "tcp",
+                *(("-analyzeduration", "700000") if self.recording else ()),
+                "-i", self.source,
                 *output, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
             errors = asyncio.create_task(self._read_errors(process.stderr))

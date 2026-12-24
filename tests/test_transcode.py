@@ -8,8 +8,26 @@ import subprocess
 import pytest
 
 from custom_components.hik_assistant.transcode import (
-    TranscodeRelay, dashboard_stream, needs_h264, quality_stream, stream_quality,
+    TranscodeRelay, dashboard_stream, needs_h264, quality_stream, stream_quality, tune_recording_worker,
 )
+
+
+def test_recording_tuning_is_local_and_preserves_shorter_settings():
+    from homeassistant.components.stream.core import StreamSettings
+
+    settings = StreamSettings(ll_hls=True, min_segment_duration=5.9, part_target_duration=1,
+                              hls_advance_part_limit=3, hls_part_timeout=2)
+    options = {"timeout": "10000000"}
+    worker = SimpleNamespace(_stream_settings=settings, pyav_options=options)
+    tune_recording_worker(worker)
+    assert settings.min_segment_duration == 5.9
+    assert options == {"timeout": "10000000"}
+    assert worker._stream_settings.min_segment_duration == 2.9
+    assert worker.pyav_options == {"timeout": "10000000", "analyzeduration": "700000"}
+    worker._stream_settings.min_segment_duration = 1.9
+    tune_recording_worker(worker)
+    assert worker._stream_settings.min_segment_duration == 1.9
+    tune_recording_worker(SimpleNamespace())
 
 
 def test_dashboard_stream_prefers_enabled_h264_secondary():
@@ -58,8 +76,9 @@ def test_browser_conversion_selection(codec, expected):
 
 
 @pytest.mark.parametrize("chunks", [[b"transport-stream", b""], [b""]])
-async def test_conversion_uses_video_only_even_when_decoding_fails(monkeypatch, chunks):
-    relay = TranscodeRelay("ffmpeg", "rtsp://127.0.0.1/camera")
+@pytest.mark.parametrize("recording", [False, True])
+async def test_conversion_uses_video_only_even_when_decoding_fails(monkeypatch, chunks, recording):
+    relay = TranscodeRelay("ffmpeg", "rtsp://127.0.0.1/camera", recording=recording)
     process = SimpleNamespace(
         stdout=SimpleNamespace(read=AsyncMock(side_effect=chunks)),
         stderr=SimpleNamespace(read=AsyncMock(return_value=b"")),
@@ -73,6 +92,7 @@ async def test_conversion_uses_video_only_even_when_decoding_fails(monkeypatch, 
     await relay._accept(reader, writer)
     spawn.assert_awaited_once()
     args = spawn.await_args.args
+    assert ("-analyzeduration" in args) is recording
     assert "rtsp://127.0.0.1/camera" in args
     assert "0:a:0?" in args and "-an" not in args
     assert "-xerror" not in args and "explode" not in args and "image2pipe" not in args

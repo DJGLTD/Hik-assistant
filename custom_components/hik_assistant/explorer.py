@@ -1618,7 +1618,7 @@ class Explorer:
                 "expires": monotonic() + 300}
             event["image"] = {"previewToken": token}
 
-    async def play(self, source, relay=None, transcode=False, audio=False):
+    async def play(self, source, relay=None, transcode=False, audio=False, *, recording=False):
         from homeassistant.components import stream
         from homeassistant.components.camera import get_dynamic_camera_stream_settings
         from homeassistant.setup import async_setup_component
@@ -1627,16 +1627,19 @@ class Explorer:
             if not await async_setup_component(self.hass, "stream", {}):
                 raise ValueError("Stream integration unavailable")
             if transcode or audio:
-                from .transcode import TranscodeRelay
+                from .transcode import TranscodeRelay, tune_recording_worker
 
                 if not await async_setup_component(self.hass, "ffmpeg", {}):
                     raise ValueError("FFmpeg integration unavailable")
                 from homeassistant.components.ffmpeg import get_ffmpeg_manager
-                converter = TranscodeRelay(get_ffmpeg_manager(self.hass).binary, source, copy_video=not transcode)
+                converter = TranscodeRelay(get_ffmpeg_manager(self.hass).binary, source,
+                                           copy_video=not transcode, recording=recording)
                 resources.append(converter)
                 source = await converter.start()
             settings = await get_dynamic_camera_stream_settings(self.hass, "camera.hik_assistant")
             worker = stream.create_stream(self.hass, source, options={}, dynamic_stream_settings=settings)
+            if recording and (transcode or audio):
+                tune_recording_worker(worker)
         except BaseException:
             for resource in reversed(resources):
                 await resource.close()
@@ -2416,7 +2419,7 @@ class ExplorerView(HomeAssistantView):
                     # Recorded audio can differ from the current live stream settings.
                     # The relay maps audio optionally, so silent recordings still work.
                     worker = await ex.play(source, relay, transcode=convert,
-                                           audio=True)
+                                           audio=True, recording=True)
                     media = f"{playback_from.isoformat()} – {end.isoformat()}"
                     token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"),
                                      media, playback_range=(playback_from, end), address=policy_address(request),

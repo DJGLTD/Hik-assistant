@@ -22,6 +22,23 @@ checks that selecting the same event reuses the session. See the
 [desktop](screenshots/event-start-desktop.png) and
 [mobile](screenshots/event-start-mobile.png) captures.
 
+## Recording startup benchmark
+
+Run `python -m scripts.benchmark_playback` in the test environment with
+Home Assistant and imageio-ffmpeg. Three local runs with real-time synthetic
+H.264, silent AAC and two-second keyframes each measured 6.75 s baseline and
+4.65 s tuned to the first master playlist, rounded to hundredths. The script
+verifies both codec declarations. It excludes the recorder, RTSP input,
+browser decoding and network latency. The local optional TurboJPEG snapshot
+library was unavailable. This benchmark uses no JPEG snapshots.
+
+The playback worker targets three seconds instead of six for default HLS
+segments, aligned to the next keyframe. It preserves shorter settings and
+uses a guarded override of Home Assistant's internal worker settings. Recheck
+this on Home Assistant upgrades. Both recording relay and demuxer limit
+initial stream analysis to 700 ms of media. Check cameras with delayed
+audio or long keyframe intervals. Live workers retain their original settings.
+
 ## Remaining measurement
 
 Synthetic playlists cannot establish cold recorder startup time. Compare
