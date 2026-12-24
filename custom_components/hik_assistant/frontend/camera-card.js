@@ -93,7 +93,16 @@ class HikAssistantCameraCard extends HTMLElement {
   setConfig(config) {
     if (config.entity && !config.entity.startsWith("camera."))
       throw new Error("Select a Hik Assistant camera entity.");
+    const previous = this.config;
     this.config = config;
+    this.caption.hidden = config.show_title === false;
+    if (previous && this.camera && ["entry","channel","entity","quality","mode"].every(key => previous[key] === config[key])) {
+      this.caption.textContent = config.name || this.camera.name;
+      this.button.setAttribute("aria-label", "Open live view for " + this.caption.textContent);
+      this.transport.hidden = !this.hasPlayed || config.show_status === false;
+      if (this.hls) this.showHlsStatus(this.hls.latency);
+      return;
+    }
     this.clearPreview();
     this.caption.textContent = config.name || "Hik Assistant camera";
     if (!config.entity && !config.entry) this.message.textContent = "Select a camera in card settings";
@@ -162,11 +171,11 @@ class HikAssistantCameraCard extends HTMLElement {
         const device = available.devices.find(item => item.id === camera.entry);
         const selected = device?.cameras.find(item => item.id === camera.channel);
         if (!selected?.permissions.includes("live")) throw new Error();
-        camera.name = config.name || selected.name;
+        camera.name = selected.name;
       }
       if (generation !== this.generation || !this.isConnected) return;
       this.camera = camera;
-      this.caption.textContent = config.name || camera.name;
+      this.caption.textContent = this.config.name || camera.name;
       this.button.disabled = false;
       this.button.setAttribute("aria-label", "Open live view for " + this.caption.textContent);
       if (config.mode !== "preview") {
@@ -185,7 +194,7 @@ class HikAssistantCameraCard extends HTMLElement {
       this.message.hidden = true;
       this.camera = camera;
       this.button.disabled = false;
-      this.caption.textContent = config.name || camera.name;
+      this.caption.textContent = this.config.name || camera.name;
       this.button.setAttribute("aria-label", "Open live view for " + this.caption.textContent);
     } catch (_) {
       if (generation !== this.generation) return;
@@ -208,6 +217,7 @@ class HikAssistantCameraCard extends HTMLElement {
     clearInterval(this.progressTimer);
     clearTimeout(this.liveRetry);
     this.progress = null;
+    this.lastCatchUp = 0;
     this.hasPlayed = false;
     if (this.transport) this.transport.hidden = true;
     clearTimeout(this.nativeTimeout);
@@ -230,6 +240,11 @@ class HikAssistantCameraCard extends HTMLElement {
       this.request("watch_end", {token}).catch(() => {});
     }
   }
+  showHlsStatus(latency) {
+    if (!this.transport) return;
+    this.transport.textContent = "● HLS" + (this.config?.show_delay !== false && Number.isFinite(latency)
+      ? " · ~" + Math.max(0, Math.round(latency)) + "s behind stream edge" : "");
+  }
   checkLiveProgress(token, camera) {
     if (this.token !== token || !this.visible || !this.isConnected) return;
     const video = this.nativePlayer ? this.nativePlayer.videoElement : this.video;
@@ -242,16 +257,17 @@ class HikAssistantCameraCard extends HTMLElement {
       const target = this.hls.targetLatency;
       const sync = this.hls.liveSyncPosition;
       if (Number.isFinite(latency) && Number.isFinite(target) && Number.isFinite(sync) &&
-          latency > Math.max(15, target * 2 + 3) && sync > video.currentTime + 2) {
+          latency > Math.max(6, target + 3) && sync > video.currentTime + 2 &&
+          Date.now() - (this.lastCatchUp || 0) >= 10000) {
         for (let i = 0; i < (video.seekable?.length || 0); i++) {
           if (sync >= video.seekable.start(i) && sync < video.seekable.end(i)) {
             video.currentTime = sync;
+            this.lastCatchUp = Date.now();
             break;
           }
         }
       }
-      if (this.transport && Number.isFinite(latency))
-        this.transport.textContent = "● HLS · ~" + Math.round(latency) + "s behind stream edge";
+      this.showHlsStatus(latency);
     }
     const time = video.currentTime;
     const quality = video.getVideoPlaybackQuality?.();
@@ -331,7 +347,7 @@ class HikAssistantCameraCard extends HTMLElement {
           this.hasPlayed = true;
           if (this.transport) {
             this.transport.textContent = "● WebRTC" + (this.streamQuality ? " · " + (this.streamQuality === "sub" ? "SD" : "HD") : "");
-            this.transport.hidden = false;
+            this.transport.hidden = this.config?.show_status === false;
           }
           clearTimeout(this.nativeTimeout);
           this.message.hidden = true;
@@ -396,7 +412,8 @@ class HikAssistantCameraCard extends HTMLElement {
       this.hls = new window.Hls({
         lowLatencyMode: true,
         maxLiveSyncPlaybackRate: 1.05,
-        liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 4,
+        // A segment count can mean very different delays on two recorders.
+        liveSyncDuration: 3,
         maxBufferLength: 12,
         maxMaxBufferLength: 20,
         backBufferLength: 10,
@@ -414,13 +431,18 @@ class HikAssistantCameraCard extends HTMLElement {
         xhr.setRequestHeader("Authorization", "Bearer " + auth.accessToken);
       }});
       this.hls.on(window.Hls.Events.LEVEL_LOADED, (_, data) => {
-        if (data.details.live && !data.details.partTarget) this.hls.targetLatency = 2 * data.details.targetduration;
+        if (!data.details.live || !this.hls || this.token !== token) return;
+        const {partTarget, targetduration} = data.details;
+        // Full-segment playlists need more headroom than partial segments.
+        const target = partTarget ? Math.max(3, 3 * partTarget) : Math.max(3, 1.5 * targetduration);
+        if (Number.isFinite(target) && this.hls.config.liveSyncDuration !== target)
+          this.hls.targetLatency = target;
       });
       this.hls.on(window.Hls.Events.ERROR, (_, data) => { if (data.fatal) fail(); });
       this.hls.on(window.Hls.Events.MANIFEST_PARSED, () => this.video.play().catch(() => {}));
       this.video.onplaying = () => {
         this.hasPlayed = true;
-        if (this.transport) { this.transport.textContent = "● HLS"; this.transport.hidden = false; }
+        if (this.transport) { this.transport.textContent = "● HLS"; this.transport.hidden = this.config?.show_status === false; }
         clearTimeout(this.liveRetry);
         this.message.hidden = true;
         this.video.hidden = false;
@@ -462,6 +484,13 @@ class HikAssistantCameraCard extends HTMLElement {
   getCardSize() { return 3; }
 }
 class HikAssistantCameraEditor extends HTMLElement {
+  update(changes) {
+    this.config = {...this.config, ...changes};
+    this.dispatchEvent(new CustomEvent("config-changed", {
+      detail:{config:this.config}, bubbles:true, composed:true
+    }));
+    this.render();
+  }
   setConfig(config) { this.config = config; this.render(); }
   set hass(hass) {
     this._hass = hass;
@@ -487,14 +516,13 @@ class HikAssistantCameraEditor extends HTMLElement {
     if (!this.select) {
       this.select = document.createElement("select");
       this.select.setAttribute("aria-label", "Hik Assistant camera");
-      this.select.style.cssText = "width:100%;padding:12px;color:var(--primary-text-color);background:var(--card-background-color)";
+      this.select.style.cssText = "box-sizing:border-box;width:100%;min-height:44px;padding:10px 12px;margin:4px 0;" +
+        "font:inherit;color:var(--primary-text-color);background:var(--card-background-color);" +
+        "border:1px solid var(--divider-color,#8886);border-radius:8px";
       this.select.addEventListener("change", () => {
         const selected = this.options?.find(o => o.key === this.select.value);
         if (!selected) return;
-        this.dispatchEvent(new CustomEvent("config-changed", {
-          detail:{config:{...this.config, entity:undefined, entry:selected.entry,
-            channel:selected.channel, name:selected.name}}, bubbles:true, composed:true
-        }));
+        this.update({entity:undefined, entry:selected.entry, channel:selected.channel, name:""});
       });
       this.append(this.select);
       this.mode = document.createElement("select");
@@ -503,9 +531,7 @@ class HikAssistantCameraEditor extends HTMLElement {
       this.mode.add(new Option("Live video", "live"));
       this.mode.add(new Option("Hourly preview", "preview"));
       this.mode.addEventListener("change", () => {
-        this.dispatchEvent(new CustomEvent("config-changed", {
-          detail:{config:{...this.config, mode:this.mode.value}}, bubbles:true, composed:true
-        }));
+        this.update({mode:this.mode.value});
       });
       this.append(this.mode);
       this.quality = document.createElement("select");
@@ -514,12 +540,45 @@ class HikAssistantCameraEditor extends HTMLElement {
       this.quality.add(new Option("SD · Sub stream", "sub"));
       this.quality.add(new Option("HD · Main stream", "main"));
       this.quality.addEventListener("change", () => {
-        this.dispatchEvent(new CustomEvent("config-changed", {
-          detail:{config:{...this.config, quality:this.quality.value}}, bubbles:true, composed:true
-        }));
+        this.update({quality:this.quality.value});
       });
       this.append(this.quality);
+      const heading = document.createElement("strong");
+      heading.textContent = "Appearance";
+      heading.style.cssText = "display:block;margin:16px 0 4px;color:var(--primary-text-color)";
+      this.append(heading);
+      const field = (title, type) => {
+        const label = document.createElement("label");
+        label.style.cssText = "display:flex;align-items:center;gap:10px;min-height:44px;color:var(--primary-text-color)";
+        const input = document.createElement("input");
+        input.type = type;
+        input.style.cssText = "width:20px;height:20px;accent-color:var(--primary-color)";
+        label.append(input, title);
+        this.append(label);
+        return input;
+      };
+      this.showTitle = field("Show title", "checkbox");
+      this.showTitle.onchange = () => this.update({show_title:this.showTitle.checked});
+      this.customName = field("Card title", "text");
+      this.customName.parentElement.style.flexDirection = "row-reverse";
+      this.customName.style.cssText = this.select.style.cssText + ";flex:1;min-width:0";
+      this.customName.placeholder = "Use camera name";
+      this.customName.onchange = () => this.update({name:this.customName.value.trim()});
+      this.showStatus = field("Show stream badge", "checkbox");
+      this.showStatus.onchange = () => this.update({show_status:this.showStatus.checked});
+      this.showDelay = field("Show HLS delay estimate", "checkbox");
+      this.showDelay.onchange = () => this.update({show_delay:this.showDelay.checked});
     }
+    this.showTitle.checked = this.config.show_title !== false;
+    this.customName.disabled = !this.showTitle.checked;
+    if (document.activeElement !== this.customName) this.customName.value = this.config.name || "";
+    this.showStatus.checked = this.config.show_status !== false;
+    this.showStatus.disabled = this.config.mode === "preview";
+    this.showDelay.checked = this.config.show_delay !== false;
+    this.showDelay.disabled = !this.showStatus.checked || this.showStatus.disabled;
+    for (const input of [this.customName,this.showStatus,this.showDelay])
+      input.parentElement.style.opacity = input.disabled ? "0.55" : "1";
+    this.quality.disabled = this.showStatus.disabled;
     this.mode.value = this.config.mode === "preview" ? "preview" : "live";
     this.quality.value = this.config.quality === "main" ? "main" : "sub";
     if (!this.devices) return;

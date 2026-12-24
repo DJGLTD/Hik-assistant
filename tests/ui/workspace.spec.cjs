@@ -1671,6 +1671,51 @@ test("timeline stays centered while dragging in either direction", async ({page}
   await center();
 });
 
+test("dashboard card display options preserve simultaneous live streams", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  await panel.evaluate(async p => {
+    await import("/hik-assistant-static/camera-card.js");
+    const host = document.createElement("section");
+    host.id = "card-check";
+    host.style.cssText = "position:fixed;inset:0;z-index:999;background:var(--primary-background-color);padding:16px;overflow:auto";
+    const pair = document.createElement("div");
+    pair.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:8px;max-width:720px;margin:auto";
+    host.append(pair);
+    document.body.append(host);
+    for (const channel of [1,2]) {
+      const card = document.createElement("hik-assistant-camera");
+      card.hass = p._hass;
+      card.setConfig({entry:"recorder",channel,name:"Test recorder · Camera "+channel});
+      pair.append(card);
+    }
+    const card = pair.firstElementChild;
+    const editor = card.constructor.getConfigElement();
+    editor.style.cssText = "display:block;max-width:480px;margin:16px auto";
+    editor.setConfig(card.config);
+    editor.hass = p._hass;
+    editor.addEventListener("config-changed",e => card.setConfig(e.detail.config));
+    host.append(editor);
+  });
+  const host = page.locator("#card-check");
+  const cards = host.locator("hik-assistant-camera");
+  await expect.poll(() => cards.evaluateAll(cs=>cs.filter(c=>c.video.currentTime>0).length),{timeout:20000}).toBe(2);
+  await cards.first().evaluate(c=>{ c.originalPlayer = c.hls; });
+  await host.getByLabel("Card title").fill("Front door");
+  await host.getByLabel("Card title").press("Tab");
+  await expect(cards.first().locator(".caption")).toHaveText("Front door");
+  await host.getByLabel("Show HLS delay estimate").uncheck();
+  await expect(cards.first().locator(".transport")).toHaveText("● HLS");
+  await host.getByLabel("Show title").uncheck();
+  await host.getByLabel("Show stream badge").uncheck();
+  await expect(cards.first().locator(".caption")).toBeHidden();
+  await expect(cards.first().locator(".transport")).toBeHidden();
+  await expect(cards.first().getByRole("button")).toHaveAccessibleName("Open live view for Front door");
+  await expect(cards.last().locator(".caption")).toBeVisible();
+  expect(await cards.first().evaluate(c=>!!c.hls && c.originalPlayer===c.hls && !c.video.paused)).toBe(true);
+  await capture(page, "card-display", info.project.name);
+});
+
 test("multi-camera layout and selection", async ({page}, info) => {
   await openPanel(page);
   await page.getByRole("button",{name:"Live grid"}).click();
