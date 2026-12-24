@@ -854,6 +854,55 @@ async function capture(page, name, project) {
   }
 }
 
+test("recorder layouts and camera notifications open playback", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  await capture(page, "connect-home", info.project.name);
+  await panel.getByRole("button", {name:"Show camera list"}).click();
+  await expect(panel.locator(".list-mode .camera-tile")).toHaveCount(4);
+  const toggle = panel.getByRole("button", {name:/Cameras on /});
+  await toggle.click();
+  await expect(panel.locator(".camera-grid")).toBeHidden();
+  await toggle.click();
+  await panel.getByRole("button", {name:"Show camera grid"}).click();
+  await panel.getByRole("button", {name:"Notifications",exact:true}).click();
+  const events = panel.locator(".notifications .viewer-event");
+  await expect(events).toHaveCount(4);
+  await capture(page, "connect-notifications", info.project.name);
+  await events.first().getByRole("button").click();
+  await expect(panel.locator(".viewer")).toBeVisible();
+  await expect(panel.locator(".notifications")).toBeHidden();
+  await expect(panel.locator(".toolbar").getByRole("button", {name:"Live view"})).toBeVisible();
+  await panel.getByRole("button", {name:"Cameras",exact:true}).click();
+  await panel.getByRole("button", {name:"View North entrance live"}).click();
+  await expect(panel.locator(".viewer-event").first()).toBeVisible();
+  await expect(panel.locator(".stage video")).toBeVisible();
+  await expect.poll(() => panel.locator(".stage video").evaluate(v => v.readyState)).toBeGreaterThan(1);
+  await capture(page, "connect-viewer", info.project.name);
+  const keys = panel.locator(".toolbar .transport-key:visible");
+  await expect(keys).toHaveCount(5);
+  expect(await keys.evaluateAll(items => new Set(items.map(item => item.offsetTop)).size)).toBe(1);
+  if (info.project.name === "mobile") {
+    const stage = await panel.locator(".stage").boundingBox();
+    const touch = await page.context().newCDPSession(page);
+    const y = stage.y + stage.height / 2;
+    for (const [type,x] of [["touchStart",270],["touchMove",180],["touchMove",90],["touchEnd",0]])
+      await touch.send("Input.dispatchTouchEvent", {type, touchPoints:x ? [{x,y}] : []});
+    await expect(panel.locator(".viewer-head h2")).toHaveText("Courtyard");
+  }
+  await panel.locator(".toolbar").getByRole("button", {name:"Playback",exact:true}).click();
+  await expect(panel.locator(".timeline button").first()).toBeVisible();
+  if (info.project.name === "mobile") {
+    const bar = await panel.locator(".timeline").boundingBox();
+    const marker = await panel.locator(".timeline button").first().boundingBox();
+    expect(marker.y + marker.height).toBeLessThanOrEqual(bar.y + bar.height);
+    const controls = await panel.locator(".timeline-actions").boundingBox();
+    const nav = await panel.locator(".bottom-nav").boundingBox();
+    expect(controls.y + controls.height).toBeLessThanOrEqual(nav.y);
+  }
+  await capture(page, "connect-review", info.project.name);
+});
+
 test("current viewers updates when Settings opens without loading policy", async ({page}, info) => {
   await configureFixture(page);
   let polls = 0;

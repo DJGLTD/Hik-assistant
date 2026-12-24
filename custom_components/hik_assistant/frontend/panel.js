@@ -82,6 +82,9 @@ class HikAssistantPanel extends HTMLElement {
       "Back 10 seconds":"M4 9a9 9 0 1 1 1 9 M4 3v6h6",
       "Forward 10 seconds":"M20 9a9 9 0 1 0-1 9 M20 3v6h-6",
       "Stop viewing":"M6 6h12v12H6z",
+      List:"M3 5h2m4 0h12M3 12h2m4 0h12M3 19h2m4 0h12",
+      Expand:"M6 9l6 6 6-6",
+      Alert:"M5 17h14l-2-3V9a5 5 0 0 0-10 0v5z M10 20q2 2 4 0 M12 2v2",
       Unmute:"M3 9h4l5-4v14l-5-4H3z M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 1 0 14",
       Mute:"M3 9h4l5-4v14l-5-4H3z M16 9l5 6 M21 9l-5 6",
       "No audio":"M3 9h4l5-4v14l-5-4H3z M16 9l5 6 M21 9l-5 6",
@@ -447,6 +450,95 @@ class HikAssistantPanel extends HTMLElement {
         .bottom-nav { gap:2px; padding-left:6px; padding-right:6px }
         .bottom-nav button { flex:1; padding:6px 3px; justify-content:flex-start }
       }
+      main:has(> .viewer:not([hidden]), > .multi-view:not([hidden])) .workspace-header { display:none }
+      .workspace-eyebrow { display:none }
+      .workspace-header { margin-bottom:16px }
+      .workspace-count { margin-left:auto }
+      .compact-icon { display:grid; place-items:center; width:44px; height:44px; padding:0; margin:0; background:transparent; border:none; flex:none }
+      .group-heading { gap:6px; margin-bottom:8px }
+      .group-heading > div { flex:1; min-width:0; overflow-wrap:anywhere }
+      .group-heading .compact-icon[aria-expanded=false] svg { transform:rotate(-90deg) }
+      .camera-grid { gap:9px; grid-template-columns:repeat(auto-fill,minmax(min(100%,310px),1fr)) }
+      .workspace-grid.list-mode .camera-grid { grid-template-columns:1fr }
+      .list-mode .camera-tile { aspect-ratio:auto; display:flex; align-items:center; gap:14px; padding:0; background:var(--hik-surface); color:var(--hik-text) }
+      .list-mode .camera-tile img { position:static; width:30%; max-width:180px; aspect-ratio:16/9; height:auto; flex:none }
+      .list-mode .tile-label { position:static; background:none; padding:0; color:inherit; text-shadow:none; white-space:normal; overflow-wrap:anywhere }
+      .list-mode .tile-time { top:4px; left:4px; right:auto; max-width:29%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+      .viewer:not(.immersive) { max-width:1040px; margin:0 auto; padding:0; border:none; background:transparent }
+      .viewer-head { flex-wrap:nowrap; gap:8px; margin:0 0 6px }
+      .viewer-head h2 { margin:0; font-size:20px; overflow-wrap:anywhere }
+      .viewer-head button { border:none; background:transparent; margin:0; padding:0 6px; min-height:44px }
+      .viewer:not(.immersive) .stage { border-radius:12px 12px 0 0; border:none }
+      .viewer .toolbar { display:flex; flex-wrap:wrap; gap:0; justify-content:center; padding:0 0 6px }
+      .viewer .toolbar button { margin:0; min-width:44px; width:auto; min-height:46px; border:0; background:transparent; border-radius:0; padding:0 8px }
+      .viewer .toolbar button:hover { color:var(--hik-accent) }
+      .toolbar .hik-icon { width:22px; height:22px }
+      .toolbar button span { display:none }
+      .toolbar .quality svg { display:none }
+      .toolbar .quality span { display:block; font-size:13px; font-weight:700; border:1.6px solid; border-radius:4px; padding:0 3px }
+      .viewer .toolbar .transport-key { flex:1 0 16%; order:-2; background:var(--hik-raised) }
+      .toolbar::before { content:""; flex-basis:100%; order:-1; height:12px }
+      .viewer .toolbar button:not(.transport-key) { background:var(--hik-surface); border-radius:24px; margin:0 3px; min-height:44px; box-shadow:0 1px 4px #0001 }
+      .viewer .toolbar .review-key { flex-direction:row; gap:6px; padding:0 13px; order:0; font-size:14px }
+      .toolbar .review-key span { display:inline }
+      .toolbar .review-key svg,.viewer-event .event-icon { color:#ed545a }
+      .viewer .toolbar .capture-key,.viewer .toolbar .secondary-key { order:1 }
+      .viewer .toolbar .secondary-key { order:2 }
+      .viewer.immersive .toolbar button { color:white; background:#222b }
+      .viewer.immersive .toolbar button:not(.transport-key) { background:#222b }
+      .viewer.immersive .toolbar::before { height:3px }
+      .viewer > .viewer-events { gap:0 }
+      .viewer-event { border:none; padding:6px 0; min-height:66px }
+      .viewer-event > span:first-child { flex:1; gap:10px }
+      .viewer-event button { padding:4px 0; background:transparent; border:none; font-weight:500; font-size:15px; line-height:1.35 }
+      .viewer-event time { display:block; color:var(--hik-muted); font-size:12px; font-weight:400; margin-top:4px; font-variant-numeric:tabular-nums }
+      .viewer-event .event-icon { display:flex; align-items:center; gap:6px; font-size:9px }
+      .viewer-event .event-icon svg { width:17px }
+      .viewer-event.read .event-icon { color:var(--hik-muted) }
+      .viewer-event.day-start { position:relative; padding-top:38px }
+      .viewer-event.day-start::before { content:attr(data-day); position:absolute; top:6px; left:0; font-size:14px; font-weight:650 }
+      .viewer:not(.immersive) .stage { touch-action:pan-y pinch-zoom }
+      .notifications { max-width:820px; margin:0 auto }
+      .notifications header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap }
+      .notifications h2 { margin:0 }
+      .notifications p { color:var(--hik-muted); font-size:14px }
+      .notifications button { text-align:left }
+      .notifications strong { display:block; font-size:13px; color:var(--hik-muted) }
+      main:not(:has(.workspace-grid:not([hidden]))) .workspace-header .compact-icon { display:none }
+      .viewer-event > img { cursor:pointer }
+      .live-grid { gap:2px; background:#111 }
+      @media(max-width:700px) {
+        main:has(> .viewer:not([hidden]), > .multi-view:not([hidden])) { padding:4px 0 105px }
+        .workspace-header { gap:4px }
+        .workspace-count { display:none }
+        .group-heading h2 { font-size:16px }
+        .camera-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px }
+        .camera-tile { border-radius:10px }
+        .viewer:not(.immersive) .stage { border-radius:0 }
+        .viewer-head { padding:0 10px }
+        .viewer-head h2 { font-size:17px }
+        .viewer > h3,.viewer > .viewer-events,.viewer > .ptz-panel { margin-inline:14px }
+        .viewer > h3 { font-size:16px; margin-top:14px }
+        .viewer-event img,.viewer-event .access-frame { width:28%; flex-basis:28% }
+        .viewer-event .access-frame img { width:100% }
+        .viewer > .timeline-panel { padding:10px; margin:6px 0; border-radius:0 }
+        .viewer:has(.timeline-panel:not([hidden])) .toolbar::before { height:4px }
+        .viewer:has(.timeline-panel:not([hidden])) .timeline-panel { margin-top:0; padding:4px 10px 10px }
+        .viewer .timeline { height:80px; margin:4px 0 }
+        .viewer .timeline i { top:27px; height:25px }
+        .viewer .timeline button { top:52px }
+        .viewer .timeline-panel > p,.viewer .timeline-actions { margin:4px auto }
+        .viewer .timeline-legend { margin:3px 0; gap:3px 9px }
+        .multi-view:not(.immersive) { padding:0; border:none; background:transparent }
+        .multi-view > h2,.grid-controls,.split-actions { padding-inline:10px }
+        .viewer .toolbar .review-key { padding:0 9px; font-size:13px }
+      }
+      @media(max-width:700px) and (max-height:760px) and (orientation:portrait) {
+        main:has(.viewer:not([hidden]) .timeline-panel:not([hidden])) .bottom-nav { padding-block:2px calc(2px + env(safe-area-inset-bottom)) }
+        main:has(.viewer:not([hidden]) .timeline-panel:not([hidden])) .bottom-nav button { justify-content:center; min-height:44px }
+        main:has(.viewer:not([hidden]) .timeline-panel:not([hidden])) .bottom-nav span { display:none }
+        .viewer:not(.immersive):has(.timeline-panel:not([hidden])) .stage { max-height:clamp(128px,calc(100dvh - 514px),32vh) }
+      }
     `;
     const main = this.el("main", undefined, root);
     const masthead = this.el("header", undefined, main); masthead.className = "workspace-header";
@@ -460,6 +552,25 @@ class HikAssistantPanel extends HTMLElement {
     this.workspaceCount.className = "workspace-count";
     this.grid = this.el("div", undefined, main);
     this.grid.className = "workspace-grid";
+    this.notifications = this.el("section", undefined, main);
+    this.notifications.className = "notifications";
+    this.notifications.hidden = true;
+    const alerts = this.button(masthead, "", () => this.openTool("Notifications", true));
+    alerts.className = "compact-icon";
+    alerts.setAttribute("aria-label", "Notifications");
+    alerts.title = "Notifications";
+    this.icon("Alert", alerts);
+    const layoutToggle = this.button(masthead, "", () => {
+      const list = this.grid.classList.toggle("list-mode");
+      layoutToggle.replaceChildren();
+      this.icon(list ? "Grid" : "List", layoutToggle);
+      layoutToggle.title = list ? "Show camera grid" : "Show camera list";
+      layoutToggle.setAttribute("aria-label", layoutToggle.title);
+    });
+    layoutToggle.className = "compact-icon";
+    layoutToggle.title = "Show camera list";
+    layoutToggle.setAttribute("aria-label", layoutToggle.title);
+    this.icon("List", layoutToggle);
     this.multiView = this.el("section", undefined, main);
     this.multiView.className = "multi-view";
     this.multiView.hidden = true;
@@ -511,9 +622,9 @@ class HikAssistantPanel extends HTMLElement {
         this.status.textContent = "The browser blocked audio. Try unmuting again.";
       });
     });
-    this.button(this.toolbar, "Rotate", () => this.toggleImmersive(this.viewer));
-    this.button(this.toolbar, "Grid", () => this.openMultiView(this.entry.value));
-    this.button(this.toolbar, "Fullscreen", () => this.toggleImmersive(this.viewer));
+    const rotate = this.button(this.toolbar, "Rotate", () => this.toggleImmersive(this.viewer));
+    const gridKey = this.button(this.toolbar, "Grid", () => this.openMultiView(this.entry.value));
+    const fullscreen = this.button(this.toolbar, "Fullscreen", () => this.toggleImmersive(this.viewer));
     this.onFullscreenChange = () => {
       if (this.shadowRoot.fullscreenElement) this.nativeImmersive = true;
       else if (this.nativeImmersive) {
@@ -534,6 +645,24 @@ class HikAssistantPanel extends HTMLElement {
     };
     this.orientationMedia.addEventListener("change", this.onOrientationChange);
     this.stage.addEventListener("pointerdown", () => this.revealImmersive(this.viewer));
+    let swipe;
+    this.stage.addEventListener("touchstart", event => {
+      swipe = event.touches.length === 1 && this.viewerKind === "live" && this.timelinePanel.hidden &&
+        !this.immersiveTarget ? event.touches[0] : null;
+    }, {passive:true});
+    this.stage.addEventListener("touchcancel", () => { swipe = null; }, {passive:true});
+    this.stage.addEventListener("touchend", event => {
+      const start = swipe;
+      swipe = null;
+      if (!start || event.touches.length || this.viewerKind !== "live" || !this.timelinePanel.hidden) return;
+      const end = event.changedTouches[0], dx = end.clientX - start.clientX;
+      if (Math.abs(dx) < 65 || Math.abs(dx) < 2 * Math.abs(end.clientY - start.clientY)) return;
+      const entry = this.entry.value;
+      const cameras = this.devices.find(d => d.id === entry)?.cameras.filter(c => c.permissions.includes("live")) || [];
+      const index = cameras.findIndex(c => String(c.id) === this.channel.value);
+      const next = cameras[index + (dx < 0 ? 1 : -1)];
+      if (index >= 0 && next) this.run(() => this.openCamera(entry, next.id));
+    }, {passive:true});
     this.multiView.addEventListener("pointerdown", () => this.revealImmersive(this.multiView));
     this.liveQuality = "sub";
     this.qualityButton = this.button(this.toolbar, "SD", async () => {
@@ -542,7 +671,12 @@ class HikAssistantPanel extends HTMLElement {
       if (this.viewerKind === "live") await this.liveView();
     });
     this.updateQualityButton();
-    this.button(this.toolbar, "Snapshot", () => this.saveFrame());
+    this.qualityButton.className = "quality";
+    this.toolbar.insertBefore(this.qualityButton, gridKey);
+    for (const key of [this.pauseButton, this.audioButton, this.qualityButton, gridKey, fullscreen])
+      key.classList.add("transport-key");
+    rotate.className = "secondary-key";
+    this.button(this.toolbar, "Snapshot", () => this.saveFrame()).className = "capture-key";
     this.playbackButton = this.button(this.toolbar, "Playback", async () => {
       this.timelinePanel.hidden = !this.timelinePanel.hidden;
       this.ptzPanel.hidden = true;
@@ -687,6 +821,8 @@ class HikAssistantPanel extends HTMLElement {
     });
     this.stopViewing = this.button(this.toolbar, "Stop viewing", () => this.endWatch());
     this.stopViewing.hidden = true;
+    this.playbackButton.className = this.liveButton.className = "review-key";
+    this.stopViewing.className = this.ptzButton.className = "secondary-key";
     this.framePanel = this.el("section", undefined, this.tools);
     this.framePanel.hidden = true;
     this.el("h2", "Select target in recorded frame", this.framePanel);
@@ -982,6 +1118,14 @@ class HikAssistantPanel extends HTMLElement {
       this.icon("Grid", gridButton);
       gridButton.className = "grid-launch";
       const tiles = this.el("div", undefined, group); tiles.className = "camera-grid";
+      const expand = this.button(groupHead, "", () => {
+        tiles.hidden = !tiles.hidden;
+        expand.setAttribute("aria-expanded", String(!tiles.hidden));
+      });
+      expand.className = "compact-icon";
+      expand.setAttribute("aria-label", "Cameras on " + device.name);
+      expand.setAttribute("aria-expanded", "true");
+      this.icon("Expand", expand);
       for (const camera of cameras) {
         const tile = this.el("button", undefined, tiles); tile.className = "camera-tile";
         tile.setAttribute("aria-label", `View ${camera.name} live`);
@@ -1964,6 +2108,9 @@ class HikAssistantPanel extends HTMLElement {
         fragment.append(row);
       }
       this.eventList.insertBefore(fragment, this.eventList.firstChild);
+      let first = this.eventList.firstElementChild;
+      for (let i = 0; first && i <= additions.length; i++, first = first.nextElementSibling)
+        this.updateEventDay(first);
       history.newestTime = Math.max(history.newestTime ?? -Infinity, additions[0].time);
       history.renderSignature = null;
     } else if (changed) this.renderHistory(history, data.accessSignature);
@@ -2034,6 +2181,7 @@ class HikAssistantPanel extends HTMLElement {
         history.rows.set(key, item);
       }
       if (item.row !== cursor) this.eventList.insertBefore(item.row, cursor);
+      this.updateEventDay(item.row);
       cursor = item.row.nextElementSibling;
     }
     if (!events.length) this.el("p", "No events in this time range.", this.eventList).className = "history-empty";
@@ -2064,6 +2212,15 @@ class HikAssistantPanel extends HTMLElement {
       throw error;
     } finally { history.loading = false; }
   }
+  updateEventDay(row) {
+    if (row.dataset?.day) row.classList.toggle("day-start", row.dataset.day !== row.previousElementSibling?.dataset.day);
+  }
+  eventTitle(event) {
+    const names = {peopleDetection:"Person detection", vehicleDetection:"Vehicle detection", faceDetection:"Face detection",
+      VMD:"Motion detection", lineDetection:"Line crossing detection", fieldDetection:"Intrusion detection",
+      linedetection:"Line crossing detection"};
+    return (event.accessEventId ? `AK · ${event.deviceName} · ` : "") + (names[event.type] || event.type);
+  }
   renderViewerEvents(data, entry, channel, append = false) {
     if (!append) {
       this.eventList.replaceChildren();
@@ -2075,18 +2232,26 @@ class HikAssistantPanel extends HTMLElement {
     for (const event of events) {
       const row = this.el("div", undefined, this.eventList); row.className = "viewer-event";
       lastRow = row;
-      const names = {peopleDetection:"Person detection", vehicleDetection:"Vehicle detection", faceDetection:"Face detection",
-        VMD:"Motion detection", lineDetection:"Line crossing detection", fieldDetection:"Intrusion detection",
-        linedetection:"Line crossing detection"};
       const label = this.el("span", undefined, row);
-      this.el("span", "●", label).className = "event-icon";
-      const prefix = event.accessEventId ? `AK · ${event.deviceName} · ` : "";
-      this.button(label, `${prefix}${names[event.type] || event.type} · ${new Date(event.time).toLocaleString()}`, () => this.reviewPlate(event.time, entry, channel));
+      const indicator = this.el("span", "●", label);
+      indicator.className = "event-icon";
+      this.icon("Alert", indicator);
+      const review = this.button(label, this.eventTitle(event), async () => {
+        await this.reviewPlate(event.time, entry, channel);
+        row.classList.add("read");
+      });
+      const date = new Date(event.time);
+      row.dataset.day = date.toLocaleDateString();
+      this.updateEventDay(row);
+      const stamp = this.el("time", date.toLocaleTimeString(), review);
+      stamp.dateTime = event.time;
+      stamp.setAttribute("aria-label", date.toLocaleString());
       if (event.accessEventId) {
         this.addAccessFrame(row, event, entry, channel);
       }
       if (event.image?.previewToken) {
         const img = this.el("img", undefined, row); img.alt = "Event preview";
+        img.onclick = () => review.click();
         this.observeEventImage(img, event.image.previewToken);
       }
     }
@@ -2139,6 +2304,77 @@ class HikAssistantPanel extends HTMLElement {
     window.history.pushState(null, "", path);
     window.dispatchEvent(new CustomEvent("location-changed", {detail:{}}));
   }
+  clearNotifications() {
+    for (const image of this.notifications.querySelectorAll("img")) this.eventImageObserver?.unobserve(image);
+    this.notifications.replaceChildren();
+  }
+  async loadNotifications() {
+    this.notificationRequest?.abort();
+    const controller = this.notificationRequest = new AbortController();
+    const area = this.notifications;
+    this.clearNotifications();
+    const header = this.el("header", undefined, area);
+    this.el("h2", "Notifications", header);
+    this.button(header, "Refresh", () => this.loadNotifications());
+    const status = this.el("p", "Loading recent events…", area);
+    status.setAttribute("role", "status");
+    const list = this.el("div", undefined, area);
+    const queue = (this.devices || []).flatMap(device => device.cameras
+      .filter(camera => camera.permissions.includes("playback"))
+      .map(camera => ({entry:device.id, camera, recorder:device.name})));
+    if (!queue.length) { status.textContent = "No cameras with playback access."; return; }
+    const end = Math.ceil(Date.now() / 60000) * 60000;
+    const range = {start:new Date(end - 3600000).toISOString(), end:new Date(end).toISOString()};
+    let failed = 0, more = false;
+    const rows = [];
+    const current = () => !controller.signal.aborted && this.isConnected;
+    const worker = async () => {
+      while (queue.length && current()) {
+        const {entry, camera, recorder} = queue.shift();
+        try {
+          const data = await this.api("events", {entry, channel:camera.id, ...range, page:{offset:0}}, controller.signal);
+          if (!current()) return;
+          more ||= !!data.nextPage;
+          for (const event of data.result || []) {
+            if (!Number.isFinite(Date.parse(event.time))) continue;
+            rows.push({entry, camera, recorder, event});
+          }
+        } catch (_) { failed++; }
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    if (!current()) return;
+    rows.sort((a,b) => Date.parse(b.event.time) - Date.parse(a.event.time));
+    status.textContent = (rows.length ? "Recent events · Last hour" : failed ? "No events retrieved" : "No events in the last hour") +
+      (failed ? " · " + failed + " camera(s) unavailable" : "") +
+      (more || rows.length > 100 ? " · Open a camera for full history" : "");
+    for (const {entry, camera, recorder, event} of rows.slice(0,100)) {
+      const row = this.el("div", undefined, list); row.className = "viewer-event";
+      const label = this.el("span", undefined, row);
+      this.icon("Alert", label);
+      const review = this.button(label, "", async () => {
+        if (this.reviewingNotification || !current()) return;
+        this.reviewingNotification = true;
+        try {
+          await this.reviewPlate(event.time, entry, camera.id, {current, retryRecent:true});
+          if (!this.viewer.hidden && this.entry.value === entry && Number(this.channel.value) === Number(camera.id)) {
+            this.eventList.replaceChildren();
+            this.loadViewerEvents(entry, camera.id).catch(() => {});
+          }
+        } catch (error) {
+          if (current()) status.textContent = error.message;
+        } finally { this.reviewingNotification = false; }
+      });
+      this.el("strong", recorder + " · " + camera.name, review);
+      this.el("span", this.eventTitle(event), review);
+      this.el("time", new Date(event.time).toLocaleTimeString(), review).dateTime = event.time;
+      if (event.image?.previewToken) {
+        const img = this.el("img", undefined, row); img.alt = "Event preview";
+        img.onclick = () => review.click();
+        this.observeEventImage(img, event.image.previewToken);
+      }
+    }
+  }
   openTool(title, navigate = false) {
     if (navigate && this.status) this.status.textContent = "";
     const previousTool = this.activeTool;
@@ -2161,7 +2397,13 @@ class HikAssistantPanel extends HTMLElement {
     }
     this.setViewerMonitor(this.activeTool === "Settings");
     for (const [name, button] of this.toolTabs) button.setAttribute("aria-pressed", String(name === this.activeTool));
-    this.toolControls.hidden = !this.activeTool;
+    this.notificationRequest?.abort();
+    if (this.notifications) {
+      this.notifications.hidden = this.activeTool !== "Notifications";
+      if (!this.notifications.hidden) this.run(() => this.loadNotifications());
+      else this.clearNotifications();
+    }
+    this.toolControls.hidden = !this.activeTool || this.activeTool === "Notifications";
     this.settingsArea.hidden = this.activeTool !== "Settings";
     this.playbackArea.hidden = this.activeTool !== "Playback";
     this.searchArea.hidden = this.activeTool !== "Smart Search";
@@ -3349,6 +3591,11 @@ class HikAssistantPanel extends HTMLElement {
   }
   async liveView(extra = {}, forceHls = false) {
     this.cancelTimelineSeek();
+    this.playbackMoment = undefined;
+    if (this.timelineDate) {
+      const now = new Date();
+      this.timelineDate.value = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;
+    }
     if (this.timelinePanel) this.timelinePanel.hidden = true;
     if (this.video) this.video.defaultPlaybackRate = this.video.playbackRate = 1;
     this.speedIndex = 0;
@@ -4149,6 +4396,7 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this.notificationRequest?.abort();
     for (const timer of this.plateLabelTimers?.values() || []) clearTimeout(timer);
     this.plateLabelTimers?.clear();
     clearTimeout(this.viewerEventRefreshTimer);

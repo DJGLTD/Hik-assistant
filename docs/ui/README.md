@@ -1,5 +1,20 @@
 # Hik Assist interface
 
+## Camera workspace in 3.2.1
+
+The camera page offers grid and list layouts and collapsible recorders. Swipe horizontally across live video to switch between permitted cameras on the same recorder. The gesture is disabled in immersive mode and when the timeline is open. Returning to live video resets the recording date and position. Short portrait screens use a compact navigation bar during review.
+
+The bell opens Notifications. It requests the first page of the last hour for each camera with playback permission, two cameras at a time, and displays up to 100 recent events. Refresh repeats the search. Open an event to review its recording. The per-camera view retains the longer history. Read indicators are local to the displayed rows.
+
+| Synthetic Home Assistant captures | Desktop | Mobile |
+| --- | --- | --- |
+| Cameras | [Overview](screenshots/connect-home-desktop.png) | [Overview](screenshots/connect-home-mobile.png) |
+| Live | [Viewer](screenshots/connect-viewer-desktop.png) | [Viewer](screenshots/connect-viewer-mobile.png) |
+| Timeline | [Review](screenshots/connect-review-desktop.png) | [Review](screenshots/connect-review-mobile.png) |
+| Notifications | [Events](screenshots/connect-notifications-desktop.png) | [Events](screenshots/connect-notifications-mobile.png) |
+
+Run the Playwright test matching `recorder layouts` to verify the new flows. Physical Companion app gestures, live recorder latency and delivery of native push messages require separate device testing.
+
 When camera JPEG endpoints fail, previews can recover a still from the authenticated live stream. Concurrent requests share extraction, with two FFmpeg workers at most and a short retry cooldown. This requires a working stream and Home Assistant FFmpeg. Hardware latency remains dependent on the recorder.
 
 The built-in WebRTC player starts signalling as soon as the authorized live session opens. The panel and camera cards skip the generic Home Assistant capability request for this player. The generic player still checks capabilities, and signalling failures retain the compatibility fallback. Actual startup time depends on the recorder and network.
