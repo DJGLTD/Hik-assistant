@@ -192,12 +192,12 @@ test("live card requests low latency HLS and allows gentle catch-up", async () =
   clearTimeout(card.liveRetry);
   assert.equal(options.lowLatencyMode, true);
   assert.equal(options.maxLiveSyncPlaybackRate, 1.05);
-  assert.equal(options.liveSyncDuration, 3);
+  assert.equal(options.liveSyncDuration, 2);
   card.hls.level(null,{details:{live:true,targetduration:6}});
   assert.equal(card.hls.targetLatency,9);
   card.hls.config.liveSyncDuration = 9;
   card.hls.level(null,{details:{live:true,targetduration:6,partTarget:1}});
-  assert.equal(card.hls.targetLatency,3);
+  assert.equal(card.hls.targetLatency,2);
   assert.equal(request.lowLatency, true);
 });
 

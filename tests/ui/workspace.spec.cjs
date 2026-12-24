@@ -633,7 +633,9 @@ test("timeline loads subsequent event pages and retries failures", async ({page}
     const original = p.api.bind(p);
     let failed = false;
     p.api = (action, data) => {
-      if (action !== "viewer_events" || !data.markersOnly) return original(action, data);
+      if (!data?.markersOnly) return original(action, data);
+      if (action !== (p.token ? "viewer_events" : "events") || (p.token && data.token !== p.token))
+        throw new Error("Invalid marker session");
       const start = Date.parse(data.start);
       if (!data.page.offset) return Promise.resolve({result:[{time:new Date(start+1000).toISOString(),
         type:"peopleDetection"}], nextPage:{id:"fixture",offset:100}});
@@ -878,7 +880,7 @@ for (const access of [false, true]) test((access ? "Akuvox " : "") + "event play
       const response = await route.fetch();
       const data = await response.json();
       data.result = [{...data.result[0],time:stamp, ...(access
-        ? {accessEventId:"gate-1", deviceName:"Gate"}
+        ? {accessEventId:"gate-1", deviceName:"Gate", actor:"Alex Example"}
         : {image:{previewToken:"synthetic-event"}})}];
       return route.fulfill({json:data});
     }
@@ -895,18 +897,35 @@ for (const access of [false, true]) test((access ? "Akuvox " : "") + "event play
     return el.isConnected;
   })).toBe(true);
   await expect.poll(() => thumbnail.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+  if (access) {
+    await expect(event).toContainText("Alex Example");
+    if (process.env.CAPTURE_ACTOR === "1") await panel.locator(".viewer-event").first().screenshot({
+      path:path.join("docs/ui/screenshots", "actor-" + info.project.name + ".png")
+    });
+  }
   if (access) await thumbnail.click();
   else await event.click();
   try {
     await expect(panel.locator(".stage .badge")).toContainText("Opening recording");
     expect(actions[0]).toBe("play");
-    expect(Date.parse(play.eventTime) - Date.parse(play.start)).toBe(access ? 1000 : 15000);
+    expect(Date.parse(play.eventTime) - Date.parse(play.start)).toBe(1000);
     await expect(panel.locator(".stage canvas.stage-preview")).toBeVisible();
     await panel.locator(".stage").evaluate(el => el.scrollIntoView({block:"center"}));
     await capture(page, access ? "access-start" : "event-start", info.project.name);
   } finally { release(); }
   await expect(panel.locator(".stage .badge")).toHaveText("Playback");
   await expect(panel.locator(".stage canvas.stage-preview")).toHaveCount(0);
+  await expect.poll(() => panel.evaluate(p => p.token && !p.timelinePanel.hidden)).toBe(true);
+  await panel.evaluate(async p => {
+    const original = p.api.bind(p);
+    p.api = (action, data, ...rest) => {
+      if (data?.markersOnly && (action !== "viewer_events" || data.token !== p.token))
+        return Promise.reject(new Error("Missing playback session"));
+      return original(action, data, ...rest);
+    };
+    try { await p.loadTimeline(); } finally { p.api = original; }
+  });
+  await expect(panel.getByText("Timeline events unavailable.", {exact:true})).toHaveCount(0);
   await event.click();
   await expect.poll(() => actions.filter(a => a === "watch_seek").length).toBe(1);
   expect(actions.filter(a => a === "play")).toHaveLength(1);

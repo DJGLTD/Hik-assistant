@@ -413,7 +413,7 @@ class HikAssistantCameraCard extends HTMLElement {
         lowLatencyMode: true,
         maxLiveSyncPlaybackRate: 1.05,
         // A segment count can mean very different delays on two recorders.
-        liveSyncDuration: 3,
+        liveSyncDuration: 2,
         maxBufferLength: 12,
         maxMaxBufferLength: 20,
         backBufferLength: 10,
@@ -434,7 +434,7 @@ class HikAssistantCameraCard extends HTMLElement {
         if (!data.details.live || !this.hls || this.token !== token) return;
         const {partTarget, targetduration} = data.details;
         // Full-segment playlists need more headroom than partial segments.
-        const target = partTarget ? Math.max(3, 3 * partTarget) : Math.max(3, 1.5 * targetduration);
+        const target = partTarget ? Math.max(0.9, 2 * partTarget) : Math.max(3, 1.5 * targetduration);
         if (Number.isFinite(target) && this.hls.config.liveSyncDuration !== target)
           this.hls.targetLatency = target;
       });

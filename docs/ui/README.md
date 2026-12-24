@@ -1,5 +1,13 @@
 # Hik Assist interface
 
+## Event review and live video · 3.2.8
+
+Timeline marker requests carry the current viewing token during playback. Before a session starts, the timeline uses the authorised event search. Event rows start loading after 250 ms or as soon as video starts. Viewer thumbnails prefetch within 400 pixels of the viewport and pending viewer image requests are cancelled on camera changes.
+
+The optional actor label appears only when supplied by the event source. Synthetic examples show [desktop](screenshots/actor-desktop.png), [tablet](screenshots/actor-tablet.png) and [mobile](screenshots/actor-mobile.png). The fixture supplies the display name. A DTMF event alone does not identify an operator.
+
+Run the Playwright workspace tests with the isolated Home Assistant fixture. Set `CAPTURE_ACTOR=1` to refresh the examples. Run `python -m scripts.benchmark_playback` for time to master playlist. This excludes recorder search and browser decoding. Validate cold start, sustained delay and stalls against hardware separately.
+
 ## Personal camera groups and activity · 3.2.4
 
 Personal groups filter existing tiles and reuse their previews. Live tiles are keyed by recorder and channel so identical channel numbers stay distinct. A two-way split stacks in portrait on small phones. The notifications chart bins loaded events by local hour and recalculates for the selected event type. The hour selector provides keyboard access to the chart values.
