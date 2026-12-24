@@ -4,11 +4,27 @@ import json
 import os
 import subprocess
 
-from version import MANIFEST, next_version, parse_version
+if __package__:
+    from .version import MANIFEST, next_version, parse_version
+else:
+    from version import MANIFEST, next_version, parse_version
 
 
 def run(*args: str) -> str:
     return subprocess.check_output(args, text=True).strip()
+
+
+def reserved_version(tags):
+    """Find the highest single-digit version already reserved by a tag."""
+    versions = []
+    for tag in tags:
+        if not tag.startswith("v"):
+            continue
+        try:
+            versions.append(parse_version(tag[1:]))
+        except ValueError:
+            continue
+    return max(versions, default=None)
 
 
 def main() -> None:
@@ -36,8 +52,11 @@ def main() -> None:
         if tagged == head:
             print(f"{latest_tag} is already published at this commit.")
             return
-    if latest is not None and parse_version(version) <= latest:
-        version = next_version(".".join(map(str, latest)))
+    # Beta releases and existing tags also reserve version numbers. A stable
+    # release must never overwrite a beta tag that testers have installed.
+    reserved = reserved_version([r["tagName"] for r in releases] + run("git", "tag", "--list", "v*").splitlines())
+    if reserved is not None and parse_version(version) <= reserved:
+        version = next_version(".".join(map(str, reserved)))
         # Set the exact version derived from the latest published release.
         content = json.loads(MANIFEST.read_text(encoding="utf-8"))
         content["version"] = version

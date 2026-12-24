@@ -4,6 +4,77 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 
+test("preview retries respect backoff and denied access", () => {
+  const {panel} = setup();
+  assert.equal(panel.tileRefreshDue({}), true);
+  assert.equal(panel.tileRefreshDue({retryAt:Date.now() + 60000}), false);
+  assert.equal(panel.tileRefreshDue({retryAt:Date.now() - 1}), true);
+  assert.equal(panel.tileRefreshDue({denied:true}), false);
+  assert.equal(panel.tileRefreshDue({loadedAt:Date.now()}), false);
+  assert.equal(panel.tileRefreshDue({loadedAt:Date.now() - 60001}), true);
+});
+
+test("activity requests discard superseded results", async () => {
+  const {panel} = setup();
+  let first, firstSignal;
+  Object.assign(panel, {
+    auditOffset:0, auditQuery:{value:"old"}, auditSummary:{}, auditTable:{replaceChildren() {}},
+    el:() => ({dataset:{}})
+  });
+  panel.api = async (_, params, signal) => {
+    if (params.query === "old") {
+      firstSignal = signal;
+      return new Promise(resolve => { first = resolve; });
+    }
+    return {total:0, records:[]};
+  };
+  const old = panel.loadActivity();
+  panel.auditQuery.value = "new";
+  await panel.loadActivity();
+  assert.equal(firstSignal.aborted, true);
+  first({total:99, records:[]});
+  await old;
+  assert.equal(panel.auditTotal, 0);
+  assert.equal(panel.auditSummary.textContent, "No matching activity.");
+});
+
+test("unchanged event refreshes leave the history untouched", async () => {
+  const {panel} = setup();
+  panel.viewer = {hidden:false};
+  panel.viewerHistory = {entry:"nvr", channel:1, floor:0, rows:new Map(), events:new Map()};
+  const event = {time:"2026-01-01T12:00:00Z", type:"VMD", image:{previewToken:"old"}};
+  panel.viewerHistory.events.set(panel.viewerEventKey(event), event);
+  let renders = 0;
+  panel.renderHistory = () => renders++;
+  panel.api = async () => ({result:[{...event, image:{previewToken:"new"}}], accessSignature:"new"});
+  await panel.fetchViewerEvents("nvr", 1, true, new AbortController().signal);
+  assert.equal(renders, 0);
+  assert.equal(panel.accessSignature, "new");
+  panel.api = async () => ({result:[{...event, type:"peopleDetection"}]});
+  await panel.fetchViewerEvents("nvr", 1, true, new AbortController().signal);
+  assert.equal(renders, 1);
+});
+
+test("thumbnail requests are bounded and detached images are skipped", async () => {
+  const {panel} = setup();
+  panel.isConnected = true;
+  let active = 0, peak = 0;
+  const releases = [];
+  panel.fetchImage = async () => {
+    active++; peak = Math.max(peak, active);
+    await new Promise(resolve => releases.push(resolve));
+    active--;
+  };
+  const requests = Array.from({length:8}, () => panel.loadImage({isConnected:true}, "token"));
+  requests.push(panel.loadImage({isConnected:false}, "unused"));
+  assert.equal(peak, 4);
+  releases.splice(0).forEach(resolve => resolve());
+  await new Promise(resolve => setImmediate(resolve));
+  releases.splice(0).forEach(resolve => resolve());
+  await Promise.all(requests);
+  assert.equal(peak, 4);
+});
+
 test("quality controls reflect the selected stream and audio metadata", () => {
   const {panel} = setup();
   const labels = [];
@@ -44,7 +115,7 @@ test("older event pages retain their window until the recorder cursor is exhaust
 function setup() {
   let Panel;
   const context = {
-    HTMLElement:class {}, document:{hidden:false}, screen:{orientation:{unlock() {}}}, window:{loadCardHelpers:async () => ({}), RTCPeerConnection:class {}},
+    HTMLElement:class {}, AbortController, document:{hidden:false, addEventListener() {}, removeEventListener() {}}, screen:{orientation:{unlock() {}}}, window:{loadCardHelpers:async () => ({}), RTCPeerConnection:class {}},
     customElements:{define:(_, cls) => { Panel = cls; }, get:name => name === "ha-camera-stream" ? class {} : undefined},
     setTimeout:() => 1, clearTimeout() {}, setInterval:() => 2, clearInterval() {}
   };
@@ -128,16 +199,19 @@ test("timeline zoom and stepping remain within a day", () => {
   assert.equal(renders, 3);
 });
 
-test("opening a camera does not wait for video or event history", async () => {
+test("opening a camera starts video before deferred event history", async () => {
   const {panel} = setup();
   panel.devices = [{id:"nvr", cameras:[{id:1, permissions:["live", "acusearch", "playback"]}]}];
   panel.eventList = {replaceChildren() {}};
+  panel.viewer = {hidden:false};
   panel.selectCamera = panel.showViewer = () => {};
   let video = false, events = false;
   panel.liveView = () => { video = true; return new Promise(() => {}); };
   panel.loadViewerEvents = () => { events = true; return new Promise(() => {}); };
   await panel.openCamera("nvr", 1);
   assert.equal(video, true);
+  assert.equal(events, false);
+  panel.startViewerHistory();
   assert.equal(events, true);
 });
 
@@ -206,4 +280,69 @@ test("access pairing filters types by device and category and preserves saved ty
   assert.equal(JSON.stringify(panel.accessTypeChoices(events, "gate", "access", "Older")),
     JSON.stringify(["Card", "Older"]));
   assert.equal(JSON.stringify(panel.accessTypeChoices(events, "gate", "all")), JSON.stringify(["Card", "Ring"]));
+});
+
+test("a superseded timeline seek closes its returned session", async () => {
+  const {panel} = setup();
+  panel.timelineStart = 0;
+  panel.timelineSlider = {value:"5"};
+  panel.timelineItems = [{startTime:new Date(0).toISOString(), endTime:new Date(60000).toISOString()}];
+  panel.timelinePanel = {hidden:false};
+  panel.timelineSeekGeneration = 1;
+  const calls = [];
+  panel.api = async (action, data) => {
+    calls.push([action, data]);
+    if (action === "play") {
+      panel.timelineSeekGeneration = 2;
+      return {token:"stale"};
+    }
+    return {};
+  };
+  panel.watch = () => assert.fail("A stale seek must not start playback");
+  await panel.playTimeline(1);
+  assert.equal(calls[0][0], "play");
+  assert.equal(calls[1][0], "watch_end");
+  assert.equal(calls[1][1].token, "stale");
+});
+
+test("timeline seeks buffered playback locally and requests a new session outside the buffer", async () => {
+  const {panel} = setup();
+  panel.timelineStart = 0;
+  panel.timelineSlider = {value:"15"};
+  panel.timelineItems = [{startTime:new Date(0).toISOString(), endTime:new Date(60000).toISOString()}];
+  panel.timelineSeekGeneration = 3;
+  panel.playbackOrigin = 0;
+  panel.token = "current";
+  panel.playbackBufferToken = "current";
+  panel.viewerKind = "playback";
+  panel.viewCamera = {entry:"entry", channel:1};
+  panel.entry = {value:"entry"};
+  panel.channel = {value:"1"};
+  panel.video = {readyState:3, currentTime:5, paused:false,
+    buffered:{length:1, start:() => 0, end:() => 20}};
+  const calls = [];
+  panel.api = async action => { calls.push(action); return {token:"new"}; };
+  panel.watch = async () => {};
+  panel.timelinePanel = {hidden:false};
+  await panel.playTimeline(3);
+  assert.equal(panel.video.currentTime, 15);
+  assert.deepEqual(calls, ["watch_seek"]);
+  panel.timelineSlider.value = "30";
+  await panel.playTimeline(3);
+  assert.deepEqual(calls, ["watch_seek", "play"]);
+});
+
+test("a denied buffered seek stops the current playback session", async () => {
+  const {panel} = setup();
+  Object.assign(panel, {timelineStart:0, timelineSlider:{value:"15"},
+    timelineItems:[{startTime:new Date(0).toISOString(), endTime:new Date(60000).toISOString()}],
+    timelineSeekGeneration:1, playbackOrigin:0, token:"current", playbackBufferToken:"current",
+    viewerKind:"playback", viewCamera:{entry:"rec", channel:1}, entry:{value:"rec"}, channel:{value:"1"},
+    video:{readyState:3, currentTime:5, buffered:{length:1, start:() => 0, end:() => 20}}});
+  panel.api = async () => { throw new Error("Permission denied"); };
+  let stopped = false;
+  panel.endWatch = async () => { stopped = true; };
+  await assert.rejects(panel.playTimeline(1), /Permission denied/);
+  assert.equal(stopped, true);
+  assert.equal(panel.video.currentTime, 5);
 });

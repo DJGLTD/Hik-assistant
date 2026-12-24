@@ -12,7 +12,8 @@ function setup() {
   });
   const panel = Object.create(Panel.prototype);
   const node = () => ({children:[], replaceChildren() { this.children = []; }, remove() { this.removed = true; }});
-  Object.assign(panel, {_hass:{user:{}}, entry:{value:"rec"}, channel:{value:"1"}, results:node(), devices:[],
+  Object.assign(panel, {_hass:{user:{}}, entry:{value:"rec"}, channel:{value:"1"},
+    searchChannels:{selectedOptions:[{value:"1"}]}, results:node(), devices:[],
     range:() => ({start:"start", end:"end", plate:"ABC"}),
     el(tag, text, parent) { const n = {...node(), tag, text}; parent?.children.push(n); return n; },
     button(parent, title, fn) { const n = {...node(), title, fn}; parent.children.push(n); return n; }

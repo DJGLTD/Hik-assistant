@@ -6,16 +6,35 @@ from datetime import UTC, datetime, timedelta
 import hashlib
 import logging
 import math
+from time import monotonic, time
+
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import callback
 
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
+from .const import HIKVISION_EVENT
+
 _LOGGER = logging.getLogger(__name__)
 AK_DOMAIN = "akuvox_ac"
+AK_EVENT_HINTS = ("akuvox_non_key_access_granted", "akuvox_inbound_call")
 MAX_FRAMES = 100
 MAX_BYTES = 32 * 1024 * 1024
 MAX_EVENTS = 5000
 EVENT_RETENTION = 30 * 86400
+ACCESS_OUTCOMES = ("granted", "denied", "dialed", "received", "missed", "forwarded")
+
+
+def event_outcome(raw):
+    """Recognize AK's explicit access results and call types without retaining raw data."""
+    result = str(raw.get("Result") or "").strip().casefold()
+    if result in ("access granted", "granted"):
+        return "granted"
+    if result in ("access denied", "denied"):
+        return "denied"
+    call = str(raw.get("CallType") or "").strip().casefold()
+    return call if call in ("dialed", "received", "missed", "forwarded") else "unknown"
 
 
 def normalize_event(raw):
@@ -38,6 +57,7 @@ def normalize_event(raw):
         "category": str(raw.get("_category") or "system")[:32],
         "type": str(raw.get("EventType") or raw.get("Type") or raw.get("Event")
                     or raw.get("EventCategory") or raw.get("Result") or "Access event")[:96],
+        "outcome": event_outcome(raw),
         "time": datetime.fromtimestamp(stamp, UTC).isoformat(),
         "stamp": stamp,
     }
@@ -49,12 +69,29 @@ def history_events(hass, start=None, end=None):
     history = root.get("access_history") if isinstance(root, dict) else None
     if not callable(getattr(history, "snapshot", None)):
         return []
+    # Current AK versions can filter before copying their history. Older
+    # versions expose only snapshot(), so retain the local filtering below.
+    if start is None:
+        rows = history.snapshot()
+    else:
+        try:
+            rows = history.snapshot(min_timestamp=start)
+        except TypeError:
+            rows = history.snapshot()
     result = []
-    for raw in history.snapshot():
+    for raw in rows:
         event = normalize_event(raw)
         if event and (start is None or event["stamp"] >= start) and (end is None or event["stamp"] <= end):
             result.append(event)
     return result
+
+
+def matches_link(event, link):
+    """Match a paired event, including its optional outcome filter."""
+    return (link.get("device") == event["device"]
+            and link.get("category", "all") in ("all", event["category"])
+            and link.get("type", "all") in ("all", event["type"])
+            and link.get("outcome", "all") in ("all", event.get("outcome", "unknown")))
 
 
 def linked_events(events, links, entry, channel):
@@ -63,9 +100,7 @@ def linked_events(events, links, entry, channel):
     for link in links:
         if link.get("entry") == entry and link.get("channel") == channel:
             by_device.setdefault(link.get("device"), []).append(link)
-    return [event for event in events if any(
-        link.get("category", "all") in ("all", event["category"])
-        and link.get("type", "all") in ("all", event["type"])
+    return [event for event in events if any(matches_link(event, link)
         for link in by_device.get(event["device"], []))]
 
 
@@ -100,11 +135,57 @@ class AccessFrames:
         self.tick_lock = asyncio.Lock()
         self.capture_slots = asyncio.Semaphore(2)
         self.pending = {}
+        self.notification_seen = {}
+        self.notification_links = set()
+        self._history_cache = None
+        self._history_cached_at = 0
 
     async def setup(self):
         self.frames = await self.store.async_load() or {}
         self.events = await self.event_store.async_load() or {}
+        # Establish the baseline before listening so a new event arriving during
+        # startup is not mistaken for retained history.
+        self.notify_new_access_events(self.explorer.data.get("access_links", []), time())
         self.unsub = async_track_time_interval(self.hass, self.tick, timedelta(seconds=5))
+        self.hint_task = None
+        self.hint_pending = False
+        self.closed = False
+        self.hint_unsubs = [self.hass.bus.async_listen(kind, self.access_hint) for kind in AK_EVENT_HINTS]
+        self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self.stop)
+
+    @callback
+    def access_hint(self, event):
+        """Use AK's live signals to refresh paired history promptly."""
+        device = event.data.get("entry_id")
+        if self.closed or not device or not any(link.get("device") == device
+                                 for link in self.explorer.data.get("access_links", [])):
+            return
+        self.hint_pending = True
+        if self.hint_task is None or self.hint_task.done():
+            self.hint_task = self.hass.async_create_background_task(
+                self.refresh_from_hint(), "Hik Assistant access event refresh")
+
+    async def refresh_from_hint(self):
+        """Allow AK history to be ingested and deduplicate through the normal path."""
+        while self.hint_pending:
+            self.hint_pending = False
+            for delay in (0, 0.5, 2):
+                if delay:
+                    await asyncio.sleep(delay)
+                self._history_cache = None
+                self.notify_new_access_events(self.explorer.data.get("access_links", []), time())
+
+    @callback
+    def stop(self, _event=None):
+        """Release listeners and pending refresh work on Home Assistant shutdown."""
+        if self.closed:
+            return
+        self.closed = True
+        self.unsub()
+        for unsubscribe in self.hint_unsubs:
+            unsubscribe()
+        if self.hint_task:
+            self.hint_task.cancel()
 
     def history(self, start=None, end=None):
         """Combine retained linked events with AK's current history."""
@@ -114,6 +195,20 @@ class AccessFrames:
         events.update({event["id"]: event for event in history_events(self.hass, start, end)})
         return list(events.values())
 
+    def linked_history(self, links, entry, channel, start=None, end=None):
+        """Share a short-lived history snapshot across dashboard viewers."""
+        links = [link for link in links if link.get("entry") == entry and link.get("channel") == channel]
+        if not links:
+            return []
+        now = monotonic()
+        if self._history_cache is None or now - self._history_cached_at >= 2:
+            self._history_cache = self.history()
+            self._history_cached_at = now
+        events = (event for event in self._history_cache
+                  if (start is None or event["stamp"] >= start)
+                  and (end is None or event["stamp"] <= end))
+        return linked_events(events, links, entry, channel)
+
     def _archive(self, events, links, timestamp):
         """Retain only explicitly paired events within the retention window."""
         by_device = {}
@@ -122,15 +217,14 @@ class AccessFrames:
         retained = {key: event for key, event in self.events.items()
                     if timestamp - EVENT_RETENTION <= event["stamp"] <= timestamp}
         for event in events:
-            if any(link.get("category", "all") in ("all", event["category"])
-                   and link.get("type", "all") in ("all", event["type"])
-                   for link in by_device.get(event["device"], [])):
+            if any(matches_link(event, link) for link in by_device.get(event["device"], [])):
                 retained[event["id"]] = event
         if len(retained) > MAX_EVENTS:
             retained = dict(sorted(retained.items(), key=lambda item: item[1]["stamp"],
                                    reverse=True)[:MAX_EVENTS])
         if retained != self.events:
             self.events = retained
+            self._history_cache = None
             self.event_store.async_delay_save(lambda: self.events, 5)
 
     @staticmethod
@@ -152,8 +246,7 @@ class AccessFrames:
     async def _capture(self, key, event, entry, channel):
         """Limit simultaneous recorder playback requests across all callers."""
         from .event_frames import extract_frame
-        from .explorer import recording_query, safe_rtsp, select_recording, xml_items
-        from .hikvision_device import recording_channel
+        from .explorer import recording_at, safe_rtsp
 
         async with self.capture_slots:
             if key in self.frames:
@@ -163,14 +256,10 @@ class AccessFrames:
                 raise ValueError("Camera unavailable")
             moment = datetime.fromtimestamp(event["stamp"], UTC)
             end = moment + timedelta(seconds=5)
-            raw = await device.request("POST", "ContentMgmt/search", present="xml",
-                                       data=recording_query(channel, moment, end))
-            rows = [item for item in xml_items(raw, "searchMatchItem")
-                    if recording_channel(item.get("playbackURI")) == channel]
-            uri = select_recording(rows, moment.isoformat())
-            if not uri:
+            row = await recording_at(device, channel, moment, end, moment)
+            if not row:
                 raise ValueError("No recording at the access event time")
-            image = await extract_frame(self.hass, device, safe_rtsp(device, uri, moment, end), channel)
+            image = await extract_frame(self.hass, device, safe_rtsp(device, row["playbackURI"], moment, end), channel)
             encoded = base64.b64encode(image).decode("ascii")
             self.frames[key] = {"image": encoded, "time": event["stamp"]}
             while len(self.frames) > MAX_FRAMES or sum(len(v["image"]) for v in self.frames.values()) > MAX_BYTES:
@@ -182,10 +271,49 @@ class AccessFrames:
 
     async def tick(self, now):
         """Retry recent events after the recorder has had time to index them."""
+        # Notify on every tick, even while a previous image batch is waiting
+        # for the recorder. Otherwise the notification window can expire.
+        self.notify_new_access_events(self.explorer.data.get("access_links", []), now.timestamp())
         if self.tick_lock.locked():
             return
         async with self.tick_lock:
             await self._process_recent(now)
+
+    def notify_new_access_events(self, links, timestamp):
+        """Forward new paired access events without replaying retained history."""
+        if not links:
+            self.notification_links = set()
+            self.notification_seen.clear()
+            return
+        self.notification_seen = {key: stamp for key, stamp in self.notification_seen.items()
+                                  if timestamp - stamp <= 300}
+        recent = history_events(self.hass, timestamp - 120, timestamp)
+        current_links = set()
+        for link in links:
+            entry_id, channel = link.get("entry"), link.get("channel")
+            link_key = (entry_id, channel, link.get("device"), link.get("category", "all"),
+                        link.get("type", "all"), link.get("outcome", "all"))
+            current_links.add(link_key)
+            for event in linked_events(recent, [link], entry_id, channel):
+                key = self.key(event["id"], entry_id, channel)
+                if key in self.notification_seen:
+                    continue
+                self.notification_seen[key] = timestamp
+                if link_key not in self.notification_links or timestamp - event["stamp"] > 30:
+                    continue
+                entry = self.hass.config_entries.async_get_entry(entry_id)
+                device = getattr(entry, "runtime_data", None)
+                camera = device.get_camera_by_id(channel) if device else None
+                if not camera or entry.domain != "hik_assistant":
+                    continue
+                self.hass.bus.async_fire(HIKVISION_EVENT, {
+                    "entry_id": entry_id, "channel_id": channel, "camera_name": camera.name,
+                    "event_id": "access", "event_label": event["type"] + (
+                        " · " + event["outcome"] if event.get("outcome", "unknown") != "unknown" else ""),
+                    "time": event["time"],
+                    "access_event_id": event["id"], "access_device_id": event["device"],
+                })
+        self.notification_links = current_links
 
     async def _process_recent(self, now):
         """Backfill the newest linked events without requiring a dashboard viewer."""
@@ -193,7 +321,7 @@ class AccessFrames:
         timestamp = now.timestamp()
         link_signature = repr(sorted((str(link.get("device")), str(link.get("entry")),
                                       str(link.get("channel")), str(link.get("category")),
-                                      str(link.get("type"))) for link in links))
+                                      str(link.get("type")), str(link.get("outcome", "all"))) for link in links))
         if link_signature != self.last_links:
             self.last_archive = None
             self.last_links = link_signature

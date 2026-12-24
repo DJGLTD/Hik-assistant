@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 from datetime import UTC, datetime, timedelta
 import asyncio
+from contextlib import suppress
 import json
 from unittest.mock import AsyncMock, Mock
 
@@ -13,10 +14,73 @@ from custom_components.hik_assistant.access_events import (
 )
 
 
+async def test_ak_live_hint_refreshes_paired_history_without_waiting_for_poll(hass, monkeypatch):
+    now = datetime.now(UTC).timestamp()
+    events = [raw(_key="old", _t=now - 10)]
+    hass.data["akuvox_ac"] = {"access_history": SimpleNamespace(snapshot=lambda: events)}
+    camera = SimpleNamespace(name="Gate camera")
+    entry = SimpleNamespace(entry_id="nvr", domain="hik_assistant", runtime_data=SimpleNamespace(
+        get_camera_by_id=lambda channel: camera))
+    monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda _: entry)
+    links = [{"device": "door", "entry": "nvr", "channel": 2}]
+    frames = AccessFrames(hass, SimpleNamespace(data={"access_links": links}))
+    await frames.setup()
+    received = []
+    from custom_components.hik_assistant.const import HIKVISION_EVENT
+    unsubscribe = hass.bus.async_listen(HIKVISION_EVENT, lambda event: received.append(event.data))
+    try:
+        hass.bus.async_fire("akuvox_inbound_call", {"entry_id": "unpaired"})
+        await asyncio.sleep(0.05)
+        assert frames.hint_task is None
+        events.append(raw(_key="new", _t=now))
+        hass.bus.async_fire("akuvox_non_key_access_granted", {"entry_id": "door", "PIN": "secret"})
+        await asyncio.sleep(0.05)
+        assert len(received) == 1
+        assert received[0]["access_event_id"] == normalize_event(events[1])["id"]
+        assert "PIN" not in received[0]
+        frames.notify_new_access_events(links, now)
+        assert len(received) == 1
+    finally:
+        unsubscribe()
+        frames.stop()
+        if frames.hint_task:
+            with suppress(asyncio.CancelledError):
+                await frames.hint_task
+
+
 def raw(**changes):
     return {"_key": "door:123", "_device_id": "door", "_device": "Gate",
             "_category": "access", "_t": 1700000000, "Type": "Card",
             "CardNo": "secret", "PIN": "1234", **changes}
+
+
+def test_only_new_paired_events_are_forwarded_for_notifications(monkeypatch):
+    """Pairing and restarts must not notify about retained access history."""
+    monkeypatch.setattr("custom_components.hik_assistant.access_events.Store", lambda *args: None)
+    events = [raw(_key="old", _t=1000)]
+    camera = SimpleNamespace(name="Gate camera")
+    entry = SimpleNamespace(domain="hik_assistant", runtime_data=SimpleNamespace(
+        get_camera_by_id=lambda channel: camera if channel == 2 else None))
+    hass = SimpleNamespace(data={"akuvox_ac": {"access_history": SimpleNamespace(snapshot=lambda: events)}},
+        config_entries=SimpleNamespace(async_get_entry=lambda _: entry),
+        bus=SimpleNamespace(async_fire=Mock()))
+    frames = AccessFrames(hass, SimpleNamespace())
+    links = [{"device": "door", "entry": "nvr", "channel": 2, "category": "access", "type": "Card"}]
+    frames.notify_new_access_events(links, 1001)
+    hass.bus.async_fire.assert_not_called()
+    events.extend([raw(_key="new", _t=1002), raw(_key="other", _device_id="other", _t=1002)])
+    frames.notify_new_access_events(links, 1003)
+    frames.notify_new_access_events(links, 1004)
+    hass.bus.async_fire.assert_called_once()
+    payload = hass.bus.async_fire.call_args.args[1]
+    assert payload["event_id"] == "access" and payload["event_label"] == "Card"
+    assert payload["channel_id"] == 2 and payload["camera_name"] == "Gate camera"
+    assert payload["access_event_id"] == normalize_event(events[1])["id"]
+    assert "CardNo" not in payload and "PIN" not in payload
+    frames.notify_new_access_events([], 1005)
+    events.append(raw(_key="before-repair", _t=1005))
+    frames.notify_new_access_events(links, 1006)
+    hass.bus.async_fire.assert_called_once()
 
 
 def test_event_types_are_grouped_by_device_and_category():
@@ -47,6 +111,36 @@ def test_history_is_optional_and_filtered():
     assert len(history_events(hass, 1700000050, 1700000200)) == 1
 
 
+def test_history_requests_only_recent_ak_rows_when_supported():
+    snapshot = Mock(return_value=[raw(_t=1700000100)])
+    hass = SimpleNamespace(data={"akuvox_ac": {"access_history": SimpleNamespace(snapshot=snapshot)}})
+    assert len(history_events(hass, 1700000050, 1700000200)) == 1
+    snapshot.assert_called_once_with(min_timestamp=1700000050)
+
+
+def test_unpaired_notifications_do_not_read_ak_history(monkeypatch):
+    monkeypatch.setattr("custom_components.hik_assistant.access_events.Store", lambda *args: None)
+    frames = AccessFrames(SimpleNamespace(), None)
+    frames.notification_links = {("old",)}
+    frames.notification_seen = {"old": 1000}
+    frames.history = Mock(side_effect=AssertionError("Unexpected history read"))
+    frames.notify_new_access_events([], 1001)
+    assert not frames.notification_links and not frames.notification_seen
+    frames.history.assert_not_called()
+
+
+def test_linked_history_skips_unpaired_cameras_and_shares_snapshot(monkeypatch):
+    monkeypatch.setattr("custom_components.hik_assistant.access_events.Store", lambda *args: None)
+    frames = AccessFrames(SimpleNamespace(), None)
+    frames.history = Mock(return_value=[normalize_event(raw()), normalize_event(raw(_key="later", _t=1700000100))])
+    links = [{"device": "door", "entry": "nvr", "channel": 2}]
+    assert frames.linked_history(links, "nvr", 1) == []
+    frames.history.assert_not_called()
+    assert len(frames.linked_history(links, "nvr", 2, 1700000050, 1700000200)) == 1
+    assert len(frames.linked_history(links, "nvr", 2)) == 2
+    frames.history.assert_called_once()
+
+
 def test_links_require_matching_device_camera_category_and_type():
     events = [normalize_event(raw())]
     link = {"device": "door", "entry": "nvr", "channel": 2, "category": "access", "type": "Card"}
@@ -56,6 +150,19 @@ def test_links_require_matching_device_camera_category_and_type():
     assert linked_events(events, [link], "nvr", 1) == []
     assert linked_events(events, [link], "other", 2) == []
     assert linked_events(events, [{**link, "type": "all", "category": "all"}], "nvr", 2) == events
+
+
+def test_access_outcomes_distinguish_results_and_call_directions():
+    granted = normalize_event(raw(Result="Access granted"))
+    denied = normalize_event(raw(_key="denied", Result="Access denied"))
+    missed = normalize_event(raw(_key="call", _category="call", Type="Call", CallType="Missed"))
+    unknown = normalize_event(raw(_key="unknown", Result="unrecognized"))
+    assert [e["outcome"] for e in (granted, denied, missed, unknown)] == ["granted", "denied", "missed", "unknown"]
+    link = {"device": "door", "entry": "nvr", "channel": 2, "type": "Card"}
+    assert linked_events([granted, denied], [{**link, "outcome": "granted"}], "nvr", 2) == [granted]
+    assert linked_events([granted, denied], [link], "nvr", 2) == [granted, denied]
+    assert linked_events([missed], [{**link, "type": "Call", "outcome": "missed"}], "nvr", 2) == [missed]
+    assert "secret" not in str(granted)
 
 
 def test_access_signature_ignores_order_and_duplicates():
@@ -82,7 +189,7 @@ def test_archive_retains_only_paired_events_and_respects_retention(hass, monkeyp
 
 async def test_archive_restored_without_ak(hass, monkeypatch):
     event = normalize_event(raw())
-    frames = AccessFrames(hass, SimpleNamespace())
+    frames = AccessFrames(hass, SimpleNamespace(data={"access_links": []}))
     monkeypatch.setattr(frames.store, "async_load", AsyncMock(return_value={}))
     monkeypatch.setattr(frames.event_store, "async_load", AsyncMock(return_value={event["id"]: event}))
     monkeypatch.setattr("custom_components.hik_assistant.access_events.async_track_time_interval",
@@ -165,6 +272,41 @@ async def test_background_batch_continues_after_failure(hass, monkeypatch):
     assert len(set(calls)) == 10
 
 
+async def test_notifications_continue_while_recorded_frames_are_slow(hass, monkeypatch):
+    now = datetime.now(UTC)
+    events = [raw(_key="old", _t=(now - timedelta(seconds=20)).timestamp())]
+    hass.data["akuvox_ac"] = {"access_history": SimpleNamespace(snapshot=lambda: events)}
+    camera = SimpleNamespace(name="Gate camera")
+    entry = SimpleNamespace(entry_id="nvr", domain="hik_assistant",
+                            runtime_data=SimpleNamespace(get_camera_by_id=lambda _: camera))
+    monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda _: entry)
+    fire = Mock()
+    link = {"device": "door", "entry": "nvr", "channel": 2}
+    frames = AccessFrames(hass, SimpleNamespace(data={"access_links": [link]}))
+    frames.hass = SimpleNamespace(data=hass.data, config_entries=hass.config_entries,
+                                  bus=SimpleNamespace(async_fire=fire))
+    monkeypatch.setattr(frames.event_store, "async_delay_save", Mock())
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def slow_frame(*args):
+        started.set()
+        await finish.wait()
+        return "jpeg"
+
+    monkeypatch.setattr(frames, "frame", slow_frame)
+    batch = asyncio.create_task(frames.tick(now))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        events.append(raw(_key="new", _t=(now + timedelta(seconds=5)).timestamp()))
+        await frames.tick(now + timedelta(seconds=5))
+        fire.assert_called_once()
+        assert fire.call_args.args[1]["access_event_id"] == normalize_event(events[1])["id"]
+        assert not batch.done()
+    finally:
+        finish.set()
+        await batch
+
+
 async def test_background_backfills_historical_linked_events(hass, monkeypatch):
     now = datetime.now(UTC)
     event = raw(_t=(now - timedelta(hours=6)).timestamp())
@@ -222,14 +364,17 @@ async def test_automatic_viewer_updates_require_matching_session(hass, monkeypat
     monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda key: config)
     monkeypatch.setattr(explorer, "indexed_events", AsyncMock(return_value=[]))
     ex = SimpleNamespace(hass=hass, data={"policy": {}, "access_links": []}, audit=Mock(),
-                         cached_events=AsyncMock(return_value=[]), attach_images=Mock(), access_frames=AccessFrames(hass, None),
+                         cached_events=AsyncMock(return_value=[]), attach_images=Mock(), attach_recorded_previews=Mock(),
+                         access_frames=AccessFrames(hass, None),
                          active={"token": {"user": user, "entry": "nvr", "channel": 2}})
 
     class Request(dict):
         remote = "127.0.0.1"
+        markers = False
 
         async def json(self):
-            return {"action": self.action, "entry": "nvr", "channel": 2, "token": self.token}
+            return {"action": self.action, "entry": "nvr", "channel": 2, "token": self.token,
+                    "markersOnly": self.markers}
 
     request = Request({explorer.KEY_HASS_USER: user})
     request.action, request.token = "access_revision", "wrong"
@@ -243,3 +388,12 @@ async def test_automatic_viewer_updates_require_matching_session(hass, monkeypat
     response = await view.post(request)
     assert json.loads(response.text)["result"] == []
     ex.audit.assert_not_called()
+    ex.attach_images.reset_mock()
+    ex.attach_recorded_previews.reset_mock()
+    ex.cached_events.return_value = [{"time": "2026-01-01T12:00:00Z", "type": "peopleDetection",
+                                      "image": {"filePath": "/private"}}]
+    request.markers = True
+    response = await view.post(request)
+    assert json.loads(response.text)["result"] == [{"time": "2026-01-01T12:00:00Z", "type": "peopleDetection"}]
+    ex.attach_images.assert_not_called()
+    ex.attach_recorded_previews.assert_not_called()

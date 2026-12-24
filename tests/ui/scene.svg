@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540">
+<defs>
+ <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#243f58"/><stop offset="1" stop-color="#a2a9a1"/></linearGradient>
+ <linearGradient id="road" x2="0" y2="1"><stop stop-color="#53606a"/><stop offset="1" stop-color="#28333b"/></linearGradient>
+ <pattern id="brick" width="34" height="14" patternUnits="userSpaceOnUse"><rect width="34" height="14" fill="#775b50"/><path d="M0 0h34M0 7h34M17 0v7M0 7v7M34 7v7" stroke="#91766a" stroke-width="1"/></pattern>
+ <pattern id="fence" width="19" height="100" patternUnits="userSpaceOnUse"><path d="M5 0v100" stroke="#273b40" stroke-width="5"/></pattern>
+</defs>
+<rect width="960" height="540" fill="url(#sky)"/>
+<path d="M0 250L470 208 960 273V540H0Z" fill="url(#road)"/>
+<path d="M0 310L420 238 470 250 0 400Z" fill="#7b8587"/>
+<path d="M0 400L470 250" stroke="#a4aaab" stroke-width="5"/>
+<path d="M510 287l40 8m63 10 55 12m87 15 78 18" stroke="#aab1ad" stroke-width="4" opacity=".65"/>
+<path d="M0 57L295 92 295 249 0 312Z" fill="url(#brick)"/>
+<path d="M0 45L298 82 310 101 0 70Z" fill="#394048"/>
+<path d="M295 124L435 146 435 228 295 252Z" fill="#77736a"/>
+<path d="M295 116l142 24 10 15-152-25z" fill="#3c484d"/>
+<g fill="#33464e" stroke="#b4aaa0" stroke-width="5">
+ <path d="M28 100l55 7v66l-55-2z"/><path d="M117 112l46 5v56l-46-1z"/>
+ <path d="M205 123l41 4v50l-41-1z"/><path d="M31 208l53-6v76l-53 12z"/>
+ <path d="M118 192l44-3v67l-44 9z"/><path d="M204 185l40-3v58l-40 9z"/>
+</g>
+<g fill="#c5ad7e" opacity=".8"><path d="M33 105l21 3v28l-21-1z"/><path d="M123 196l15-1v29l-15 3z"/><path d="M209 190l12-1v24l-12 2z"/></g>
+<path d="M265 191l23-2v60l-23 5z" fill="#263840" stroke="#a89c8f" stroke-width="3"/>
+<path d="M476 213l93-4 35 22-95 7z" fill="#667273"/>
+<g fill="#374f45"><circle cx="465" cy="205" r="24"/><circle cx="450" cy="212" r="19"/><circle cx="483" cy="210" r="20"/></g>
+<path d="M0 335l320-76v60L0 427z" fill="url(#fence)" opacity=".85"/>
+<g transform="translate(553 286)"><path d="M0 21l15-17 59-2 24 18 8 18-105 4z" fill="#a5acac"/><path d="M23 8l45-2 17 15-73 2z" fill="#405560"/><circle cx="20" cy="40" r="10" fill="#202a31"/><circle cx="83" cy="37" r="10" fill="#202a31"/></g>
+<g transform="translate(740 350) scale(1.35)"><path d="M0 21l15-17 59-2 24 18 8 18-105 4z" fill="#4d677c"/><path d="M23 8l45-2 17 15-73 2z" fill="#263e4d"/><circle cx="20" cy="40" r="10" fill="#202a31"/><circle cx="83" cy="37" r="10" fill="#202a31"/></g>
+<rect width="960" height="540" fill="#101a25" opacity=".12"/>
+<g fill="#e5eceb" font-family="monospace" font-size="16"><text x="20" y="30">SYNTHETIC CAMERA</text><text x="20" y="520">TEST FOOTAGE</text></g>
+</svg>

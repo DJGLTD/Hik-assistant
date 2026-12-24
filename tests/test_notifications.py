@@ -3,7 +3,7 @@
 import pytest
 from http import HTTPStatus
 from homeassistant.core import HomeAssistant, Event
-from custom_components.hik_assistant.notifications import EventNotificationsView
+from custom_components.hik_assistant.notifications import EventNotificationsView, event_timestamp
 from custom_components.hik_assistant.const import HIKVISION_EVENT, RTSP_PORT_FORCED
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from unittest.mock import MagicMock
@@ -12,6 +12,21 @@ from homeassistant.const import (
     STATE_ON,
     STATE_OFF
 )
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    ("2026-07-01T12:00:00", "2026-07-01T11:00:00+00:00"),
+    ("2026-07-01T12:00:00+02:00", "2026-07-01T10:00:00+00:00"),
+    ("2026-07-01T12:00:00Z", "2026-07-01T12:00:00+00:00"),
+    ("2026-10-25T01:30:00", None),
+    ("2026-03-29T01:30:00", None),
+    ("invalid", None), (None, None),
+])
+def test_event_timestamp_respects_local_zone_and_clock_changes(value, expected):
+    from zoneinfo import ZoneInfo
+
+    result = event_timestamp(value, zone=ZoneInfo("Europe/London"))
+    assert (result.isoformat() if result else None) == expected
 
 
 async def test_concurrent_alerts_keep_their_own_device(monkeypatch):

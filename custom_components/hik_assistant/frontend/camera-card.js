@@ -1,15 +1,59 @@
 /* Authenticated Lovelace preview for Hik Assistant cameras. */
+// Share only in-flight requests. Permissions are checked again on every refresh.
+const hikAssistantDeviceRequests = new WeakMap();
+const hikAssistantCameraRequests = new WeakMap();
+function resolveHikAssistantCamera(hass, entity) {
+  const connection = hass.connection || hass;
+  let requests = hikAssistantCameraRequests.get(connection);
+  if (!requests) {
+    requests = new Map();
+    hikAssistantCameraRequests.set(connection, requests);
+  }
+  const key = JSON.stringify([hass.user?.id || "", entity]);
+  if (!requests.has(key)) {
+    const request = hass.fetchWithAuth("/api/hik_assistant/explorer", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({action:"resolve_camera", entity_id:entity})
+    }).then(async response => {
+      if (!response.ok) throw new Error("Camera request failed");
+      return response.json();
+    }).finally(() => requests.delete(key));
+    requests.set(key, request);
+  }
+  return requests.get(key);
+}
+function requestHikAssistantDevices(hass) {
+  const connection = hass.connection || hass;
+  const user = hass.user?.id || "";
+  let requests = hikAssistantDeviceRequests.get(connection);
+  if (!requests) {
+    requests = new Map();
+    hikAssistantDeviceRequests.set(connection, requests);
+  }
+  if (!requests.has(user)) {
+    const request = hass.fetchWithAuth("/api/hik_assistant/explorer", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({action:"devices"})
+    }).then(async response => {
+      if (!response.ok) throw new Error("Camera request failed");
+      return response.json();
+    }).finally(() => requests.delete(user));
+    requests.set(user, request);
+  }
+  return requests.get(user);
+}
 class HikAssistantCameraCard extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({mode: "open"});
     this.shadowRoot.innerHTML = `
       <style>
-        ha-card { overflow:hidden; display:block }
+        :host { display:block; min-width:0 }
+        ha-card { overflow:hidden; display:block; border-radius:var(--ha-card-border-radius,14px) }
         button { display:block; width:100%; padding:0; border:0; background:#171717;
           color:white; cursor:pointer; text-align:left; font:inherit }
         button:focus-visible { outline:2px solid var(--primary-color); outline-offset:-2px }
-        .frame { position:relative; aspect-ratio:16/9; display:grid; place-items:center }
+        .frame { position:relative; aspect-ratio:16/9; display:grid; place-items:center; background:#18212a }
         img,video { width:100%; height:100%; position:absolute; inset:0; object-fit:cover }
         ha-camera-stream, hik-assistant-realtime { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
         .transport { position:absolute; top:8px; left:8px; z-index:2; background:#111c;
@@ -53,27 +97,38 @@ class HikAssistantCameraCard extends HTMLElement {
     this.clearPreview();
     this.caption.textContent = config.name || "Hik Assistant camera";
     if (!config.entity && !config.entry) this.message.textContent = "Select a camera in card settings";
-    this.refresh();
+    this.scheduleRefresh();
   }
   set hass(hass) {
     const changed = this.userId !== hass.user?.id;
     this._hass = hass;
     this.userId = hass.user?.id;
-    if (this.nativePlayer) this.nativePlayer.stateObj = hass.states[this.nativeEntity];
-    if (changed) { this.clearPreview(); this.refresh(); }
+    const state = hass.states[this.nativeEntity];
+    if (this.nativePlayer && this.nativePlayer.stateObj !== state) this.nativePlayer.stateObj = state;
+    if (changed) { this.clearPreview(); this.scheduleRefresh(); }
   }
   connectedCallback() {
     this.visible = !window.IntersectionObserver;
     if (window.IntersectionObserver) {
       this.observer = new IntersectionObserver(entries => {
         this.visible = entries.some(entry => entry.isIntersecting);
-        if (this.visible) this.refresh(); else this.stopLive();
+        if (this.visible) this.scheduleRefresh(); else this.stopLive();
       });
       this.observer.observe(this);
     }
-    this.refresh();
+    this.scheduleRefresh();
     clearInterval(this.timer);
-    this.timer = setInterval(() => this.refresh(), 60000);
+    this.timer = setInterval(() => {
+      if (this.visible && (!this.token || this.config?.mode === "preview")) this.scheduleRefresh();
+    }, 60000);
+  }
+  scheduleRefresh() {
+    if (this.refreshScheduled) return;
+    this.refreshScheduled = true;
+    queueMicrotask(() => {
+      this.refreshScheduled = false;
+      if (this.isConnected && this.visible) this.refresh();
+    });
   }
   disconnectedCallback() {
     this.observer?.disconnect();
@@ -101,14 +156,9 @@ class HikAssistantCameraCard extends HTMLElement {
     try {
       let camera = {entry:config.entry, channel:Number(config.channel), name:config.name || "Camera"};
       if (config.entity) {
-        const resolved = await this._hass.fetchWithAuth("/api/hik_assistant/explorer", {
-          method:"POST", headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({action:"resolve_camera", entity_id:config.entity})
-        });
-        if (!resolved.ok) throw new Error();
-        camera = await resolved.json();
+        camera = await resolveHikAssistantCamera(this._hass, config.entity);
       } else {
-        const available = await this.request("devices");
+        const available = await requestHikAssistantDevices(this._hass);
         const device = available.devices.find(item => item.id === camera.entry);
         const selected = device?.cameras.find(item => item.id === camera.channel);
         if (!selected?.permissions.includes("live")) throw new Error();
@@ -225,18 +275,34 @@ class HikAssistantCameraCard extends HTMLElement {
         !this._hass?.connection || !window.RTCPeerConnection) return false;
     let token;
     try {
-      if (!customElements.get("hik-assistant-realtime") && !customElements.get("ha-camera-stream")) {
+      const preparePlayer = async () => {
+        if (customElements.get("hik-assistant-realtime") || customElements.get("ha-camera-stream")) return;
         const helpers = await window.loadCardHelpers();
         helpers.createCardElement({type:"picture-entity", entity:"camera.placeholder", camera_view:"live"});
-        await Promise.race([customElements.whenDefined("ha-camera-stream"),
-          new Promise((_, reject) => setTimeout(() => reject(new Error("Player unavailable")), 5000))]);
-      }
-      if (this.liveRequest !== request || !this.visible) return false;
-      const session = await this.request("native_live", {entry:camera.entry, channel:camera.channel,
+        let timer;
+        try {
+          await Promise.race([customElements.whenDefined("ha-camera-stream"),
+            new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Player unavailable")), 5000); })]);
+        } finally { clearTimeout(timer); }
+      };
+      // Start the authenticated session while Home Assistant loads its player.
+      const opening = this.request("native_live", {entry:camera.entry, channel:camera.channel,
         quality:this.config?.quality || "auto", purpose:"Dashboard live view"});
+      // The built-in player negotiates directly and recovers on signalling errors.
+      const capabilities = opening.then(session => customElements.get("hik-assistant-realtime")
+        ? {frontend_stream_types:["web_rtc"]} : this._hass.connection.sendMessagePromise({
+          type:"camera/capabilities", entity_id:session.entity_id}));
+      const [playerReady, opened, capabilityResult] = await Promise.allSettled([preparePlayer(), opening, capabilities]);
+      if (opened.status === "rejected") throw opened.reason;
+      const session = opened.value;
       token = session.token;
-      const caps = await this._hass.connection.sendMessagePromise({
-        type:"camera/capabilities", entity_id:session.entity_id});
+      if (playerReady.status === "rejected") throw playerReady.reason;
+      if (this.liveRequest !== request || !this.visible) {
+        await this.request("watch_end", {token}).catch(() => {});
+        return false;
+      }
+      if (capabilityResult.status === "rejected") throw capabilityResult.reason;
+      const caps = capabilityResult.value;
       if (this.liveRequest !== request || !this.visible || !this._hass.states[session.entity_id]
           || !caps.frontend_stream_types?.includes("web_rtc")) {
         await this.request("watch_end", {token}).catch(() => {});
@@ -314,11 +380,8 @@ class HikAssistantCameraCard extends HTMLElement {
       }
       this.token = token;
       if (!window.Hls) {
-        await new Promise((resolve, reject) => {
-          const script = document.createElement("script");
-          script.src = "/hik-assistant-static/hls.light.min.js";
-          script.onload = resolve; script.onerror = reject; document.head.append(script);
-        });
+        const {loadHls} = await import("/hik-assistant-static/media-loader.js");
+        await loadHls();
       }
       if (this.liveRequest !== request || !this.visible) return;
       if (!window.Hls?.isSupported()) throw new Error("HLS unavailable");
@@ -333,7 +396,7 @@ class HikAssistantCameraCard extends HTMLElement {
       this.hls = new window.Hls({
         lowLatencyMode: true,
         maxLiveSyncPlaybackRate: 1.05,
-        liveMaxLatencyDurationCount: 4,
+        liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 4,
         maxBufferLength: 12,
         maxMaxBufferLength: 20,
         backBufferLength: 10,

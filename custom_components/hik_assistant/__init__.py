@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from datetime import timedelta
 import logging
 import traceback
 from homeassistant.util import slugify
@@ -42,6 +41,17 @@ PLATFORMS = [
 type HikvisionConfigEntry = ConfigEntry[HikvisionDevice]
 
 
+async def access_enforced(hass: HomeAssistant) -> bool:
+    """Read the shared policy before native camera platforms are loaded."""
+    explorer = hass.data.get(f"{DOMAIN}_explorer")
+    if explorer:
+        return bool(explorer.data.get("policy", {}).get("enforce_panel_only", False))
+    from homeassistant.helpers.storage import Store
+
+    data = await Store(hass, 1, f"{DOMAIN}.explorer").async_load() or {}
+    return bool(data.get("policy", {}).get("enforce_panel_only", False))
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the Hikvision component."""
 
@@ -52,6 +62,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) -> bool:
     """Set up integration from a config entry."""
+    if not entry.options.get("panel_only", False) and await access_enforced(hass):
+        hass.config_entries.async_update_entry(entry, options={**entry.options, "panel_only": True})
     device = HikvisionDevice(hass, entry)
     device.pending_initialization = True
     try:
@@ -80,9 +92,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) ->
 
     from .explorer import setup_explorer
     await setup_explorer(hass)
-    from .explorer import PREVIEW_INTERVAL
-    from homeassistant.helpers.event import async_track_time_interval
     explorer = hass.data[f"{DOMAIN}_explorer"]
+    # Native HA camera entities are outside the panel's per-user policy and audit.
+    # Offer an explicit migration for existing installations without breaking cards silently.
+    issue_id = f"native_camera_access_{entry.entry_id}"
+    if device.cameras and not entry.options.get("panel_only", False):
+        ir.async_create_issue(
+            hass, DOMAIN, issue_id, is_fixable=True, severity=ir.IssueSeverity.WARNING,
+            translation_key="native_camera_access", translation_placeholders={"recorder": entry.title},
+            data={"entry_id": entry.entry_id},
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
     # Restore native camera picker visibility after the earlier integration migration.
     # Preserve explicit user hiding and leave snapshot entities unchanged.
     visible_entries = explorer.data.setdefault("native_visible_entries", [])
@@ -95,24 +116,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) ->
                 registry.async_update_entity(entity.entity_id, hidden_by=None)
         visible_entries.append(entry.entry_id)
         explorer.save()
-    preview_task = None
-
-    async def refresh_previews(_now=None):
-        nonlocal preview_task
-        if preview_task and not preview_task.done():
-            return
-        preview_task = hass.async_create_background_task(
-            explorer.refresh_previews(entry), f"{DOMAIN} camera previews {entry.entry_id}")
-
     def stop_previews():
-        if preview_task:
-            preview_task.cancel()
         explorer.clear_previews(entry.entry_id)
 
-    entry.async_on_unload(async_track_time_interval(hass, refresh_previews, timedelta(seconds=PREVIEW_INTERVAL)))
     entry.async_on_unload(stop_previews)
-    await refresh_previews()
     from .presence import setup_presence
+    from .event_capture import setup_event_capture
+    setup_event_capture(hass, entry, device, explorer)
     setup_presence(hass, entry, device)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     device.pending_initialization = False
@@ -149,8 +159,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) -
     # Reset alarm server after it has been set
     device = entry.runtime_data
     ir.async_delete_issue(hass, DOMAIN, f"alarm_server_conflict_{entry.entry_id}")
+    ir.async_delete_issue(hass, DOMAIN, f"native_camera_access_{entry.entry_id}")
     if explorer := hass.data.get(f"{DOMAIN}_explorer"):
-        explorer.close_entry(entry.entry_id)
+        await explorer.close_entry(entry.entry_id)
     await device.async_close_relays()
     if device.alarm_server_owned:
         with suppress(Exception):

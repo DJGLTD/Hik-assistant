@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+import io
+import subprocess
 
 import pytest
 
@@ -75,3 +77,25 @@ async def test_conversion_uses_video_only_even_when_decoding_fails(monkeypatch, 
     assert "0:a:0?" in args and "-an" not in args
     assert "-xerror" not in args and "explode" not in args and "image2pipe" not in args
     writer.close.assert_called_once()
+
+
+def test_audio_conversion_preserves_video_and_outputs_aac(tmp_path):
+    ffmpeg = pytest.importorskip("imageio_ffmpeg").get_ffmpeg_exe()
+    source = tmp_path / "source.mkv"
+    subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=size=160x90:rate=10",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=8000",
+                    "-t", "2", "-c:v", "libx264", "-c:a", "pcm_alaw", str(source)], check=True)
+    relay = TranscodeRelay(ffmpeg, str(source), copy_video=True)
+    args = relay.output_arguments()
+    assert args[args.index("-c:v") + 1] == "copy"
+    result = subprocess.run([ffmpeg, "-v", "error", "-i", str(source), *args],
+                            check=True, capture_output=True)
+    info = subprocess.run([ffmpeg, "-i", "pipe:0", "-f", "null", "-"], input=result.stdout,
+                          capture_output=True).stderr.decode(errors="replace")
+    assert "Video: h264" in info
+    assert "Audio: aac" in info
+    import av
+    with av.open(io.BytesIO(result.stdout)) as stream:
+        assert stream.streams.video[0].name == "h264"
+        assert stream.streams.audio[0].name == "aac"
+        assert stream.streams.audio[0].profile is not None

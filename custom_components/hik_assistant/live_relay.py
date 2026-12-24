@@ -55,6 +55,57 @@ def encrypted_rtp(frame: bytes) -> bool:
     return offset + 4 + size <= len(packet)
 
 
+def video_packet_kind(frame: bytes, codec: str) -> str:
+    """Identify keyframes and parameter sets in interleaved H.264 or HEVC RTP."""
+    packet = frame[4:]
+    if len(packet) < 12 or packet[0] >> 6 != 2:
+        return "other"
+    offset = 12 + (packet[0] & 15) * 4
+    if packet[0] & 16:
+        if offset + 4 > len(packet):
+            return "other"
+        offset += 4 + int.from_bytes(packet[offset + 2:offset + 4], "big") * 4
+    end = len(packet) - (packet[-1] if packet[0] & 32 else 0)
+    if offset >= end:
+        return "other"
+    payload = packet[offset:end]
+    hevc = codec == "hevc"
+    if codec not in ("h264", "hevc"):
+        return "unknown"
+
+    def nal_kind(kind):
+        if kind in (range(16, 22) if hevc else (5,)):
+            return "key"
+        if kind in ((32, 33, 34) if hevc else (7, 8)):
+            return "config"
+        return "other"
+
+    kind = (payload[0] >> 1) & 63 if hevc else payload[0] & 31
+    if kind == (49 if hevc else 28):
+        header = 2 if hevc else 1
+        if len(payload) <= header:
+            return "other"
+        # A keyframe is usable only from the first fragment.
+        fragment = payload[header]
+        result = nal_kind(fragment & (63 if hevc else 31))
+        return "other" if result == "key" and not fragment & 128 else result
+    if kind == (48 if hevc else 24):
+        at, result = (2 if hevc else 1), "other"
+        while at + 2 <= len(payload):
+            size = int.from_bytes(payload[at:at + 2], "big")
+            at += 2
+            if not size or at + size > len(payload):
+                return "other"
+            current = nal_kind((payload[at] >> 1) & 63 if hevc else payload[at] & 31)
+            if current == "key":
+                return "key"
+            if current == "config":
+                result = "config"
+            at += size
+        return result
+    return nal_kind(kind)
+
+
 @dataclass
 class BasicSigner:
     """Forward Basic authentication for clear streams that require it."""
@@ -117,6 +168,26 @@ class H264Decryptor:
         self.sequence = 0
         self.header = 0
         self.encrypted = False
+        self.clear_fragment = False
+
+    def forward_clear_fragment(self, frame, *, start, finish, flagged, sequence, identity):
+        """Forward clear FU packets immediately, dropping incomplete units after loss."""
+        if start:
+            self.parts.clear()
+            self.clear_fragment = False
+            if flagged:
+                return None  # The encrypted unit needs reassembly.
+            self.identity, self.sequence = identity, sequence
+            self.clear_fragment = not finish
+            return [frame]
+        if self.clear_fragment:
+            if flagged or identity != self.identity or sequence != (self.sequence + 1) % 65536:
+                self.clear_fragment = False
+                return []
+            self.sequence = sequence
+            self.clear_fragment = not finish
+            return [frame]
+        return None
 
     def nal(self, data: bytes) -> bytes:
         # H.264 encrypted wrapper: copied header + AES(original NAL) + clear tail.
@@ -157,6 +228,7 @@ class H264Decryptor:
         kind = packet[offset] & 31
         if kind != 28:
             self.parts.clear()
+            self.clear_fragment = False
             if not flagged:
                 return [frame]
             payload = packet[offset:end]
@@ -184,6 +256,11 @@ class H264Decryptor:
         start, finish = packet[offset + 1] & 128, packet[offset + 1] & 64
         sequence = int.from_bytes(packet[2:4], "big")
         identity = packet[4:12]  # timestamp + SSRC
+        forwarded = self.forward_clear_fragment(
+            frame, start=start, finish=finish, flagged=flagged, sequence=sequence, identity=identity
+        )
+        if forwarded is not None:
+            return forwarded
         if start:
             self.parts.clear()
             self.size = 1
@@ -209,8 +286,12 @@ class H264Decryptor:
         data = self.nal(data)[1:]
         result = []
         at = 0
-        for f, offset, end in parts:
-            count = min(end - offset - 2, len(data) - at)
+        for index, (f, offset, end) in enumerate(parts):
+            # Removing the wrapper header can leave the final fragment empty.
+            # Reserve one byte for each remaining RTP packet so sequence and
+            # end-of-unit flags stay intact even at a fragmentation boundary.
+            remaining_parts = len(parts) - index - 1
+            count = min(end - offset - 2, len(data) - at - remaining_parts)
             if count <= 0:
                 raise LiveError("Invalid encrypted H.264 fragmentation")
             payload = f[4 + offset : 4 + offset + 2] + data[at : at + count]
@@ -231,7 +312,12 @@ class H265Decryptor(H264Decryptor):
         count = min(4096, max(0, (len(data) - 2) // 16 * 16))
         if not count:
             return data
-        return data[:2] + self.cipher.decryptor().update(data[2:2 + count]) + data[2 + count:]
+        plain = data[:2] + self.cipher.decryptor().update(data[2:2 + count]) + data[2 + count:]
+        # HEVC VPS has a fixed 16-bit reserved field after its first two bytes.
+        # This provides a reliable check when the recorder encrypts its VPS.
+        if (data[0] >> 1) & 63 == 32 and plain[4:6] != b"\xff\xff":
+            raise LiveRejected("Live verification code does not fit the encrypted stream")
+        return plain
 
     def feed(self, frame: bytes) -> list[bytes]:
         packet = frame[4:]
@@ -256,6 +342,7 @@ class H265Decryptor(H264Decryptor):
         kind = (payload[0] >> 1) & 63
         if kind != 49:
             self.parts.clear()
+            self.clear_fragment = False
             if not flagged:
                 return [frame]
             if kind < 48:
@@ -281,6 +368,11 @@ class H265Decryptor(H264Decryptor):
         start, finish = payload[2] & 128, payload[2] & 64
         sequence = int.from_bytes(packet[2:4], "big")
         identity = packet[4:12]
+        forwarded = self.forward_clear_fragment(
+            frame, start=start, finish=finish, flagged=flagged, sequence=sequence, identity=identity
+        )
+        if forwarded is not None:
+            return forwarded
         if start:
             self.parts.clear()
             self.header = bytes([(payload[0] & 0x81) | ((payload[2] & 63) << 1), payload[1]])
@@ -337,6 +429,7 @@ class LiveRelay:
         self.tasks: set[asyncio.Task] = set()
         self.url = ""
         self.failure: str | None = None
+        self.audio_status = {"state": "unobserved", "codec": None}
         self.on_failure = on_failure
         self.on_ready = on_ready
         self.lock = asyncio.Lock()
@@ -459,6 +552,9 @@ class _Session:
         self.pending: dict[str, tuple[Message, bool, bool]] = {}
         self.video_channel: int | None = None
         self.video_control: str | None = None
+        self.audio_controls: set[str] = set()
+        self.audio_channels: set[int] = set()
+        self.video_codec = "unknown"
         self.ready = False
         self.decryptor: H264Decryptor | None = None
 
@@ -506,11 +602,15 @@ class _Session:
             msg = await read_message(reader)
             if isinstance(msg, bytes):
                 video_packet = len(msg) >= 4 and msg[1] == self.video_channel
+                if len(msg) >= 4 and msg[1] in self.audio_channels:
+                    state = "encrypted" if encrypted_rtp(msg) else "clear"
+                    if self.relay.audio_status["state"] != state:
+                        self.relay.audio_status = {**self.relay.audio_status, "state": state}
                 if video_packet and self.decryptor is None and encrypted_rtp(msg):
                     raise LiveRejected(
                         "Encrypted video detected; enter the stream verification code in Hik Assistant options"
                     )
-                if not video_packet and self.relay.code and encrypted_rtp(msg):
+                if not video_packet and (self.relay.code or msg[1] in self.audio_channels) and encrypted_rtp(msg):
                     # Audio encryption is unsupported. Never forward encrypted payload as clear audio.
                     continue
                 frames = (
@@ -518,10 +618,16 @@ class _Session:
                     if self.decryptor is not None and video_packet
                     else [msg]
                 )
-                if video_packet and frames and not self.ready:
-                    self.ready = True
-                    if self.relay.on_ready:
-                        self.relay.on_ready()
+                if not self.ready and frames:
+                    if not video_packet:
+                        continue
+                    kind = video_packet_kind(frames[0], self.video_codec)
+                    if kind not in ("key", "config", "unknown"):
+                        continue
+                    if kind != "config":
+                        self.ready = True
+                        if self.relay.on_ready:
+                            self.relay.on_ready()
                 for frame in frames:
                     self.local.write(frame)
                 await self.local.drain()
@@ -557,14 +663,26 @@ class _Session:
                 raise LiveError("RTSP redirects are not supported")
             if request and request.line.startswith("DESCRIBE ") and status == "200":
                 sdp = msg.body.decode()
-                # Only H.264 is decrypted. Other codecs retain their original RTP/SDP,
-                # so clear H.265 still plays if metadata described the codec incorrectly.
                 session, *tracks = sdp.split("m=")
                 video = next((t for t in tracks if t.startswith("video ")), None)
                 if video is None:
                     raise LiveError("No live video track")
+                self.video_codec = ("h264" if "H264/90000" in video.upper() else
+                                    "hevc" if any(c in video.upper() for c in ("H265/90000", "HEVC/90000"))
+                                    else "unknown")
                 control = re.search(r"(?m)^a=control:([^\r\n]+)", video)
                 self.video_control = control[1] if control and control[1] != "*" else None
+                audio = [track for track in tracks if track.startswith("audio ")]
+                self.audio_controls = {
+                    match[1] for track in audio
+                    if (match := re.search(r"(?m)^a=control:([^\r\n]+)", track)) and match[1] != "*"
+                }
+                codec = next((match[1].upper() for track in audio
+                    if (match := re.search(r"(?im)^a=rtpmap:\d+ ([a-z0-9_-]{1,24})/", track))), None)
+                if not codec and audio:
+                    payload = audio[0].split()[3:4]
+                    codec = {"0": "PCMU", "8": "PCMA", "18": "G729"}.get(payload[0] if payload else "")
+                self.relay.audio_status = {"state": "advertised" if audio else "none", "codec": codec}
                 if self.relay.code and ("H264/90000" in video.upper() or "H265/90000" in video.upper()
                                         or "HEVC/90000" in video.upper()):
                     self.decryptor = (H264Decryptor if "H264/90000" in video.upper() else H265Decryptor)(self.relay.code)
@@ -578,6 +696,12 @@ class _Session:
                 if not match:
                     raise LiveError("DVR did not accept interleaved TCP transport")
                 uri = request.line.split()[1]
+                path = urlsplit(uri).path
+                if any(path == urlsplit(control).path or
+                       path.endswith("/" + urlsplit(control).path.lstrip("/")) or
+                       path.rsplit("/", 1)[-1] == urlsplit(control).path.rsplit("/", 1)[-1]
+                       for control in self.audio_controls):
+                    self.audio_channels.add(int(match[1]))
                 control_path = urlsplit(self.video_control).path if self.video_control else None
                 if (control_path and urlsplit(uri).path.endswith("/" + control_path.lstrip("/"))
                         or not control_path and self.video_channel is None

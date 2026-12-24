@@ -59,7 +59,7 @@ class CameraStreamInfo:
     codec: str
     width: int
     height: int
-    audio: bool
+    audio: bool | None
     use_alternate_picture_url: bool = False
 
 

@@ -19,7 +19,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, CONF_VERIFY_SSL
 from homeassistant.helpers import selector
 
-from . import HikvisionConfigEntry
+from . import HikvisionConfigEntry, access_enforced
 from .const import (
     CONF_ALARM_SERVER_HOST,
     CONF_SET_ALARM_SERVER,
@@ -105,7 +105,10 @@ class HikvisionConfigFlow(ConfigFlow, domain=DOMAIN):
                 # add new device
                 await self.async_set_unique_id(device.device_info.serial_no)
                 self._abort_if_unique_id_configured()
-                return self.async_create_entry(title=device.device_info.name, data=user_input_validated)
+                # Standard HA camera endpoints cannot enforce per-network Hik Assistant
+                # permissions or record the viewer. Administrators can opt in later.
+                return self.async_create_entry(title=device.device_info.name, data=user_input_validated,
+                                               options={"panel_only": True})
 
         # show form
         schema = await self.get_schema(user_input)
@@ -127,8 +130,14 @@ class HikOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input=None):
         errors = {}
         if user_input is not None:
+            if not user_input.get("panel_only", False) and await access_enforced(self.hass):
+                errors["base"] = "access_enforced"
             configure = user_input.pop("configure_camera_codes", False)
-            if configure:
+            from .presence import notification_services
+            selected = user_input.get("notify_services", [])
+            if len(notification_services({"notify_services": selected})) != len(set(selected)):
+                errors["notify_services"] = "invalid_notify_service"
+            if configure and not errors:
                 device = getattr(self.config_entry, "runtime_data", None)
                 if not getattr(device, "cameras", None):
                     errors["base"] = "no_cameras"
@@ -138,12 +147,17 @@ class HikOptionsFlow(OptionsFlow):
             if not errors:
                 return self.async_create_entry(title="", data={**self.config_entry.options, **user_input})
         options = self.config_entry.options
+        from .presence import notification_services
+        selected_services = list(notification_services(options))
+        services = sorted({"notify." + name for name in self.hass.services.async_services().get("notify", {})}
+                          | set(selected_services))
         device = getattr(self.config_entry, "runtime_data", None)
         cameras = [{"value": str(camera.id), "label": camera.name}
                    for camera in getattr(device, "cameras", [])]
         from .isapi.const import EVENTS
         event_choices = [{"value": key, "label": value["label"]} for key, value in EVENTS.items()]
         event_choices.append({"value": "anpr", "label": "ANPR"})
+        event_choices.append({"value": "access", "label": "Paired access events"})
         schema = vol.Schema({
             vol.Optional("panel_only", default=options.get("panel_only", False)): bool,
             vol.Optional("verification_code", default=options.get("verification_code", "")):
@@ -151,7 +165,8 @@ class HikOptionsFlow(OptionsFlow):
             vol.Optional("presence_entities", default=options.get("presence_entities", [])):
                 selector.EntitySelector(selector.EntitySelectorConfig(
                     domain=["person", "device_tracker", "binary_sensor"], multiple=True)),
-            vol.Optional("notify_service", default=options.get("notify_service", "")): str,
+            vol.Optional("notify_services", default=selected_services):
+                selector.SelectSelector(selector.SelectSelectorConfig(options=services, multiple=True, custom_value=True)),
             vol.Optional("notification_channels", default=options.get("notification_channels", [])):
                 selector.SelectSelector(selector.SelectSelectorConfig(options=cameras, multiple=True)),
             vol.Optional("notification_events", default=options.get("notification_events", [])):
@@ -159,6 +174,8 @@ class HikOptionsFlow(OptionsFlow):
             vol.Optional("notification_cooldown", default=options.get("notification_cooldown", 30)):
                 selector.NumberSelector(selector.NumberSelectorConfig(min=0, max=3600, step=1,
                     unit_of_measurement="seconds", mode=selector.NumberSelectorMode.BOX)),
+            vol.Optional("notification_video", default=options.get("notification_video", True)): bool,
+            vol.Optional("notification_video_attachment", default=options.get("notification_video_attachment", False)): bool,
             vol.Optional("configure_camera_codes", default=False): bool,
         })
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

@@ -4,12 +4,56 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 
+test("simultaneous cards share device discovery without caching permissions", async () => {
+  const source = fs.readFileSync(path.join(__dirname,
+    "../custom_components/hik_assistant/frontend/camera-card.js"), "utf8");
+  const request = vm.runInNewContext(source + ";requestHikAssistantDevices", {
+    HTMLElement:class {}, customElements:{get:() => null, define:() => {}}, window:{}, WeakMap, Map
+  });
+  let calls = 0, finish;
+  const hass = {connection:{}, user:{id:"one"}, fetchWithAuth:() => {
+    calls++;
+    return new Promise(resolve => { finish = () => resolve({ok:true, json:async () => ({devices:[]})}); });
+  }};
+  const pending = Array.from({length:16}, () => request({...hass}));
+  assert.ok(pending.every(item => item === pending[0]));
+  assert.equal(calls, 1);
+  finish();
+  await Promise.all(pending);
+  const next = request(hass);
+  assert.equal(calls, 2);
+  finish();
+  await next;
+});
+
+test("camera resolution shares only concurrent requests for the same user and entity", async () => {
+  const source = fs.readFileSync(path.join(__dirname,
+    "../custom_components/hik_assistant/frontend/camera-card.js"), "utf8");
+  const resolve = vm.runInNewContext(source + ";resolveHikAssistantCamera", {
+    HTMLElement:class {}, customElements:{get:() => null, define:() => {}}, window:{}, WeakMap, Map
+  });
+  let calls = 0;
+  const hass = {connection:{}, user:{id:"one"}, fetchWithAuth:async () => {
+    calls++;
+    return {ok:true, json:async () => ({channel:1})};
+  }};
+  const first = resolve(hass, "camera.one");
+  assert.equal(resolve({...hass}, "camera.one"), first);
+  const otherUser = resolve({...hass, user:{id:"two"}}, "camera.one");
+  const otherCamera = resolve(hass, "camera.two");
+  assert.equal(calls, 3);
+  await Promise.all([first, otherUser, otherCamera]);
+  await resolve(hass, "camera.one");
+  assert.equal(calls, 4);
+});
+
 function loadCard(window = {}, overrides = {}) {
   const classes = {};
   const context = {
     HTMLElement: class {},
     window,
-    customElements: {get: name => classes[name] || (name === "ha-camera-stream" && overrides.nativeStream ? class {} : undefined),
+    customElements: {get: name => classes[name] || ((name === "ha-camera-stream" && overrides.nativeStream ||
+      name === "hik-assistant-realtime" && overrides.realtime) ? class {} : undefined),
       define: (name, cls) => { classes[name] = cls; }},
     clearInterval, clearTimeout, setInterval, setTimeout: () => 0, document: {hidden:false},
     URL, Symbol, location: {href:"http://ha/", origin:"http://ha"}, ...overrides
@@ -131,7 +175,8 @@ test("live card requests low latency HLS and allows gentle catch-up", async () =
   clearTimeout(card.liveRetry);
   assert.equal(options.lowLatencyMode, true);
   assert.equal(options.maxLiveSyncPlaybackRate, 1.05);
-  assert.equal(options.liveSyncDurationCount, undefined);
+  assert.equal(options.liveSyncDurationCount, 2);
+  assert.equal(options.liveMaxLatencyDurationCount, 4);
   assert.equal(request.lowLatency, true);
 });
 
@@ -180,4 +225,24 @@ test("native sessions without WebRTC are closed before HLS fallback", async () =
   card.request = async action => { calls.push(action); return {token:"native", entity_id:"camera.test"}; };
   assert.equal(await card.startNative({entry:"nvr", channel:1}, "request"), false);
   assert.deepEqual(calls, ["native_live", "watch_end"]);
+});
+
+test("built-in camera cards start without a generic capability request", async () => {
+  let started = false;
+  const player = {addEventListener() {}, start() { started = true; }, remove() {}};
+  const frame = {append() {}};
+  const card = Object.create(loadCard({RTCPeerConnection:class {}}, {
+    realtime:true,
+    document:{hidden:false, createElement:() => player, querySelector:() => frame}
+  }));
+  card.shadowRoot = {querySelector:() => frame};
+  card.visible = card.isConnected = true;
+  card.liveRequest = "request";
+  card._hass = {states:{"camera.test":{}}, connection:{sendMessagePromise:() => {
+    throw new Error("Unexpected capability request");
+  }}};
+  card.request = async () => ({token:"native", entity_id:"camera.test"});
+  assert.equal(await card.startNative({entry:"nvr", channel:1}, "request"), true);
+  assert.equal(started, true);
+  card.stopLive();
 });

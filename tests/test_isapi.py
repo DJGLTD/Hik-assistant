@@ -20,6 +20,17 @@ async def test_stream_enabled_is_boolean(mock_isapi, value, expected):
     assert streams and all(stream.enabled is expected for stream in streams)
 
 
+@pytest.mark.parametrize("audio,expected", [(None, None), ({}, None), ({"enabled": "true"}, True),
+                                           ({"enabled": "false"}, False), ({"enabled": True}, True)])
+async def test_stream_audio_flag_can_be_unknown(mock_isapi, audio, expected):
+    info = {"id": "101", "channelName": "Main", "enabled": "true", "Video": {"videoCodecType": "H.264"}}
+    if audio is not None:
+        info["Audio"] = audio
+    mock_isapi.request = AsyncMock(return_value={"StreamingChannel": info})
+    streams = await mock_isapi.get_camera_streams(1)
+    assert streams and all(stream.audio is expected for stream in streams)
+
+
 async def test_camera_stream_discovery_is_bounded_and_preserves_order(mock_isapi):
     client = mock_isapi
     client.device_info.is_nvr = True

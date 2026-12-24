@@ -1,0 +1,9 @@
+{
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
+  },
+  "scripts": {
+    "test:ui": "playwright test",
+    "ui:scene": "node tests/ui/render-scene.cjs"
+  }
+}

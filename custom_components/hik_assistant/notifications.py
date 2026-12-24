@@ -19,6 +19,7 @@ from homeassistant.const import CONTENT_TYPE_TEXT_PLAIN, STATE_ON, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_registry import async_get
 from homeassistant.util import slugify
+from homeassistant.util import dt as dt_util
 
 from .const import ALARM_SERVER_PATH, DOMAIN, HIKVISION_EVENT
 from .hikvision_device import HikvisionDevice
@@ -35,6 +36,29 @@ CONTENT_TYPE_XML = (
 )
 CONTENT_TYPE_TEXT_HTML = "text/html"
 CONTENT_TYPE_IMAGE = "image/jpeg"
+
+
+def event_timestamp(value, *, zone=None):
+    """Resolve device timestamps using the HA timezone when the offset is absent."""
+    if not isinstance(value, str) or not value or len(value) > 64:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            zone = zone or dt_util.DEFAULT_TIME_ZONE
+            candidates = set()
+            for fold in (0, 1):
+                local = stamp.replace(tzinfo=zone, fold=fold)
+                utc = local.astimezone(UTC)
+                if utc.astimezone(zone).replace(tzinfo=None) == stamp:
+                    candidates.add(utc)
+            # A clock change can make local times ambiguous or nonexistent.
+            if len(candidates) != 1:
+                return None
+            return candidates.pop()
+        return stamp.astimezone(UTC)
+    except (ValueError, OverflowError):
+        return None
 
 
 class EventNotificationsView(HomeAssistantView):
@@ -59,19 +83,14 @@ class EventNotificationsView(HomeAssistantView):
                       for node in ET.fromstring(xml).iter() if len(node) == 0}
             if fields.get("eventState", "active").lower() == "inactive":
                 return web.Response(status=HTTPStatus.OK, content_type=CONTENT_TYPE_TEXT_PLAIN)
-            try:
-                event_time = datetime.fromisoformat(fields.get("dateTime", "").replace("Z", "+00:00"))
-                if event_time.tzinfo is None:
-                    event_time = datetime.now(UTC)
-            except ValueError:
-                event_time = datetime.now(UTC)
+            event_time = event_timestamp(fields.get("dateTime"))
             alert = ISAPIClient.parse_event_notification(xml)
             device = await self.get_isapi_device(request.remote, alert)
             if not await self.source_matches(device, request.remote):
                 _LOGGER.warning("Ignoring CCTV event from an unexpected address")
                 return web.Response(status=HTTPStatus.FORBIDDEN)
             self.update_alert_channel(device, alert)
-            self.trigger_sensor(device, alert, image, event_time.astimezone(UTC).isoformat())
+            self.trigger_sensor(device, alert, image, event_time.isoformat() if event_time else None)
         except Exception as ex:  # pylint: disable=broad-except
             _LOGGER.warning("Cannot process incoming event %s", ex)
 
@@ -112,20 +131,17 @@ class EventNotificationsView(HomeAssistantView):
             return True
         if fields.get("eventState", "active").lower() == "inactive":
             return True
-        stamp = fields.get("dateTime", "")
-        try:
-            moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-            if moment.tzinfo is None:
-                moment = datetime.now(UTC)
-        except ValueError:
-            moment = datetime.now(UTC)
+        moment = event_timestamp(fields.get("dateTime"))
         message = {"entry_id": device.entry.entry_id, "channel_id": camera.id,
                    "camera_name": camera.name, "event_id": "anpr",
-                   "plate": plate[:32], "time": moment.astimezone(UTC).isoformat()}
+                   "plate": plate[:32], "time": (moment or datetime.now(UTC)).isoformat()}
+        if not moment:
+            message["time_source"] = "received"
         if image:
             explorer = self.hass.data.get(f"{DOMAIN}_explorer")
             if explorer:
-                message["snapshot"] = explorer.snapshot(image, device.entry.entry_id, camera.id)
+                message["snapshot"] = explorer.snapshot(image, device.entry.entry_id, camera.id,
+                                                        moment.isoformat() if moment else None)
         explorer = self.hass.data.get(f"{DOMAIN}_explorer")
         if explorer:
             explorer.record_plate(message)
@@ -134,7 +150,7 @@ class EventNotificationsView(HomeAssistantView):
             "entry_id": device.entry.entry_id, "channel_id": camera.id,
         })
         self.hass.bus.async_fire(HIKVISION_EVENT, {
-            key: value for key, value in message.items() if key != "plate"
+            key: value for key, value in message.items() if key != "plate" and (key != "time" or moment)
         })
         return True
 
@@ -286,7 +302,7 @@ class EventNotificationsView(HomeAssistantView):
         if image:
             explorer = self.hass.data.get(f"{DOMAIN}_explorer")
             if explorer:
-                message["snapshot"] = explorer.snapshot(image, device.entry.entry_id, alert.channel_id)
+                message["snapshot"] = explorer.snapshot(image, device.entry.entry_id, alert.channel_id, event_time)
         if alert.detection_target:
             message["detection_target"] = alert.detection_target
             message["region_id"] = alert.region_id

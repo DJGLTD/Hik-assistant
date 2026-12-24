@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import httpx
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.core import HomeAssistant
@@ -14,7 +15,7 @@ from . import HikvisionConfigEntry
 from .const import CONF_PANEL_ONLY
 from .hikvision_device import HikvisionDevice
 from .isapi import AnalogCamera, CameraStreamInfo, IPCamera
-from .transcode import needs_h264
+from .transcode import may_have_audio, needs_h264
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,18 +77,21 @@ class HikvisionCamera(Camera):
         """Provide Home Assistant's standard camera stream via the local relay."""
         async with self._source_lock:
             source = await self.device.async_stream_source(self.stream_info, self.channel_id)
-            if not needs_h264(self.stream_info.codec):
+            transcode = needs_h264(self.stream_info.codec)
+            if not transcode and not may_have_audio(self.stream_info):
                 return source
             if self._native_converter is None:
-                from homeassistant.components.ffmpeg import get_ffmpeg_manager
                 from homeassistant.setup import async_setup_component
                 from .transcode import TranscodeRelay
 
                 if not await async_setup_component(self.hass, "ffmpeg", {}):
                     return None
+                from homeassistant.components.ffmpeg import get_ffmpeg_manager
+
                 converter = TranscodeRelay(
                     get_ffmpeg_manager(self.hass).binary,
                     source,
+                    copy_video=not transcode,
                 )
                 url = await converter.start()
                 self._native_converter = (converter, url)
@@ -106,7 +110,7 @@ class HikvisionCamera(Camera):
             image = await self.device.get_camera_image(self.stream_info, width, height)
             if image and image.startswith(b"\xff\xd8\xff"):
                 return image
-        except (OSError, TimeoutError):
+        except (OSError, TimeoutError, httpx.HTTPError):
             _LOGGER.debug("Snapshot request failed for %s", self.entity_id)
 
         # Some devices return an ISAPI error document instead of an image.
@@ -117,6 +121,6 @@ class HikvisionCamera(Camera):
                 image = await self.device.get_camera_image(self.stream_info, width, height)
                 if image and image.startswith(b"\xff\xd8\xff"):
                     return image
-            except (OSError, TimeoutError):
+            except (OSError, TimeoutError, httpx.HTTPError):
                 _LOGGER.debug("Alternate snapshot request failed for %s", self.entity_id)
-        return None
+        return await self.device.live_frames.frame(self.stream_info, self.channel_id, width)

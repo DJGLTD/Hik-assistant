@@ -3,6 +3,7 @@
 import pytest
 import respx
 import httpx
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from homeassistant.components.http.const import KEY_HASS_USER
@@ -16,6 +17,49 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from tests.conftest import load_fixture
 from tests.conftest import TEST_HOST
 import homeassistant.helpers.entity_registry as er
+
+
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+async def test_native_camera_access_repair_requires_confirmation(hass, init_integration):
+    """Legacy entries retain native cards until the administrator confirms restriction."""
+    from homeassistant.helpers import issue_registry as ir
+    from custom_components.hik_assistant.explorer import ExplorerView
+    from custom_components.hik_assistant.repairs import async_create_fix_flow
+    import json
+
+    entry = init_integration
+    entity_id = hass.states.async_entity_ids("camera")[0]
+    key = ("hik_assistant", f"native_camera_access_{entry.entry_id}")
+    issue = ir.async_get(hass).issues[key]
+    assert issue.is_fixable
+    assert not entry.options.get("panel_only", False)
+    flow = await async_create_fix_flow(hass, key[1], {"entry_id": entry.entry_id})
+    flow.hass = hass
+    form = await flow.async_step_init()
+    assert form["type"] == "form" and form["step_id"] == "confirm"
+    assert not entry.options.get("panel_only", False)
+    result = await flow.async_step_confirm({})
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+    assert entry.options["panel_only"] is True
+    assert key not in ir.async_get(hass).issues
+    assert all(hass.states.get(entity_id).state == "unavailable"
+               for entity_id in hass.states.async_entity_ids("camera"))
+    # Existing Hik Assistant cards can still resolve their registry identity.
+    user = SimpleNamespace(id="admin", is_admin=True)
+    class Request:
+        remote = "127.0.0.1"
+
+        async def json(self):
+            return {"action": "resolve_camera", "entity_id": entity_id}
+
+        def __getitem__(self, key):
+            if key == KEY_HASS_USER:
+                return user
+            raise KeyError(key)
+
+    response = await ExplorerView(hass.data["hik_assistant_explorer"]).post(Request())
+    assert json.loads(response.body)["entry"] == entry.entry_id
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
@@ -94,10 +138,34 @@ async def test_native_camera_uses_standard_stream(hass, init_integration, monkey
     image = AsyncMock(return_value=b"\xff\xd8\xffimage")
     monkeypatch.setattr(entity.device, "async_stream_source", source)
     monkeypatch.setattr(entity.device, "get_camera_image", image)
+    monkeypatch.setattr(entity, "stream_info", SimpleNamespace(codec="H.264", audio=False))
     assert await entity.stream_source() == "rtsp://127.0.0.1/test"
     assert await entity.async_camera_image() == b"\xff\xd8\xffimage"
     assert type(entity).async_create_stream is not None
     assert er.async_get(hass).async_get(entity.entity_id).hidden_by is None
+
+
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+@pytest.mark.parametrize("audio", [None, True])
+async def test_native_h264_camera_converts_optional_audio(hass, init_integration, monkeypatch, audio):
+    """Native H.264 streams preserve video while converting possible audio."""
+    entity = get_camera_from_entity_id(hass, "camera.hik_assistant_ds_7608nxi_i0_0p_s0000000000ccrrj00000000wcvu_101")
+    monkeypatch.setattr(entity, "stream_info", SimpleNamespace(codec="H.264", audio=audio))
+    monkeypatch.setattr(entity.device, "async_stream_source", AsyncMock(return_value="rtsp://127.0.0.1/test"))
+    def setup_ffmpeg(*args):
+        monkeypatch.setitem(sys.modules, "homeassistant.components.ffmpeg", SimpleNamespace(
+            get_ffmpeg_manager=MagicMock(return_value=SimpleNamespace(binary="ffmpeg"))))
+        return True
+
+    setup = AsyncMock(side_effect=setup_ffmpeg)
+    monkeypatch.setattr("homeassistant.setup.async_setup_component", setup)
+    converter = SimpleNamespace(start=AsyncMock(return_value="http://127.0.0.1/converted"), close=AsyncMock())
+    factory = MagicMock(return_value=converter)
+    monkeypatch.setattr("custom_components.hik_assistant.transcode.TranscodeRelay", factory)
+    assert await entity.stream_source() == "http://127.0.0.1/converted"
+    assert await entity.stream_source() == "http://127.0.0.1/converted"
+    setup.assert_awaited_once_with(hass, "ffmpeg", {})
+    factory.assert_called_once_with("ffmpeg", "rtsp://127.0.0.1/test", copy_video=True)
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)

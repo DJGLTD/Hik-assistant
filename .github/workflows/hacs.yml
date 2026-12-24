@@ -2,6 +2,7 @@ name: HACS Action
 
 on:
   push:
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
   schedule:
@@ -13,6 +14,13 @@ jobs:
     runs-on: "ubuntu-latest"
     steps:
       - name: HACS Action
+        id: hacs
+        continue-on-error: true
+        uses: "hacs/action@main"
+        with:
+          category: "integration"
+      - name: Retry HACS after transient failure
+        if: steps.hacs.outcome == 'failure'
         uses: "hacs/action@main"
         with:
           category: "integration"
