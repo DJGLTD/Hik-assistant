@@ -23,6 +23,11 @@ def test_recording_tuning_is_local_and_preserves_shorter_settings():
     assert settings.min_segment_duration == 5.9
     assert options == {"timeout": "10000000"}
     assert worker._stream_settings.min_segment_duration == 2.9
+    tune_recording_worker(worker, short_lead=True)
+    assert worker._stream_settings.min_segment_duration == 1.9
+    assert worker._stream_settings.part_target_duration == 0.5
+    assert worker._stream_settings.hls_advance_part_limit == 6
+    assert settings.part_target_duration == 1
     assert worker.pyav_options == {"timeout": "10000000", "analyzeduration": "700000"}
     worker._stream_settings.min_segment_duration = 1.9
     tune_recording_worker(worker)

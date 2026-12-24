@@ -553,7 +553,7 @@ class HikAssistantPanel extends HTMLElement {
       .notifications button { text-align:left }
       .notifications strong { display:block; font-size:13px; color:var(--hik-muted) }
       main:not(:has(.workspace-grid:not([hidden]))) .workspace-header .compact-icon { display:none }
-      .viewer-event > img { cursor:pointer }
+      .viewer-event img { cursor:pointer }
       .live-grid { gap:2px; background:#111 }
       .camera-views { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 16px }
       .camera-views :is(button,select) { margin:0; min-height:44px; font-size:14px; padding:6px 10px }
@@ -1824,7 +1824,7 @@ class HikAssistantPanel extends HTMLElement {
           row.className = "viewer-event";
           const label = this.el("span", undefined, row);
           this.button(label, `${event.deviceName} · ${event.type} · ${new Date(event.time).toLocaleString()}`,
-            () => this.reviewPlate(event.time, entry, channel));
+            () => this.reviewEvent(event, entry, channel, row));
           this.addAccessFrame(row, event, entry, channel);
         }
         offset += 50;
@@ -1893,6 +1893,7 @@ class HikAssistantPanel extends HTMLElement {
     const frameElement = this.el("span", undefined, row); frameElement.className = "access-frame";
     const img = this.el("img", undefined, frameElement);
     img.alt = "Recorded access event";
+    img.onclick = () => row.querySelector("button")?.click();
     img.hidden = true;
     const status = this.el("small", "Preparing image…", frameElement);
     const load = async (attempt = 0) => {
@@ -2440,8 +2441,7 @@ class HikAssistantPanel extends HTMLElement {
       indicator.className = "event-icon";
       this.icon("Alert", indicator);
       const review = this.button(label, this.eventTitle(event), async () => {
-        const image = row.querySelector("img");
-        await this.reviewPlate(event.time, entry, channel, {preview:image});
+        await this.reviewEvent(event, entry, channel, row);
         row.classList.add("read");
       });
       const date = new Date(event.time);
@@ -3069,7 +3069,7 @@ class HikAssistantPanel extends HTMLElement {
         if (this.reviewingNotification || !current()) return;
         this.reviewingNotification = true;
         try {
-          await this.reviewPlate(event.time, entry, camera.id, {current, retryRecent:true});
+          await this.reviewEvent(event, entry, camera.id, row, {current, retryRecent:true});
           if (!this.viewer.hidden && this.entry.value === entry && Number(this.channel.value) === Number(camera.id)) {
             this.eventList.replaceChildren();
             this.loadViewerEvents(entry, camera.id).catch(() => {});
@@ -3568,7 +3568,12 @@ class HikAssistantPanel extends HTMLElement {
       return false;
     }
   }
-  async reviewPlate(time, entry, channel, {current:active = () => true, retryRecent = false, preview} = {}) {
+  reviewEvent(event, entry, channel, row, options = {}) {
+    return this.reviewPlate(event.time, entry, channel, {
+      ...options, preview:row.querySelector("img"), access:!!event.accessEventId
+    });
+  }
+  async reviewPlate(time, entry, channel, {current:active = () => true, retryRecent = false, preview, access = false} = {}) {
     const moment = new Date(time);
     if (isNaN(moment)) throw new Error("The detection has no valid timestamp.");
     this.selectCamera(entry, channel);
@@ -3578,7 +3583,8 @@ class HikAssistantPanel extends HTMLElement {
       this.entry.value === entry && Number(this.channel.value) === Number(channel);
     if (!current()) return;
     if (!this.timelinePanel.hidden && await this.seekBuffered(moment.getTime(), entry, Number(channel), generation)) return;
-    const range = {start:new Date(moment.getTime() - 15000).toISOString(),
+    // Keep the gate action inside the first two-second HLS segment.
+    const range = {start:new Date(moment.getTime() - (access ? 1000 : 15000)).toISOString(),
       end:new Date(moment.getTime() + 45000).toISOString()};
     // The play endpoint already searches all pages and clamps to the matching recording.
     const attempts = retryRecent && Date.now() - moment.getTime() < 120000 &&
@@ -3733,7 +3739,7 @@ class HikAssistantPanel extends HTMLElement {
         this.el("span", event.time + " · " + (event.accessEventId ? "AK · " + event.deviceName + " · " : "") + event.type, row);
         if (event.accessEventId) {
           this.addAccessFrame(row, event, selectedEntry, selectedChannel);
-          this.button(row, "Review event", () => this.reviewPlate(event.time, selectedEntry, selectedChannel));
+          this.button(row, "Review event", () => this.reviewEvent(event, selectedEntry, selectedChannel, row));
           continue;
         }
         const kind = this.el("select", undefined, row);

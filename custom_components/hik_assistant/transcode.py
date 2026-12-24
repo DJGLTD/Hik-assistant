@@ -10,18 +10,22 @@ import secrets
 _LOGGER = logging.getLogger(__name__)
 
 
-def tune_recording_worker(worker):
+def tune_recording_worker(worker, *, short_lead=False):
     """Reduce the first playlist wait for our MPEG-TS recording relay only."""
     # HA exposes no per-stream duration argument. Replace the worker's copy
     # before add_provider, never edit the global settings or a live worker.
     settings = getattr(worker, "_stream_settings", None)
     if getattr(settings, "ll_hls", False):
         with suppress(AttributeError, TypeError, ValueError):
-            # Keep the two-second event offset inside the first complete
-            # segment. HA allows 100ms tolerance for keyframe alignment.
-            target = max(3.0, 3 * settings.part_target_duration) - 0.1
+            # Keep the requested offset inside the first complete segment.
+            # HA allows 100ms tolerance for keyframe alignment.
+            part = min(settings.part_target_duration, 0.5) if short_lead else settings.part_target_duration
+            target = max(2.0 if short_lead else 3.0, 3 * part) - 0.1
             if settings.min_segment_duration > target:
-                worker._stream_settings = replace(settings, min_segment_duration=target)
+                worker._stream_settings = replace(
+                    settings, min_segment_duration=target, part_target_duration=part,
+                    hls_advance_part_limit=max(settings.hls_advance_part_limit, int(3 / part)),
+                )
     options = getattr(worker, "pyav_options", None)
     if isinstance(options, dict):
         # Our relay emits MPEG-TS with optional AAC, so avoid a long probe.

@@ -1,4 +1,22 @@
-# Event playback in 3.2.5
+# Event playback
+
+## Linked access events in 3.2.6
+
+The viewer, timeline, notifications and search pass the linked access event
+time with a one-second lead. The recording worker uses a two-second segment
+target for positive offsets up to one second, with parts capped at 500 ms.
+This leaves the event inside the first segment. Playback still starts at the
+requested time. It retains the existing authorization, buffering and timeline
+controls. Access thumbnails can also open the event.
+
+The synthetic benchmark measured 4.66 s for regular recording playback and
+2.25 s for a short lead to the first master playlist on the same run. This
+is not click-to-video time. Actual boundaries depend on recorder keyframes.
+Verify alignment and audio on a paired recorder before stable promotion.
+See the synthetic [desktop](screenshots/access-start-desktop.png) and
+[mobile](screenshots/access-start-mobile.png) views.
+
+## Shared playback in 3.2.5
 
 Selecting an event sends its timestamp and a narrow time range directly to
 the existing play action. The recorder search, pagination, bounds checks and

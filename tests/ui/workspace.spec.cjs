@@ -854,10 +854,12 @@ async function capture(page, name, project) {
   }
 }
 
-test("event playback opens directly and reuses authorised buffered video", async ({page}, info) => {
+for (const access of [false, true]) test((access ? "Akuvox " : "") + "event playback opens directly and reuses authorised buffered video", async ({page}, info) => {
   await openPanel(page);
   const panel = page.locator("hik-assistant-panel");
   const actions = [];
+  let play;
+  const stamp = new Date(Date.now() - 300000).toISOString();
   let release;
   const held = new Promise(resolve => { release = resolve; });
   await page.route("**/api/hik_assistant/explorer/image/synthetic-event", route =>
@@ -869,28 +871,39 @@ test("event playback opens directly and reuses authorised buffered video", async
   await page.route("**/api/hik_assistant/explorer", async route => {
     const body = route.request().postDataJSON();
     if (["play","recordings","watch_seek"].includes(body.action)) actions.push(body.action);
+    if (access && body.action === "access_frame") {
+      return route.fulfill({json:{image:require("node:fs").readFileSync(path.join(__dirname, "generated/scene.jpg"), "base64")}});
+    }
     if (body.action === "viewer_events") {
       const response = await route.fetch();
       const data = await response.json();
-      data.result[0].image = {previewToken:"synthetic-event"};
+      data.result = [{...data.result[0],time:stamp, ...(access
+        ? {accessEventId:"gate-1", deviceName:"Gate"}
+        : {image:{previewToken:"synthetic-event"}})}];
       return route.fulfill({json:data});
     }
     if (body.action !== "play") return route.continue();
     const response = await route.fetch();
-    return route.fulfill({json:{...await response.json(), playbackStart:body.eventTime}});
+    play = body;
+    return route.fulfill({json:{...await response.json(), playbackStart:access ? body.start : body.eventTime, offset:access ? 1 : 0}});
   });
   await panel.getByRole("button", {name:"View North entrance live"}).click();
   const event = panel.locator(".viewer-event").first().getByRole("button").first();
   const thumbnail = panel.locator(".viewer-event img").first();
-  await thumbnail.scrollIntoViewIfNeeded();
+  await expect.poll(async () => event.evaluate(el => {
+    el.scrollIntoView({block:"center"});
+    return el.isConnected;
+  })).toBe(true);
   await expect.poll(() => thumbnail.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
-  await event.click();
+  if (access) await thumbnail.click();
+  else await event.click();
   try {
     await expect(panel.locator(".stage .badge")).toContainText("Opening recording");
     expect(actions[0]).toBe("play");
+    expect(Date.parse(play.eventTime) - Date.parse(play.start)).toBe(access ? 1000 : 15000);
     await expect(panel.locator(".stage canvas.stage-preview")).toBeVisible();
     await panel.locator(".stage").evaluate(el => el.scrollIntoView({block:"center"}));
-    await capture(page, "event-start", info.project.name);
+    await capture(page, access ? "access-start" : "event-start", info.project.name);
   } finally { release(); }
   await expect(panel.locator(".stage .badge")).toHaveText("Playback");
   await expect(panel.locator(".stage canvas.stage-preview")).toHaveCount(0);

@@ -44,8 +44,8 @@ async def measure(hass, url, tuned):
         ll_hls=True, min_segment_duration=5.9, part_target_duration=1,
         hls_advance_part_limit=3, hls_part_timeout=2,
     ), dynamic_stream_settings=DynamicStreamSettings(), stream_label="synthetic")
-    if tuned:
-        tune_recording_worker(worker)
+    if tuned != "Baseline":
+        tune_recording_worker(worker, short_lead=tuned == "Access")
     start = monotonic()
     try:
         async with asyncio.timeout(25):
@@ -61,9 +61,9 @@ async def main():
         hass = HomeAssistant(root)
         async with await asyncio.start_server(synthetic, "127.0.0.1", 0) as server:
             url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/synthetic"
-            for tuned in (False, True):
+            for tuned in ("Baseline", "Regular", "Access"):
                 result = await measure(hass, url, tuned)
-                print(f"{'Tuned' if tuned else 'Baseline'} master playlist {result:.2f}s", flush=True)
+                print(f"{tuned} master playlist {result:.2f}s", flush=True)
 
 
 if __name__ == "__main__":
