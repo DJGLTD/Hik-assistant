@@ -854,6 +854,104 @@ async function capture(page, name, project) {
   }
 }
 
+test("video zoom, silent local recording and grid divisions", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  const stage = panel.locator(".stage");
+  const video = stage.locator("video");
+  await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(0);
+  await panel.getByRole("button",{name:"Digital zoom"}).click();
+  await expect(stage.locator(".media-state")).toContainText("2×");
+  await panel.getByRole("button",{name:"Zoom in video"}).click();
+  await expect(stage.locator(".media-state")).toContainText("4×");
+  const box = await stage.boundingBox();
+  await page.mouse.move(box.x+80,box.y+75);
+  await page.mouse.down();
+  await page.mouse.move(box.x+115,box.y+95);
+  await page.mouse.up();
+  expect(await stage.evaluate(el => parseFloat(el.style.getPropertyValue("--zx")) + 1.5*el.clientWidth)).toBeCloseTo(35,0);
+  await capture(page,"video-zoom",info.project.name);
+  if (info.project.name === "mobile") {
+    const cdp = await page.context().newCDPSession(page);
+    const fingers = distance => [-1,1].map((sign,id) => ({
+      id, x:box.x+box.width/2+sign*distance, y:box.y+box.height/2
+    }));
+    await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:fingers(40)});
+    await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:fingers(60)});
+    await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+    await cdp.detach();
+    await expect(stage.locator(".media-state")).toContainText("6×");
+  }
+  await panel.getByRole("button",{name:"Reset video zoom"}).click();
+  await expect(stage).not.toHaveClass(/zooming/);
+  await panel.getByRole("button",{name:"Record video",exact:true}).click();
+  await expect(stage).toHaveClass(/capturing/);
+  const start = await video.evaluate(v => v.currentTime);
+  await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(start+1);
+  const download = page.waitForEvent("download",{timeout:6000});
+  await panel.getByRole("button",{name:"Stop recording",exact:true}).click();
+  const clip = await download;
+  expect(clip.suggestedFilename()).toMatch(/\.(webm|mp4)$/);
+  const bytes = require("node:fs").readFileSync(await clip.path());
+  expect(await page.evaluate(async data => {
+    const v = document.createElement("video");
+    v.src = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))]));
+    await new Promise((resolve,reject) => { v.onloadeddata = resolve; v.onerror = reject; });
+    URL.revokeObjectURL(v.src);
+    return v.videoWidth;
+  }, bytes.toString("base64"))).toBeGreaterThan(0);
+  await panel.getByRole("button",{name:"Grid",exact:true}).click();
+  const layout = panel.getByLabel("Cameras per page");
+  for (const count of [1,4,8,9,12,16]) {
+    await layout.selectOption(String(count));
+    await expect(panel.locator(".live-grid hik-assistant-camera")).toHaveCount(Math.min(count,4));
+    expect(await panel.locator(".live-grid").evaluate(el => getComputedStyle(el).gridTemplateColumns.split(" ").length))
+      .toBe(count === 8 && info.project.name === "mobile" ? 2 : Math.ceil(Math.sqrt(count === 8 ? 16 : count)));
+  }
+});
+
+test("notification filters isolate playback cameras and query the selected day", async ({page}) => {
+  await configureFixture(page);
+  const queries = [];
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const request = route.request().postDataJSON();
+    if (request.action === "devices") {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.devices[0].cameras[0].permissions = ["live"];
+      return route.fulfill({response, json:data});
+    }
+    if (request.action === "events") {
+      queries.push(request);
+      if (request.channel === 2) {
+        const response = await route.fetch();
+        const data = await response.json();
+        data.result[0].type = "VMD";
+        return route.fulfill({response,json:data});
+      }
+    }
+    return route.continue();
+  });
+  await page.goto("/hik-assistant");
+  const panel = page.locator("hik-assistant-panel");
+  await expect(panel.locator(".camera-tile")).toHaveCount(4);
+  await panel.getByRole("button",{name:"Notifications",exact:true}).click();
+  const area = panel.locator(".notifications");
+  await expect(area.locator(".viewer-event")).toHaveCount(3);
+  expect(queries.some(q => q.channel === 1)).toBe(false);
+  await area.getByLabel("Event type").selectOption("Motion detection");
+  await expect(area.locator(".viewer-event:visible")).toHaveCount(1);
+  expect(queries).toHaveLength(3);
+  await area.getByLabel("Notification camera", {exact:true}).selectOption({index:1});
+  await expect(area.locator(".viewer-event")).toHaveCount(1);
+  await area.getByLabel("Event date").fill("2025-01-02");
+  await expect.poll(() => queries.at(-1).start).toBe(await page.evaluate(() => new Date("2025-01-02T00:00:00").toISOString()));
+  expect(queries.at(-1).channel).toBe(2);
+  await area.getByRole("button",{name:"Last hour"}).click();
+  await expect.poll(() => Date.parse(queries.at(-1).end)-Date.parse(queries.at(-1).start)).toBe(3600000);
+});
+
 test("recorder layouts and camera notifications open playback", async ({page}, info) => {
   await openPanel(page);
   const panel = page.locator("hik-assistant-panel");

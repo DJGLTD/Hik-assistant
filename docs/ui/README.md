@@ -234,3 +234,9 @@ When the recorder cannot load its AcuSeek model, the search result area offers i
 Camera viewers without linked access-control events skip the ten-second access revision check. They refresh recorder history once per minute and still respond to incoming event alerts and returning to the app. Linked cameras retain the ten-second check. This reduces routine viewer requests from six revision checks and one history refresh per minute to one history refresh per minute on unlinked cameras, excluding incoming alerts.
 
 Stream settings can also test audio by decoding up to three seconds through the private relay. The result reports average and peak levels without retaining audio or exposing decoder logs. Near-silent audio and unsupported encrypted audio are identified separately. Browser audio output and physical recorder behavior still require hardware validation.
+
+### Viewer tools and event filters · 3.2.2
+
+Digital zoom uses a video transform and local pointer handling. While zoom is enabled, dragging pans the image and camera swipe is suspended. Close zoom to resume switching. A red REC badge indicates local capture. In narrow playback layouts the two review actions retain their accessible names and use icons to keep the timeline in place.
+
+Synthetic captures show [desktop zoom](screenshots/video-zoom-desktop.png), [mobile zoom](screenshots/video-zoom-mobile.png), [desktop filters](screenshots/connect-notifications-desktop.png) and [mobile filters](screenshots/connect-notifications-mobile.png). See the [function review](../hik-connect-function-review.md) for coverage and hardware limits.

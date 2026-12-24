@@ -47,7 +47,11 @@ Add the integration under Settings → Devices & services. The **Hik Assistant**
 
 ## Live viewing
 
-Use **Live grid** on a recorder or the grid button in the viewer to open 4, 8, 9 or 16 cameras per page. Select a tile to open its focused viewer, event messages and available PTZ controls. The grid requests the recorder's secondary stream where available. Each visible tile consumes a stream, so larger layouts can increase recorder and Home Assistant load.
+Use **Live grid** on a recorder or the grid button in the viewer to open 1, 4, 8, 9, 12 or 16 cameras per page. The grid requests the secondary stream where available. Each visible tile consumes a stream, so larger layouts can increase recorder and Home Assistant load.
+
+In the single viewer, select **Digital zoom** or double-click the picture. Drag to pan and pinch or use the zoom buttons to change magnification up to 8×. This only moves the picture on your screen. **Record video** saves a silent clip to your browser on supported devices. Stop capture manually or let it finish after 60 seconds or approximately 32 MiB. Treat downloaded media as private.
+
+See the [Hik-Connect feature comparison and test results](docs/hik-connect-function-review.md).
 
 HLS viewers attempt to catch up when playback falls substantially behind the playlist edge. The displayed delay measures distance from that edge, which may already lag the recorder. Compare the camera's on-screen clock with the recorder view to measure end-to-end delay. WebRTC is preferred when available.
 
@@ -71,7 +75,7 @@ The sidebar opens a camera grid grouped by recorder. Tiles show authenticated JP
 
 If live video fails to start, the viewer retries with browser-compatible H.264. If video remains unavailable, the viewer reports the failure. Use Live view or Stream format to retry.
 
-Preview images are cached in Home Assistant memory and refreshed on startup and hourly. Live viewing and previews require `live` access. Event history requires `acusearch` and `playback` access. The search and access settings remain under **Search, ANPR and settings**.
+Preview images are cached in Home Assistant memory and refreshed on startup and hourly. Live viewing and previews require `live` access. Event history requires `playback` access. Open **Notifications** to filter recent events by camera, local date and event type. For full history, open the individual camera. Use **Smart Search** for intelligent search and ANPR, and **Settings** for access.
 
 For a regular Home Assistant dashboard, add a **Hik Assistant Camera** card in the card picker and select a permitted camera. The card plays live video while visible and opens the full Hik Assistant viewer when selected. It closes the stream when offscreen and rechecks access every minute. Select Hourly preview in the card editor to use the cached still image instead. YAML dashboards can also use:
 

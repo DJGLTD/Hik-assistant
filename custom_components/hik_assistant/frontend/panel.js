@@ -85,6 +85,9 @@ class HikAssistantPanel extends HTMLElement {
       List:"M3 5h2m4 0h12M3 12h2m4 0h12M3 19h2m4 0h12",
       Expand:"M6 9l6 6 6-6",
       Alert:"M5 17h14l-2-3V9a5 5 0 0 0-10 0v5z M10 20q2 2 4 0 M12 2v2",
+      "Digital zoom":"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6M7 10h6M10 7v6",
+      "Record video":"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0",
+      "Stop recording":"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M8 8h8v8H8z",
       Unmute:"M3 9h4l5-4v14l-5-4H3z M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 1 0 14",
       Mute:"M3 9h4l5-4v14l-5-4H3z M16 9l5 6 M21 9l-5 6",
       "No audio":"M3 9h4l5-4v14l-5-4H3z M16 9l5 6 M21 9l-5 6",
@@ -171,8 +174,8 @@ class HikAssistantPanel extends HTMLElement {
         max-width:none !important; max-height:none !important; margin:0 !important; padding:0 !important;
         background:#000 !important; z-index:9999; overflow:hidden; box-sizing:border-box }
       .multi-view.immersive .live-grid { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
-        width:min(100vw,calc(100dvh * 1.7778)); gap:2px; --columns:2 !important }
-      .multi-view.immersive .live-grid.eight { width:min(100vw,calc(100dvh * 3.5556)); --columns:4 !important }
+        width:min(100vw,calc((100dvh - 8px) * var(--grid-ratio,1.7778))); gap:2px }
+      .multi-view.immersive .live-grid.eight { --columns:4 !important }
       .multi-view.immersive > h2 { display:none }
       .multi-view.immersive .grid-controls,.multi-view.immersive .split-actions,.viewer.immersive .toolbar {
         position:absolute; left:0; right:0; z-index:5; margin:0; padding:8px 12px;
@@ -498,9 +501,28 @@ class HikAssistantPanel extends HTMLElement {
       .viewer-event.day-start { position:relative; padding-top:38px }
       .viewer-event.day-start::before { content:attr(data-day); position:absolute; top:6px; left:0; font-size:14px; font-weight:650 }
       .viewer:not(.immersive) .stage { touch-action:pan-y pinch-zoom }
+      .viewer .stage.zooming { touch-action:none; cursor:grab }
+      .stage.zooming > :is(video,ha-camera-stream,hik-assistant-realtime,.stage-preview) {
+        transform-origin:0 0; transform:translate(-50%,-50%) translate(var(--zx),var(--zy)) scale(var(--zoom)) }
+      .stage.zooming > .stage-preview { transform:translate(var(--zx),var(--zy)) scale(var(--zoom)) }
+      .viewer .toolbar button[aria-pressed=true] { background:var(--hik-soft); color:var(--hik-accent) }
+      .viewer .toolbar button.recording { color:#fff; background:#b3192a }
+      .stage.capturing::after { content:"● REC"; position:absolute; bottom:10px; left:10px; z-index:3;
+        color:#fff; background:#b3192a; border-radius:6px; font-size:12px; font-weight:700; padding:4px 8px; pointer-events:none }
+      .viewer:not(.immersive) { position:relative }
+      .viewer:not(.immersive) .viewer-head { padding-right:52px }
+      .viewer:not(.immersive) .toolbar button[aria-label="Rotate"] { position:absolute; right:4px; top:0; background:transparent; box-shadow:none }
+      .stage .media-state { position:absolute; z-index:3; top:10px; right:10px; display:flex; gap:6px; align-items:center; color:white; background:#101317dc; border-radius:20px; font-size:13px; padding:3px 8px }
+      .stage .media-state:empty { display:none }
+      .stage .media-state button { color:white; background:transparent; border:0; min-width:40px; padding:0; margin:0 }
       .notifications { max-width:820px; margin:0 auto }
       .notifications header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap }
       .notifications h2 { margin:0 }
+      .notification-filters { display:flex; align-items:end; flex-wrap:wrap; gap:10px; margin-top:10px }
+      .notification-filters label { flex:1 1 150px; min-width:0; margin:0 }
+      .notification-filters label:first-child { flex-basis:200px }
+      .notification-filters :is(select,input) { width:100%; min-width:0; box-sizing:border-box }
+      .notification-filters button { margin:0 }
       .notifications p { color:var(--hik-muted); font-size:14px }
       .notifications button { text-align:left }
       .notifications strong { display:block; font-size:13px; color:var(--hik-muted) }
@@ -532,6 +554,7 @@ class HikAssistantPanel extends HTMLElement {
         .multi-view:not(.immersive) { padding:0; border:none; background:transparent }
         .multi-view > h2,.grid-controls,.split-actions { padding-inline:10px }
         .viewer .toolbar .review-key { padding:0 9px; font-size:13px }
+        .viewer .toolbar:has(.review-key:not([hidden]) ~ .review-key:not([hidden])) .review-key span { display:none }
       }
       @media(max-width:700px) and (max-height:760px) and (orientation:portrait) {
         main:has(.viewer:not([hidden]) .timeline-panel:not([hidden])) .bottom-nav { padding-block:2px calc(2px + env(safe-area-inset-bottom)) }
@@ -647,7 +670,7 @@ class HikAssistantPanel extends HTMLElement {
     this.stage.addEventListener("pointerdown", () => this.revealImmersive(this.viewer));
     let swipe;
     this.stage.addEventListener("touchstart", event => {
-      swipe = event.touches.length === 1 && this.viewerKind === "live" && this.timelinePanel.hidden &&
+      swipe = !this.zoomActive && event.touches.length === 1 && this.viewerKind === "live" && this.timelinePanel.hidden &&
         !this.immersiveTarget ? event.touches[0] : null;
     }, {passive:true});
     this.stage.addEventListener("touchcancel", () => { swipe = null; }, {passive:true});
@@ -677,6 +700,7 @@ class HikAssistantPanel extends HTMLElement {
       key.classList.add("transport-key");
     rotate.className = "secondary-key";
     this.button(this.toolbar, "Snapshot", () => this.saveFrame()).className = "capture-key";
+    this.setupMediaTools();
     this.playbackButton = this.button(this.toolbar, "Playback", async () => {
       this.timelinePanel.hidden = !this.timelinePanel.hidden;
       this.ptzPanel.hidden = true;
@@ -1332,7 +1356,7 @@ class HikAssistantPanel extends HTMLElement {
     this.setButtonIcon(rotateGrid, "Rotate / fullscreen");
     const layout = this.el("select", undefined, controls);
     layout.setAttribute("aria-label", "Cameras per page");
-    for (const count of [4, 8, 9, 16]) this.el("option", count + " cameras", layout).value = count;
+    for (const count of [1, 4, 8, 9, 12, 16]) this.el("option", count + " cameras", layout).value = count;
     layout.value = "4";
     const pageLabel = this.el("span", "", controls);
     const grid = this.el("div", undefined, this.multiView);
@@ -1378,7 +1402,9 @@ class HikAssistantPanel extends HTMLElement {
       for (const [id, card] of previousCards) if (!visibleIds.has(id)) card.remove();
       this.multiCards = [];
       grid.classList.toggle("eight", count === 8);
-      grid.style.setProperty("--columns", String(count === 8 ? 4 : Math.sqrt(count)));
+      const columns = count === 8 || count === 12 ? 4 : Math.sqrt(count);
+      grid.style.setProperty("--columns", String(columns));
+      grid.style.setProperty("--grid-ratio", String(16 / 9 * columns ** 2 / count));
       pageLabel.textContent = (page + 1) + " / " + pages;
       previous.disabled = page === 0;
       next.disabled = page >= pages - 1;
@@ -2269,6 +2295,129 @@ class HikAssistantPanel extends HTMLElement {
     img.dataset.kind = kind;
     this.eventImageObserver.observe(img);
   }
+  setupMediaTools() {
+    const stage = this.stage;
+    const state = this.el("div", undefined, stage);
+    state.className = "media-state";
+    const record = this.recordButton = this.button(this.toolbar, "Record video", () => this.toggleRecording());
+    record.className = "capture-key";
+    record.hidden = !window.MediaRecorder || !this.video.captureStream;
+    record.title = "Record video without sound · up to 60 seconds";
+    const zoom = this.button(this.toolbar, "Digital zoom", () => this.zoomActive ? this.resetZoom() : begin());
+    zoom.className = "secondary-key";
+    zoom.setAttribute("aria-pressed","false");
+    const points = new Map();
+    let scale = 1, x = 0, y = 0, previous, value;
+    const change = (factor, cx = stage.clientWidth/2, cy = stage.clientHeight/2, dx = 0, dy = 0) => {
+      const next = Math.min(8, Math.max(1, scale * factor));
+      const bound = (pos, size) => Math.min(0, Math.max(size * (1 - next), pos));
+      x = bound(cx + (x - cx) * next / scale + dx, stage.clientWidth);
+      y = bound(cy + (y - cy) * next / scale + dy, stage.clientHeight);
+      scale = next;
+      stage.style.setProperty("--zoom", scale);
+      stage.style.setProperty("--zx", x + "px");
+      stage.style.setProperty("--zy", y + "px");
+      value.textContent = Number(scale.toFixed(1)) + "×";
+    };
+    this.resetZoom = () => {
+      this.zoomActive = false;
+      points.clear();
+      previous = null;
+      scale = 1; x = y = 0;
+      state.replaceChildren();
+      zoom.setAttribute("aria-pressed","false");
+      stage.classList.remove("zooming");
+    };
+    const begin = () => {
+      this.zoomActive = true;
+      stage.classList.add("zooming");
+      zoom.setAttribute("aria-pressed","true");
+      this.button(state, "−", () => change(0.5)).setAttribute("aria-label","Zoom out video");
+      value = this.el("span", "", state);
+      this.button(state, "+", () => change(2)).setAttribute("aria-label","Zoom in video");
+      this.button(state, "×", this.resetZoom).setAttribute("aria-label","Reset video zoom");
+      change(2);
+    };
+    stage.addEventListener("dblclick", e => {
+      if (!state.contains(e.target)) this.zoomActive ? this.resetZoom() : begin();
+    });
+    const geometry = () => {
+      const [a,b = a] = points.values();
+      const rect = stage.getBoundingClientRect();
+      return {cx:(a.x+b.x)/2-rect.left, cy:(a.y+b.y)/2-rect.top, distance:Math.hypot(a.x-b.x,a.y-b.y)};
+    };
+    stage.addEventListener("pointerdown", e => {
+      if (!this.zoomActive || state.contains(e.target) || points.size >= 2) return;
+      stage.setPointerCapture(e.pointerId);
+      points.set(e.pointerId, {x:e.clientX,y:e.clientY});
+      previous = geometry();
+    });
+    stage.addEventListener("pointermove", e => {
+      if (!points.has(e.pointerId)) return;
+      points.set(e.pointerId, {x:e.clientX,y:e.clientY});
+      const next = geometry();
+      change(previous.distance ? next.distance / previous.distance : 1, previous.cx, previous.cy,
+        next.cx-previous.cx,next.cy-previous.cy);
+      previous = next;
+    });
+    stage.addEventListener("lostpointercapture", e => {
+      if (points.delete(e.pointerId)) previous = points.size ? geometry() : null;
+    });
+    this.zoomResize = new ResizeObserver(() => { if (this.zoomActive) change(1); });
+    this.zoomResize.observe(stage);
+  }
+  toggleRecording() {
+    if (this.recorder) return this.stopRecording();
+    const video = this.activeVideo();
+    if (!video?.videoWidth || video.paused) throw new Error("Start video before recording.");
+    const captured = video.captureStream?.();
+    const track = captured?.getVideoTracks()[0];
+    const release = () => {
+      for (const item of captured?.getTracks() || [])
+        if (!video.srcObject?.getTracks?.().includes(item)) item.stop();
+    };
+    if (!track) release();
+    if (!track) throw new Error("Recording is unavailable for this player.");
+    let recording;
+    try { recording = new MediaRecorder(new MediaStream([track])); }
+    catch (error) { release(); throw error; }
+    const chunks = [];
+    let bytes = 0;
+    recording.ondataavailable = ({data}) => {
+      if (data.size) chunks.push(data);
+      bytes += data.size;
+      if (bytes >= 32 * 1024 * 1024 && this.recorder === recording) this.stopRecording();
+    };
+    recording.onerror = () => { this.status.textContent = "The browser interrupted recording."; };
+    recording.onstop = () => {
+      release();
+      if (this.recorder === recording) this.stopRecording();
+      if (!bytes) { this.status.textContent = "No video was captured."; return; }
+      const blob = new Blob(chunks, {type:recording.mimeType.split(";")[0]});
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = "hik-assistant-" + Date.now() + (blob.type.includes("mp4") ? ".mp4" : ".webm");
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    };
+    try { recording.start(1000); } catch (error) { release(); throw error; }
+    this.stage.classList.add("capturing");
+    this.recorder = recording;
+    this.recordTimer = setTimeout(() => this.stopRecording(), 60000);
+    this.recordButton.classList.add("recording");
+    this.setButtonIcon(this.recordButton, "Stop recording");
+  }
+  stopRecording() {
+    const recording = this.recorder;
+    if (!recording) return;
+    this.recorder = null;
+    clearTimeout(this.recordTimer);
+    this.stage.classList.remove("capturing");
+    if (recording.state !== "inactive") recording.stop();
+    this.recordButton.classList.remove("recording");
+    this.setButtonIcon(this.recordButton, "Record video");
+    this.recordButton.title = "Record video without sound · up to 60 seconds";
+  }
   async saveFrame(video = this.activeVideo()) {
     if (!video?.videoWidth) throw new Error("Wait for video to load.");
     const canvas = document.createElement("canvas");
@@ -2308,23 +2457,51 @@ class HikAssistantPanel extends HTMLElement {
     for (const image of this.notifications.querySelectorAll("img")) this.eventImageObserver?.unobserve(image);
     this.notifications.replaceChildren();
   }
-  async loadNotifications() {
+  async loadNotifications(selection = "", day = "") {
     this.notificationRequest?.abort();
     const controller = this.notificationRequest = new AbortController();
     const area = this.notifications;
     this.clearNotifications();
     const header = this.el("header", undefined, area);
     this.el("h2", "Notifications", header);
-    this.button(header, "Refresh", () => this.loadNotifications());
+    const filters = this.el("div", undefined, area);
+    filters.className = "notification-filters";
+    const cameraFilter = this.el("select", undefined, this.el("label", "Camera", filters));
+    cameraFilter.setAttribute("aria-label", "Notification camera");
+    this.el("option", "All cameras", cameraFilter).value = "";
+    const type = this.el("select", undefined, this.el("label", "Event type", filters));
+    type.setAttribute("aria-label", "Event type");
+    this.el("option", "All events", type).value = "";
+    type.disabled = true;
+    const date = this.field(filters, "Event date", "date");
+    const now = new Date();
+    date.max = new Date(now.getTime() - now.getTimezoneOffset()*60000).toISOString().slice(0,10);
+    date.value = day;
+    const refresh = () => this.loadNotifications(cameraFilter.value, date.value);
+    this.button(header, "Refresh", refresh);
+    this.button(filters, "Last hour", () => this.loadNotifications(cameraFilter.value));
+    date.onchange = cameraFilter.onchange = () => this.run(refresh);
     const status = this.el("p", "Loading recent events…", area);
     status.setAttribute("role", "status");
     const list = this.el("div", undefined, area);
-    const queue = (this.devices || []).flatMap(device => device.cameras
+    const available = (this.devices || []).flatMap(device => device.cameras
       .filter(camera => camera.permissions.includes("playback"))
       .map(camera => ({entry:device.id, camera, recorder:device.name})));
+    const key = item => JSON.stringify([item.entry, item.camera.id]);
+    for (const item of available)
+      this.el("option", item.recorder + " · " + item.camera.name, cameraFilter).value = key(item);
+    cameraFilter.value = selection;
+    const queue = available.filter(item => !selection || key(item) === selection);
     if (!queue.length) { status.textContent = "No cameras with playback access."; return; }
-    const end = Math.ceil(Date.now() / 60000) * 60000;
-    const range = {start:new Date(end - 3600000).toISOString(), end:new Date(end).toISOString()};
+    if (!date.validity.valid) { status.textContent = "Choose today or an earlier date."; return; }
+    const end = new Date(Math.ceil(Date.now() / 60000) * 60000);
+    const start = day ? new Date(day + "T00:00:00") : new Date(end.getTime() - 3600000);
+    if (day) {
+      const tomorrow = new Date(start);
+      tomorrow.setDate(start.getDate()+1);
+      if (tomorrow < end) end.setTime(tomorrow.getTime());
+    }
+    const range = {start:start.toISOString(), end:end.toISOString()};
     let failed = 0, more = false;
     const rows = [];
     const current = () => !controller.signal.aborted && this.isConnected;
@@ -2345,11 +2522,20 @@ class HikAssistantPanel extends HTMLElement {
     await Promise.all([worker(), worker()]);
     if (!current()) return;
     rows.sort((a,b) => Date.parse(b.event.time) - Date.parse(a.event.time));
-    status.textContent = (rows.length ? "Recent events · Last hour" : failed ? "No events retrieved" : "No events in the last hour") +
+    status.textContent = (rows.length ? "Events" : failed ? "No events retrieved" : "No events") +
+      " · " + (day ? start.toLocaleDateString() : "Last hour") +
       (failed ? " · " + failed + " camera(s) unavailable" : "") +
       (more || rows.length > 100 ? " · Open a camera for full history" : "");
-    for (const {entry, camera, recorder, event} of rows.slice(0,100)) {
+    const visible = rows.slice(0,100);
+    for (const name of new Set(visible.map(item => this.eventTitle(item.event))))
+      this.el("option", name, type).value = name;
+    type.disabled = !visible.length;
+    type.onchange = () => {
+      for (const row of list.children) row.hidden = !!type.value && row.dataset.type !== type.value;
+    };
+    for (const {entry, camera, recorder, event} of visible) {
       const row = this.el("div", undefined, list); row.className = "viewer-event";
+      row.dataset.type = this.eventTitle(event);
       const label = this.el("span", undefined, row);
       this.icon("Alert", label);
       const review = this.button(label, "", async () => {
@@ -3741,6 +3927,8 @@ class HikAssistantPanel extends HTMLElement {
     return item.promise;
   }
   async endWatch() {
+    this.stopRecording();
+    this.resetZoom?.();
     this.playbackOrigin = null;
     this.playbackBufferToken = null;
     clearTimeout(this.playbackBoundaryTimer);
@@ -4396,6 +4584,7 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this.zoomResize?.disconnect();
     this.notificationRequest?.abort();
     for (const timer of this.plateLabelTimers?.values() || []) clearTimeout(timer);
     this.plateLabelTimers?.clear();
