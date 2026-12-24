@@ -32,8 +32,10 @@ from .hikvision_device import recording_channel, verification_code_for_channel
 from .search_jobs import SearchBusyError, SearchJobs
 
 _LOGGER = logging.getLogger(__name__)
-PERMISSIONS = {"live", "playback", "anpr", "acusearch", "acuseek", "mark", "plate_list", "ptz"}
+PERMISSIONS = {"live", "playback", "anpr", "acusearch", "acuseek", "mark", "plate_list", "ptz", "talk"}
 ACTION_PERMISSIONS = {
+    "talk_status": "talk", "talk": "talk", "export": "playback",
+    "talk_open": "talk", "talk_data": "talk", "talk_close": "talk",
     "seek": "acuseek", "seek_status": "acuseek", "seek_examples": "acuseek", "seek_limits": "acuseek",
     "seek_attributes": "acuseek", "seek_description": "acuseek",
     "search": "acusearch", "search_status": "acusearch", "capture": "acusearch",
@@ -1118,6 +1120,9 @@ class Explorer:
         self.preview_audit = OrderedDict()
         self.preview_limit = asyncio.Semaphore(2)
         self.stream_tests = asyncio.Semaphore(2)
+        self.speakers = set()
+        self.talk_sessions = {}
+        self.downloads = asyncio.Semaphore(1)
         self.ptz_locks = {}
         self.event_cache = {}
 
@@ -1508,6 +1513,10 @@ class Explorer:
             engines[1].cancel()
         self.recorded_previews.close_entry(entry)
         self.clips.close_entry(entry)
+        for session in list(self.talk_sessions.values()):
+            if session.owner[1] == entry:
+                session.task.cancel()
+                await asyncio.gather(session.task, return_exceptions=True)
         for token, session in list(self.active.items()):
             if session["entry"] == entry:
                 del self.active[token]
@@ -1973,6 +1982,63 @@ class ExplorerView(HomeAssistantView):
             permission = ACTION_PERMISSIONS.get(action)
             if not permitted(ex.data["policy"], user, channel, permission, policy_address(request), entry.entry_id):
                 raise web.HTTPForbidden()
+            if permission == "talk":
+                from .talkback import LiveTalk, speaker, transmit
+
+                if not permitted(ex.data["policy"], user, channel, "live", policy_address(request), entry.entry_id):
+                    raise web.HTTPForbidden()
+                owner = (user.id, entry.entry_id, channel)
+                if action in ("talk_data", "talk_close"):
+                    session = ex.talk_sessions.get(body.get("session"))
+                    if not session or session.owner != owner:
+                        return web.json_response({"error": "Talk ended. Try sending a voice message."}, status=410)
+                    if action == "talk_data":
+                        session.push(body)
+                        return web.json_response({"accepted": True})
+                    await asyncio.wait_for(session.frames.put(None), timeout=1)
+                    if not await asyncio.wait_for(session.task, timeout=5):
+                        return web.json_response({"error": "Live talk unconfirmed. Try a voice message."}, status=502)
+                    return web.json_response({"closed": True})
+                output = await speaker(device, channel)
+                if not output:
+                    return web.json_response({"error": "No compatible speaker mapped to this camera."}, status=422)
+                target, codec = output
+                if action == "talk_status":
+                    return web.json_response({"codec": codec})
+                if body.get("codec") != codec:
+                    raise ValueError("Speaker format changed")
+                key = (entry.entry_id, target)
+                if key in ex.speakers:
+                    return web.json_response({"error": "Speaker is busy."}, status=409)
+                if action == "talk_open":
+                    session = LiveTalk(owner)
+                    ex.audit(user, "talk_open", entry.entry_id, channel)
+                    ex.speakers.add(key)
+                    ex.talk_sessions[session.token] = session
+                    session.task = ex.hass.async_create_task(session.run(ex, device, key))
+                    return web.json_response({"session": session.token})
+                ex.speakers.add(key)
+                try:
+                    ex.audit(user, "talk", entry.entry_id, channel)
+                    await transmit(device, target, body.get("audio"))
+                    return web.json_response({"sent": True})
+                finally:
+                    ex.speakers.discard(key)
+            if action == "export":
+                start, end = parse_time(body["start"]), parse_time(body["end"])
+                if not 1 <= (end - start).total_seconds() <= 120 or end > datetime.now(UTC):
+                    return web.json_response({"error": "Select 1–120 seconds of past footage."}, status=400)
+                if ex.downloads.locked():
+                    return web.json_response({"error": "Another export is running."}, status=429)
+                async with ex.downloads:
+                    ex.audit(user, "export", entry.entry_id, channel, f"{start.isoformat()} to {end.isoformat()}")
+                    async with asyncio.timeout(180):
+                        clip = await ex.clips.export_range(ex.hass, device, channel, start, end)
+                    if not clip:
+                        return web.json_response({"error": "Choose a shorter range within one continuous recording."}, status=422)
+                    if not permitted(ex.data["policy"], user, channel, "playback", policy_address(request), entry.entry_id):
+                        raise web.HTTPForbidden()
+                    return web.Response(body=clip, content_type="video/mp4", headers={"Cache-Control": "no-store"})
             if action == "stream_status":
                 if not user.is_admin:
                     raise web.HTTPForbidden()

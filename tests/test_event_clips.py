@@ -373,3 +373,9 @@ async def test_capture_exports_decodable_video(monkeypatch, tmp_path, audio, aud
     assert len(attempts) == (2 if audio_failure else 1)
     assert all(args[args.index("-maxrate") + 1] == "1200k" for args in attempts)
     relay.close.assert_awaited_once()
+    start = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    clips = event_clips.EventClips()
+    exported = await clips.export_range(hass, device, 1, start, start + timedelta(seconds=2))
+    assert exported and exported[4:8] == b"ftyp"
+    assert await clips.export_range(hass, device, 1, start, start + timedelta(seconds=6)) is None
+    assert await clips.export_range(hass, device, 1, start, start + timedelta(seconds=4)) is None

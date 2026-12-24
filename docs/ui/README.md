@@ -1,5 +1,15 @@
 # Hik Assist interface
 
+## Camera media tools in 3.2.3
+
+The gallery icon belongs to the cameras header. Talk is a live-view action and range download belongs to the recording timeline. Each uses a native modal dialog with an explicit close action. The test fixture uses synthetic video, a silent microphone stream and intercepted speaker commands.
+
+| Screen | Desktop | Mobile |
+|---|---|---|
+| Talk confirmation | [Desktop](screenshots/talk-desktop.png) | [Mobile](screenshots/talk-mobile.png) |
+| Recording export | [Desktop](screenshots/export-desktop.png) | [Mobile](screenshots/export-mobile.png) |
+| Local gallery | [Desktop](screenshots/gallery-desktop.png) | [Mobile](screenshots/gallery-mobile.png) |
+
 ## Camera workspace in 3.2.1
 
 The camera page offers grid and list layouts and collapsible recorders. Swipe horizontally across live video to switch between permitted cameras on the same recorder. The gesture is disabled in immersive mode and when the timeline is open. Returning to live video resets the recording date and position. Short portrait screens use a compact navigation bar during review.

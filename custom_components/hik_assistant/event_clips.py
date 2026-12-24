@@ -215,11 +215,21 @@ class EventClips:
                 task.cancel()
                 self.pending.pop(key, None)
 
+    async def export_range(self, hass, device, channel, start, end):
+        """Require complete coverage before opening the recording relay."""
+        from homeassistant.setup import async_setup_component
+        from .explorer import recording_at
+
+        row = await recording_at(device, channel, start, end, start)
+        window = clip_recording_window([row], start, start, end) if row else None
+        if not window or window[2] < end or not await async_setup_component(hass, "ffmpeg", {}):
+            return None
+        return await self._encode(hass, device, channel, window, download=True)
+
     async def _capture(self, hass, device, channel, stamp):
         """Export a short recording around the event using the playback relay."""
         from homeassistant.setup import async_setup_component
-        from homeassistant.components.ffmpeg import get_ffmpeg_manager
-        from .explorer import parse_time, safe_rtsp
+        from .explorer import parse_time
 
         moment = parse_time(stamp)
         start, end = moment - timedelta(seconds=3), moment + timedelta(seconds=10)
@@ -229,7 +239,14 @@ class EventClips:
         recording = await find_clip_recording(device, channel, moment, start, end)
         if not recording:
             return None
+        return await self._encode(hass, device, channel, recording)
+
+    async def _encode(self, hass, device, channel, recording, download=False):
+        from homeassistant.components.ffmpeg import get_ffmpeg_manager
+        from .explorer import safe_rtsp
+
         uri, start, end = recording
+        limit = 48 * 1024 * 1024 if download else MAX_CLIP
         async with self.exports:
             source, relay = await device.async_playback_source(safe_rtsp(device, uri, start, end), channel)
             directory = None
@@ -247,19 +264,27 @@ class EventClips:
                         "-map", "0:v:0", *audio_args, "-vf", "scale=w='min(960,iw)':h=-2", "-c:v", "libx264",
                         "-preset", "ultrafast", "-crf", "26", "-maxrate", "1200k", "-bufsize", "2400k",
                         "-pix_fmt", "yuv420p",
-                        "-movflags", "+faststart", "-fs", str(MAX_CLIP), str(path),
-                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                        "-movflags", "+faststart", "-fs", str(limit),
+                        *(("-progress", "pipe:1") if download else ()), str(path),
+                        stdout=asyncio.subprocess.PIPE if download else asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.DEVNULL,
                     )
-                    await process.wait()
+                    if download:
+                        progress, _ = await process.communicate()
+                        times = re.findall(rb"(?m)^out_time_us=(\d+)", progress)
+                        if not process.returncode and (not times or int(times[-1]) / 1e6 < (end-start).total_seconds() - .25):
+                            return None
+                    else:
+                        await process.wait()
                     if not process.returncode:
                         break
                 if process.returncode:
                     return None
                 def read_clip():
                     with path.open("rb") as file:
-                        return file.read(MAX_CLIP + 1)
+                        return file.read(limit + 1)
                 clip = await hass.async_add_executor_job(read_clip)
-                return clip if len(clip) <= MAX_CLIP and clip[4:8] == b"ftyp" else None
+                return clip if len(clip) <= limit and clip[4:8] == b"ftyp" else None
             finally:
                 if process and process.returncode is None:
                     with suppress(ProcessLookupError):

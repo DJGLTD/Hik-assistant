@@ -45,6 +45,14 @@ async def probe(args):
             response.raise_for_status()
             return response.text
         device.request = request
+        if args.check_speaker:
+            from custom_components.hik_assistant.talkback import speaker
+            device.device_info.is_nvr = True
+            try:
+                mapping = await speaker(device, args.channel)
+                print("Mapped recorder speaker:", mapping[1] if mapping else "none")
+            except httpx.HTTPStatusError as error:
+                print("Speaker discovery HTTP status:", error.response.status_code)
         end = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=args.minutes_ago)
         start = end - timedelta(minutes=10)
         page = None
@@ -69,6 +77,17 @@ async def probe(args):
             "homeassistant.components.ffmpeg.get_ffmpeg_manager", return_value=SimpleNamespace(binary=binary)
         ):
             async with asyncio.timeout(75):
+                if args.export:
+                    import subprocess
+                    clip = await EventClips().export_range(hass, device, args.channel, moment,
+                                                           moment + timedelta(seconds=5))
+                    if not clip:
+                        raise ValueError("No export")
+                    await asyncio.to_thread(subprocess.run, [binary, "-v", "error", "-i", "pipe:0", "-map",
+                                            "0:v:0", "-f", "null", "-"], input=clip, check=True,
+                                            capture_output=True, timeout=20)
+                    print("Decoded five-second recording export:", len(clip), "bytes")
+                    return
                 image = await extract_frame(hass, device, safe_rtsp(device, row["playbackURI"], moment,
                                             moment + timedelta(seconds=5)), args.channel)
                 clip = await EventClips()._capture(hass, device, args.channel, moment.isoformat())
@@ -85,6 +104,8 @@ def main():
     parser.add_argument("--rtsp-port", default=554, type=int)
     parser.add_argument("--minutes-ago", default=120, type=int)
     parser.add_argument("--encrypted", action="store_true")
+    parser.add_argument("--export", action="store_true", help="Decode a five-second recording export in memory")
+    parser.add_argument("--check-speaker", action="store_true", help="Read NVR speaker mapping without opening audio")
     parser.add_argument("--ffmpeg")
     args = parser.parse_args()
     if args.channel < 1 or not 1 <= args.minutes_ago <= 1440:

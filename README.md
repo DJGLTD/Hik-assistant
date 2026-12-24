@@ -53,6 +53,13 @@ In the single viewer, select **Digital zoom** or double-click the picture. Drag 
 
 See the [Hik-Connect feature comparison and test results](docs/hik-connect-function-review.md).
 
+### Talk, export and local gallery (3.2.3 preview)
+
+- **Talk** requires both live and talk permissions. Administrators have both. In Settings, grant **Talk through speaker** separately for onsite and remote use. Use HTTPS and allow microphone access. **Start live talk** transmits immediately for up to a minute. Stop manually or close the dialog. Unmute the live viewer to hear the camera. Alternatively, **Record voice message** captures up to ten seconds and waits for confirmation. Closing before sending discards the message.
+- Talkback requires a compatible 8 kHz G.711 A-law or μ-law output. A directly connected camera can use its matching audio channel. A recorder must explicitly map the output to the requested video input. Recorder-wide speakers are never selected by guessing a channel number. Live mode also needs streaming HTTP upload support. Device acceptance does not prove audible output.
+- **Playback → Download recording** uses the playhead to prefill editable local start and end times. Select 1–120 seconds inside a single recorded segment. The authenticated export requires playback access, runs one at a time and produces a compatibility MP4 up to 960 pixels wide and 48 MiB. Clear audio is included when decodable. Keep the window open while it processes. A slow reverse proxy may time out.
+- Open **Local gallery** from the cameras header to opt into saving future snapshots, manual captures and exports on this browser. Copies are stored in IndexedDB by HA user. The oldest are removed above 50 files or 128 MiB. This is local browser storage, with no separate encryption or sync. Copies survive logout and changes in permissions. Avoid shared browsers. Deleting a gallery item leaves downloads and recorder originals untouched.
+
 HLS viewers attempt to catch up when playback falls substantially behind the playlist edge. The displayed delay measures distance from that edge, which may already lag the recorder. Compare the camera's on-screen clock with the recorder view to measure end-to-end delay. WebRTC is preferred when available.
 
 ## Explorer

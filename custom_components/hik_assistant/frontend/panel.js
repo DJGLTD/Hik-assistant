@@ -7,6 +7,7 @@ class HikAssistantPanel extends HTMLElement {
   }
   set hass(value) {
     const previousUser = this._hass?.user?.id;
+    if (previousUser && previousUser !== value?.user?.id) this.mediaDialog?.close();
     this._hass = value;
     const state = value?.states[this.nativeEntity];
     if (this.nativePlayer && this.nativePlayer.stateObj !== state) this.nativePlayer.stateObj = state;
@@ -77,6 +78,8 @@ class HikAssistantPanel extends HTMLElement {
   }
   icon(title, parent) {
     const paths = {
+      Gallery:"M3 4h18v16H3z M3 16l6-6 5 5 3-3 4 4 M16 8h.01",
+      Talk:"M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0z M5 10v1a7 7 0 0 0 14 0v-1 M12 18v4",
       "Edit dashboard":"M4 20l4-1 12-12-3-3L5 16z M14 7l3 3",
       Play:"M8 5l11 7-11 7z", Pause:"M8 5v14M16 5v14",
       "Back 10 seconds":"M4 9a9 9 0 1 1 1 9 M4 3v6h6",
@@ -517,6 +520,22 @@ class HikAssistantPanel extends HTMLElement {
       .stage .media-state button { color:white; background:transparent; border:0; min-width:40px; padding:0; margin:0 }
       .notifications { max-width:820px; margin:0 auto }
       .notifications header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap }
+      .media-dialog { color:var(--hik-text); background:var(--hik-surface); border:1px solid var(--hik-line);
+        border-radius:18px; width:min(600px,94vw); box-sizing:border-box; max-height:86dvh; padding:18px }
+      .media-dialog::backdrop { background:#0009 }
+      .media-dialog header,.media-dialog article { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px }
+      .media-dialog article { border-top:1px solid var(--hik-line); padding:14px 0 }
+      .media-dialog article :is(video,img) { width:100%; max-height:35dvh; object-fit:contain; background:black }
+      .media-dialog h2 { margin:0; font-size:20px }
+      .media-dialog label { display:flex; margin:12px 0 }
+      .media-dialog label:has(input[type=checkbox]) { flex-direction:row-reverse; align-items:center; justify-content:start; min-height:44px }
+      .media-dialog input[type=checkbox] { margin:0; width:20px; height:20px }
+      .media-dialog > button { width:100%; background:var(--hik-accent); color:var(--text-primary-color,#fff); border-radius:12px }
+      .media-dialog > button:disabled { opacity:.6 }
+      .media-dialog button { margin:0; min-height:44px }
+      .media-dialog [role=status] { font-size:14px; color:var(--hik-muted) }
+      .media-dialog .on-air { color:white; background:#b3192a }
+      .viewer .toolbar:has(.talk-key:not([hidden])) .review-key span { display:none }
       .notifications h2 { margin:0 }
       .notification-filters { display:flex; align-items:end; flex-wrap:wrap; gap:10px; margin-top:10px }
       .notification-filters label { flex:1 1 150px; min-width:0; margin:0 }
@@ -583,6 +602,11 @@ class HikAssistantPanel extends HTMLElement {
     alerts.setAttribute("aria-label", "Notifications");
     alerts.title = "Notifications";
     this.icon("Alert", alerts);
+    const gallery = this.button(masthead, "", () => this.openGallery());
+    gallery.className = "compact-icon";
+    gallery.setAttribute("aria-label", "Local gallery");
+    gallery.title = "Local gallery";
+    this.icon("Gallery", gallery);
     const layoutToggle = this.button(masthead, "", () => {
       const list = this.grid.classList.toggle("list-mode");
       layoutToggle.replaceChildren();
@@ -701,6 +725,9 @@ class HikAssistantPanel extends HTMLElement {
     rotate.className = "secondary-key";
     this.button(this.toolbar, "Snapshot", () => this.saveFrame()).className = "capture-key";
     this.setupMediaTools();
+    this.talkButton = this.button(this.toolbar, "Talk", () => this.openTalk());
+    this.talkButton.className = "talk-key";
+    this.talkButton.hidden = true;
     this.playbackButton = this.button(this.toolbar, "Playback", async () => {
       this.timelinePanel.hidden = !this.timelinePanel.hidden;
       this.ptzPanel.hidden = true;
@@ -772,6 +799,7 @@ class HikAssistantPanel extends HTMLElement {
     this.speedButton.className = "timeline-speed";
     this.updatePlaybackSpeedButton(1);
     this.el("small", "Drag to seek · Pinch to zoom", this.timelinePanel).className = "timeline-hint";
+    this.button(this.timelinePanel, "Download recording", () => this.openExport());
     this.timelineAccess = this.el("div", undefined, this.timelinePanel);
     this.timelineAccess.className = "viewer-events";
     this.ptzButton = this.button(this.toolbar, "PTZ", () => { this.ptzPanel.hidden = !this.ptzPanel.hidden; });
@@ -1374,7 +1402,7 @@ class HikAssistantPanel extends HTMLElement {
       this.button(actions, "Single view", () => this.openCamera(entry, camera.id));
       this.button(actions, "Snapshot", () => {
         const card = this.multiCards.find(item => item.cameraChannel === camera.id);
-        return this.saveFrame(card?.nativePlayer?.videoElement || card?.video || null);
+        return this.saveFrame(card?.nativePlayer?.videoElement || card?.video || null, camera.name);
       });
       if (camera.permissions.includes("playback")) this.button(actions, "Playback", async () => {
         await this.openCamera(entry, camera.id);
@@ -1456,6 +1484,7 @@ class HikAssistantPanel extends HTMLElement {
       this.enterImmersive(this.viewer, false);
     }
     this.viewerKind = kind;
+    this.talkButton.hidden = kind !== "live" || !camera.permissions.includes("talk");
     this.viewerTitle.textContent = camera.name;
     this.badge.textContent = kind === "live" ? "● Live" : "● Playback";
     this.playbackButton.hidden = !camera.permissions.includes("playback");
@@ -2295,6 +2324,303 @@ class HikAssistantPanel extends HTMLElement {
     img.dataset.kind = kind;
     this.eventImageObserver.observe(img);
   }
+  mediaWindow(title) {
+    this.mediaDialog?.close();
+    const dialog = this.mediaDialog = this.el("dialog", undefined, this.shadowRoot);
+    dialog.className = "media-dialog";
+    dialog.setAttribute("aria-label", title);
+    const header = this.el("header", undefined, dialog);
+    this.el("h2", title, header);
+    this.button(header, "Close", () => dialog.close());
+    const status = this.el("p", "", dialog);
+    status.setAttribute("role", "status");
+    const controller = new AbortController();
+    dialog.addEventListener("close", () => {
+      controller.abort();
+      dialog.remove();
+      if (this.mediaDialog === dialog) this.mediaDialog = null;
+    }, {once:true});
+    dialog.showModal();
+    return {dialog, status, signal:controller.signal};
+  }
+  mediaContext(camera = this.viewerTitle.textContent) {
+    return {camera, owner:this._hass.user.id, time:Date.now()};
+  }
+  downloadFile(blob, time) {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "hik-assistant-" + time + (blob.type.includes("mp4") ? ".mp4" : blob.type.includes("webm") ? ".webm" : ".jpg");
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  }
+  async mediaStore(owner, action, value) {
+    const db = await new Promise((resolve,reject) => {
+      const req = indexedDB.open("hik-assistant-media-" + owner, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore("files", {autoIncrement:true});
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    try {
+      return await new Promise((resolve,reject) => {
+        const tx = db.transaction("files", action === "list" ? "readonly" : "readwrite");
+        const files = tx.objectStore("files");
+        const rows = [];
+        tx.oncomplete = () => resolve(rows);
+        tx.onabort = () => reject(tx.error);
+        if (action === "remove") files.delete(value);
+        else if (action === "add") files.add(value);
+        if (action === "remove") return;
+        const request = files.openCursor(null,"prev");
+        let bytes = 0;
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) return;
+          bytes += cursor.value.blob.size;
+          if (action === "add" && (bytes > 128*1024*1024 || rows.length >= 50)) cursor.delete();
+          else rows.push({...cursor.value, id:cursor.key});
+          cursor.continue();
+        };
+      });
+    } finally { db.close(); }
+  }
+  async saveMedia(blob, context) {
+    if (context.owner !== this._hass.user?.id) return;
+    this.downloadFile(blob, context.time);
+    try {
+      if (localStorage.getItem("hik-gallery-" + context.owner) === "on")
+        await this.mediaStore(context.owner, "add", {...context, blob});
+    } catch (_) { this.status.textContent = "Download started. Unable to save a gallery copy."; }
+  }
+  async openGallery() {
+    const {dialog,status,signal} = this.mediaWindow("Local gallery");
+    const owner = this._hass.user.id;
+    const key = "hik-gallery-" + owner;
+    status.textContent = "Copies stay in this browser after sign-out. Use only on a private device. Oldest copies expire at 50 items or 128 MiB.";
+    try {
+      const enabled = this.field(dialog,"Keep local copies of new downloads","checkbox");
+      enabled.checked = localStorage.getItem(key) === "on";
+      enabled.onchange = () => localStorage.setItem(key, enabled.checked ? "on" : "off");
+      const rows = await this.mediaStore(owner,"list");
+      if (!dialog.open) return;
+      const empty = this.el("p","No saved media on this device.",dialog);
+      empty.hidden = !!rows.length;
+      for (const {id,blob,camera,time} of rows) {
+        const item = this.el("article",undefined,dialog);
+        this.el("strong",camera,item);
+        this.el("time",new Date(time).toLocaleString(),item);
+        const photo = blob.type.startsWith("image/");
+        const media = this.el(photo ? "img" : "video",undefined,item);
+        if (photo) { media.alt = camera; media.loading = "lazy"; }
+        else { media.controls = true; media.playsInline = true; media.preload = "none"; }
+        const url = media.src = URL.createObjectURL(blob);
+        const release = () => { if (!photo) media.pause(); URL.revokeObjectURL(url); };
+        signal.addEventListener("abort",release,{once:true});
+        this.button(item,"Download",() => this.downloadFile(blob,time));
+        const remove = this.button(item,"Delete",async () => {
+          if (remove.textContent === "Delete") { remove.textContent = "Confirm deletion"; return; }
+          await this.mediaStore(owner,"remove",id);
+          release();
+          item.remove();
+          empty.hidden = !!dialog.querySelector("article");
+        });
+      }
+    } catch (_) { status.textContent = "Local storage unavailable in this browser."; }
+  }
+  openExport() {
+    const {dialog,status,signal} = this.mediaWindow("Download recording");
+    const context = this.mediaContext();
+    const scope = {entry:this.entry.value, channel:Number(this.channel.value)};
+    const cursor = this.timelineStart + Number(this.timelineSlider.value)*1000;
+    const endTime = Math.min(Date.now(), (Number.isFinite(cursor) ? cursor : Date.now()) + 15000);
+    const field = (label,ms) => {
+      const input = this.field(dialog,label,"datetime-local");
+      input.step = 1;
+      input.value = new Date(ms - new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,19);
+      return input;
+    };
+    const hint = context.camera + " · Local time · Up to 2 minutes in one recording";
+    status.textContent = hint;
+    const from = field("Start time",endTime-30000), to = field("End time",endTime);
+    from.oninput = to.oninput = () => { status.textContent = hint; };
+    this.button(dialog,"Download MP4",async () => {
+      const start = new Date(from.value), end = new Date(to.value);
+      if (!(end-start >= 1000 && end-start <= 120000 && end <= new Date())) {
+        status.textContent = "Select 1–120 seconds of past footage.";
+        return;
+      }
+      status.textContent = "Preparing MP4… Keep this window open.";
+      from.disabled = to.disabled = true;
+      try {
+        const response = await this._hass.fetchWithAuth("/api/hik_assistant/explorer", {
+          method:"POST", signal, headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({...scope,action:"export",start:start.toISOString(),end:end.toISOString()})
+        });
+        if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || "Export failed.");
+        const blob = await response.blob();
+        if (!blob.type.startsWith("video/mp4") || !blob.size) throw new Error("No MP4 returned.");
+        if (dialog.open) {
+          await this.saveMedia(blob,{...context,time:start.getTime()});
+          status.textContent = "Download started.";
+        }
+      } catch (error) { status.textContent = error.message; }
+      finally { from.disabled = to.disabled = false; }
+    });
+  }
+  async liveTalk(scope,codec,dialog,status,signal,button) {
+    let stream, context, session, timer, node, stopped = false, pending = Promise.resolve();
+    let sequence = 0, outstanding = 0;
+    const finish = async (reason = "") => {
+      if (stopped) return;
+      stopped = true;
+      clearTimeout(timer);
+      stream?.getTracks().forEach(track => track.stop());
+      node?.disconnect();
+      context?.close().catch(() => {});
+      button.hidden = true;
+      status.textContent = reason || "Microphone off · Closing speaker…";
+      if (!session) return;
+      try {
+        await pending;
+        await this.api("talk_close",{...scope,session});
+        if (!reason) status.textContent = "Live talk ended.";
+      } catch (_) { status.textContent = "Microphone off · Speaker response unconfirmed."; }
+    };
+    signal.addEventListener("abort",() => finish(),{once:true});
+    try {
+      status.textContent = "Connecting microphone…";
+      context = new AudioContext({sampleRate:8000});
+      if (context.sampleRate !== 8000 || !context.audioWorklet) throw new Error("Use voice message on this browser.");
+      await context.resume();
+      if (stopped) return;
+      const module = URL.createObjectURL(new Blob([`
+        class VoiceInput extends AudioWorkletProcessor {
+          constructor() { super(); this.frame = new Float32Array(1600); this.offset = 0; }
+          process(inputs) {
+            for (const sample of inputs[0][0] || []) {
+              this.frame[this.offset++] = sample;
+              if (this.offset === 1600) { this.port.postMessage(this.frame); this.offset = 0; }
+            }
+            return true;
+          }
+        }
+        registerProcessor("hik-voice-input",VoiceInput);
+      `],{type:"text/javascript"}));
+      try { await context.audioWorklet.addModule(module); } finally { URL.revokeObjectURL(module); }
+      if (stopped) return;
+      stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,channelCount:1}});
+      if (stopped || !dialog.open) { stream.getTracks().forEach(track => track.stop()); return; }
+      timer = setTimeout(() => finish(),60000);
+      const opened = await this.api("talk_open",{...scope,codec},signal);
+      session = opened.session;
+      if (!session) throw new Error("Speaker unavailable.");
+      if (stopped) { await this.api("talk_close",{...scope,session}); return; }
+      node = new AudioWorkletNode(context,"hik-voice-input");
+      node.port.onmessage = ({data}) => {
+        if (stopped) return;
+        if (outstanding >= 3) { finish("Connection too slow for live talk."); return; }
+        outstanding++;
+        const packet = {...scope,session,sequence:sequence++,audio:this.encodeVoice(data,codec)};
+        pending = pending.then(() => stopped ? null : this.api("talk_data",packet,signal))
+          .catch(error => { finish(error.message); }).finally(() => outstanding--);
+      };
+      context.createMediaStreamSource(stream).connect(node);
+      node.connect(context.destination); // Worklet outputs silence, preventing local feedback.
+      stream.getAudioTracks()[0].onended = () => finish();
+      status.textContent = this.viewerTitle.textContent + " · Microphone live · 60 seconds maximum";
+      button.textContent = "Stop live talk";
+      button.className = "on-air";
+      button.onclick = () => finish();
+    } catch (error) { await finish(error.message); }
+  }
+  async openTalk() {
+    const {dialog,status,signal} = this.mediaWindow("Talk");
+    const scope = {entry:this.entry.value,channel:Number(this.channel.value)};
+    status.textContent = "Checking speaker…";
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !window.OfflineAudioContext) {
+      status.textContent = "Microphone access requires HTTPS and a supported browser.";
+      return;
+    }
+    try {
+      const {codec} = await this.api("talk_status",scope,signal);
+      if (!dialog.open) return;
+      if (!["g711ulaw","g711alaw"].includes(codec)) throw new Error("Unsupported speaker format.");
+      status.textContent = this.viewerTitle.textContent + " · Live talk transmits immediately. Or record a 10-second message and confirm before sending.";
+      const live = this.button(dialog,"Start live talk",() => {
+        mic.hidden = true;
+        return this.liveTalk(scope,codec,dialog,status,signal,live);
+      });
+      live.hidden = !window.AudioWorkletNode;
+      live.style.marginBottom = "10px";
+      let recorder, timer, stream, discard = false;
+      const chunks = [];
+      const release = () => {
+        clearTimeout(timer);
+        if (recorder?.state === "recording") recorder.stop();
+        stream?.getTracks().forEach(track => track.stop());
+      };
+      const cancel = () => { discard = true; release(); };
+      signal.addEventListener("abort",cancel,{once:true});
+      document.addEventListener("visibilitychange",() => {
+        if (document.hidden && dialog.open) { cancel(); dialog.close(); }
+      },{signal});
+      const mic = this.button(dialog,"Record voice message",async () => {
+        live.hidden = true;
+        try {
+          if (recorder) {
+            mic.disabled = true;
+            release();
+            return;
+          }
+          stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,channelCount:1}});
+          if (discard || !dialog.open) { release(); return; }
+          recorder = new MediaRecorder(stream);
+          recorder.ondataavailable = event => chunks.push(event.data);
+          recorder.onerror = () => { cancel(); status.textContent = "Microphone interrupted."; };
+          recorder.onstop = async () => {
+            release();
+            mic.hidden = true;
+            if (discard || !dialog.open) return;
+            try {
+              const context = new OfflineAudioContext(1,80000,8000);
+              const decoded = await context.decodeAudioData(await new Blob(chunks).arrayBuffer());
+              const samples = decoded.getChannelData(0).subarray(0,80000);
+              if (samples.length < 800) throw new Error("Message too short.");
+              const audio = this.encodeVoice(samples,codec);
+              if (!dialog.open) return;
+              status.textContent = this.viewerTitle.textContent + " · Microphone off · " + (samples.length/8000).toFixed(1) + " s ready. Close to discard.";
+              const send = this.button(dialog,"Send to speaker",async () => {
+                send.disabled = true;
+                status.textContent = "Sending to speaker…";
+                try {
+                  const result = await this.api("talk",{...scope,codec,audio},signal);
+                  status.textContent = result.sent ? "Camera accepted message." : "Message unconfirmed.";
+                } catch (error) { status.textContent = error.message; }
+              });
+            } catch (error) { status.textContent = error.message; }
+          };
+          recorder.start();
+          mic.className = "on-air";
+          mic.textContent = "Stop microphone";
+          status.textContent = "Recording voice · Stops after 10 seconds";
+          timer = setTimeout(release,10000);
+        } catch (_) { cancel(); mic.hidden = true; status.textContent = "Microphone unavailable. Check microphone permissions."; }
+      });
+    } catch (error) { status.textContent = error.message; }
+  }
+  encodeVoice(samples,codec) {
+    // G.711 companding of mono PCM already resampled at 8 kHz.
+    const alaw = codec === "g711alaw";
+    let bytes = "";
+    for (const sample of samples) {
+      const pcm = Math.max(-32768,Math.min(32767,Math.round(sample*32768)));
+      const mask = alaw ? (pcm < 0 ? 0x55 : 0xd5) : (pcm < 0 ? 0x7f : 0xff);
+      const magnitude = alaw ? (pcm < 0 ? -pcm-1 : pcm) : Math.min(32635,Math.abs(pcm))+132;
+      const exponent = Math.max(0,Math.floor(Math.log2(magnitude || 1))-7);
+      const shift = alaw ? Math.max(4,exponent+3) : exponent+3;
+      bytes += String.fromCharCode(mask ^ ((exponent<<4) | ((magnitude>>shift)&15)));
+    }
+    return btoa(bytes);
+  }
   setupMediaTools() {
     const stage = this.stage;
     const state = this.el("div", undefined, stage);
@@ -2381,6 +2707,7 @@ class HikAssistantPanel extends HTMLElement {
     let recording;
     try { recording = new MediaRecorder(new MediaStream([track])); }
     catch (error) { release(); throw error; }
+    const capture = this.mediaContext();
     const chunks = [];
     let bytes = 0;
     recording.ondataavailable = ({data}) => {
@@ -2394,11 +2721,7 @@ class HikAssistantPanel extends HTMLElement {
       if (this.recorder === recording) this.stopRecording();
       if (!bytes) { this.status.textContent = "No video was captured."; return; }
       const blob = new Blob(chunks, {type:recording.mimeType.split(";")[0]});
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(blob);
-      link.download = "hik-assistant-" + Date.now() + (blob.type.includes("mp4") ? ".mp4" : ".webm");
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      this.saveMedia(blob, capture);
     };
     try { recording.start(1000); } catch (error) { release(); throw error; }
     this.stage.classList.add("capturing");
@@ -2418,16 +2741,15 @@ class HikAssistantPanel extends HTMLElement {
     this.setButtonIcon(this.recordButton, "Record video");
     this.recordButton.title = "Record video without sound · up to 60 seconds";
   }
-  async saveFrame(video = this.activeVideo()) {
+  async saveFrame(video = this.activeVideo(), camera = this.viewerTitle.textContent) {
+    const capture = this.mediaContext(camera);
     if (!video?.videoWidth) throw new Error("Wait for video to load.");
     const canvas = document.createElement("canvas");
     canvas.width = video.videoWidth; canvas.height = video.videoHeight;
     canvas.getContext("2d").drawImage(video, 0, 0);
     const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.92));
     if (!blob) throw new Error("Snapshot unavailable.");
-    const url = URL.createObjectURL(blob), link = document.createElement("a");
-    link.href = url; link.download = `hik-assistant-${Date.now()}.jpg`; link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    this.saveMedia(blob, capture);
   }
   channels() {
     this.clearSeekAttributes();
@@ -3927,6 +4249,7 @@ class HikAssistantPanel extends HTMLElement {
     return item.promise;
   }
   async endWatch() {
+    this.mediaDialog?.close();
     this.stopRecording();
     this.resetZoom?.();
     this.playbackOrigin = null;
@@ -4416,9 +4739,9 @@ class HikAssistantPanel extends HTMLElement {
         const policy = JSON.parse(editor.value);
         for (const scope of ["local", "remote"]) {
           this.el("h3", scope === "local" ? "Onsite" : "Remote", checks);
-          for (const permission of ["live","playback","ptz","anpr","mark","plate_list","acusearch","acuseek"]) {
+          for (const permission of ["live","playback","talk","ptz","anpr","mark","plate_list","acusearch","acuseek"]) {
             const names = {live:"Live view", playback:"Playback", ptz:"PTZ control", anpr:"ANPR review",
-              mark:"Mark review labels", plate_list:"Update camera plate list", acusearch:"AcuSearch", acuseek:"AcuSeek"};
+              talk:"Talk through speaker", mark:"Mark review labels", plate_list:"Update camera plate list", acusearch:"AcuSearch", acuseek:"AcuSeek"};
             const label = this.el("label", names[permission], checks);
             const box = this.el("input", undefined, label);
             box.type = "checkbox";
@@ -4584,6 +4907,7 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this.mediaDialog?.close();
     this.zoomResize?.disconnect();
     this.notificationRequest?.abort();
     for (const timer of this.plateLabelTimers?.values() || []) clearTimeout(timer);

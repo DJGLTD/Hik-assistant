@@ -854,6 +854,121 @@ async function capture(page, name, project) {
   }
 }
 
+test("speaker requires consent and sends only a confirmed message", async ({page}, info) => {
+  await configureFixture(page);
+  let sent = 0;
+  let packets = 0, closed = false;
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const req = route.request().postDataJSON();
+    if (req.action === "devices") {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.devices[0].cameras[0].permissions.push("talk");
+      return route.fulfill({response,json:data});
+    }
+    if (req.action === "talk_status") return route.fulfill({json:{codec:"g711ulaw"}});
+    if (req.action === "talk_open") return route.fulfill({json:{session:"test"}});
+    if (req.action === "talk_data") {
+      expect(req.sequence).toBe(packets++);
+      expect(Buffer.from(req.audio,"base64")).toHaveLength(1600);
+      return route.fulfill({json:{accepted:true}});
+    }
+    if (req.action === "talk_close") {
+      closed = true;
+      return route.fulfill({json:{closed:true}});
+    }
+    if (req.action === "talk") {
+      expect(req.channel).toBe(1);
+      expect(Buffer.from(req.audio,"base64").length).toBeGreaterThan(800);
+      sent++;
+      return route.fulfill({json:{sent:true}});
+    }
+    return route.continue();
+  });
+  await page.goto("/hik-assistant");
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  await page.evaluate(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const context = new AudioContext();
+      await context.resume();
+      const sink = context.createMediaStreamDestination();
+      const silence = context.createConstantSource();
+      silence.offset.value = 0;
+      silence.connect(sink);
+      silence.start();
+      window.testStream = sink.stream;
+      return window.testStream;
+    };
+  });
+  await panel.getByRole("button",{name:"Talk",exact:true}).click();
+  const dialog = panel.getByRole("dialog");
+  await dialog.getByText("Start live talk").click();
+  await expect.poll(() => packets).toBeGreaterThan(1);
+  await dialog.getByText("Stop live talk").click();
+  await expect.poll(() => closed).toBe(true);
+  expect(await page.evaluate(() => window.testStream.getTracks()[0].readyState)).toBe("ended");
+  await dialog.getByText("Close",{exact:true}).click();
+  await panel.getByRole("button",{name:"Talk",exact:true}).click();
+  await dialog.getByText("Record voice message").click();
+  await expect(dialog.getByText("Stop microphone")).toBeVisible();
+  await page.waitForTimeout(650);
+  await dialog.getByText("Stop microphone").click();
+  await expect(dialog.getByText("Send to speaker")).toBeVisible();
+  expect(await page.evaluate(() => window.testStream.getTracks()[0].readyState)).toBe("ended");
+  expect(sent).toBe(0);
+  await capture(page,"talk",info.project.name);
+  await dialog.getByText("Send to speaker").click();
+  await expect(dialog).toContainText("Camera accepted");
+  expect(sent).toBe(1);
+});
+
+test("time range download and local gallery retention", async ({page},info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  const gallery = panel.getByRole("button",{name:"Local gallery"});
+  await gallery.click();
+  const dialog = panel.getByRole("dialog");
+  await expect(dialog.getByRole("checkbox")).not.toBeChecked();
+  await dialog.getByRole("checkbox").check();
+  await dialog.getByText("Close",{exact:true}).click();
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  await expect.poll(() => panel.locator(".stage video").evaluate(v => v.videoWidth)).toBeGreaterThan(0);
+  const photo = page.waitForEvent("download");
+  await panel.getByRole("button",{name:"Snapshot",exact:true}).click();
+  expect((await photo).suggestedFilename()).toContain(".jpg");
+  await panel.locator(".toolbar").getByRole("button",{name:"Playback",exact:true}).click();
+  await panel.getByText("Download recording",{exact:true}).click();
+  await dialog.getByLabel("Start time").fill("2025-01-01T10:00:00");
+  await dialog.getByLabel("End time").fill("2025-01-01T10:04:00");
+  await dialog.getByText("Download MP4").click();
+  await expect(dialog).toContainText("1–120 seconds");
+  await dialog.getByLabel("End time").fill("2025-01-01T10:01:00");
+  await capture(page,"export",info.project.name);
+  await page.route("**/api/hik_assistant/explorer",async route => {
+    const data = route.request().postDataJSON();
+    if (data.action !== "export") return route.continue();
+    expect(Date.parse(data.end)-Date.parse(data.start)).toBe(60000);
+    const response = await route.fetch({url:"http://127.0.0.1:8124/api/hik_assistant/stream/clip.mp4",method:"GET"});
+    return route.fulfill({response,contentType:"video/mp4"});
+  });
+  const clip = page.waitForEvent("download");
+  await dialog.getByText("Download MP4").click();
+  expect((await clip).suggestedFilename()).toContain(".mp4");
+  await expect(dialog).toContainText("Download started");
+  await page.reload();
+  await gallery.click();
+  await expect(dialog.locator("article")).toHaveCount(2);
+  await expect(dialog.locator("img")).toBeVisible();
+  await dialog.locator("video").evaluate(v => v.play());
+  await expect.poll(() => dialog.locator("video").evaluate(v => v.videoWidth)).toBeGreaterThan(0);
+  await dialog.locator("video").evaluate(v => v.pause());
+  await capture(page,"gallery",info.project.name);
+  await dialog.getByText("Delete",{exact:true}).first().click();
+  await dialog.getByText("Confirm deletion").click();
+  await expect(dialog.locator("article")).toHaveCount(1);
+});
+
 test("video zoom, silent local recording and grid divisions", async ({page}, info) => {
   await openPanel(page);
   const panel = page.locator("hik-assistant-panel");
