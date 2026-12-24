@@ -537,6 +537,13 @@ class HikAssistantPanel extends HTMLElement {
       .media-dialog .on-air { color:white; background:#b3192a }
       .viewer .toolbar:has(.talk-key:not([hidden])) .review-key span { display:none }
       .notifications h2 { margin:0 }
+      .activity-summary { margin:14px 0; padding:12px; border:1px solid var(--hik-line); border-radius:14px }
+      .activity-summary strong { margin-bottom:8px }
+      .activity-summary .hours { display:flex; height:64px; gap:2px; align-items:end }
+      .activity-summary .hours i { flex:1; border-radius:3px 3px 0 0; background:var(--hik-accent); min-height:2px }
+      .activity-summary .hours i[data-empty=true] { background:var(--hik-line) }
+      .activity-summary .scale { display:flex; justify-content:space-between; font-size:12px; color:var(--hik-muted); margin:5px 0 10px }
+      .activity-summary select { width:100%; min-height:44px }
       .notification-filters { display:flex; align-items:end; flex-wrap:wrap; gap:10px; margin-top:10px }
       .notification-filters label { flex:1 1 150px; min-width:0; margin:0 }
       .notification-filters label:first-child { flex-basis:200px }
@@ -548,6 +555,21 @@ class HikAssistantPanel extends HTMLElement {
       main:not(:has(.workspace-grid:not([hidden]))) .workspace-header .compact-icon { display:none }
       .viewer-event > img { cursor:pointer }
       .live-grid { gap:2px; background:#111 }
+      .camera-views { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 16px }
+      .camera-views :is(button,select) { margin:0; min-height:44px; font-size:14px; padding:6px 10px }
+      .camera-views select { flex:1; min-width:90px; max-width:300px; text-overflow:ellipsis }
+      .camera-views button[aria-pressed=true],.camera-views .grid-launch { background:var(--hik-soft); color:var(--hik-accent) }
+      .workspace-grid.large-tiles:not(.list-mode) .camera-grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,490px),1fr)) }
+      .media-dialog .group-editor { display:grid; gap:10px }
+      .group-editor h3 { margin:8px 0 0; font-size:15px }
+      .media-dialog .group-editor label { margin:0; overflow-wrap:anywhere }
+      .group-editor button { min-height:44px }
+      .group-editor .save-group { background:var(--hik-accent); color:var(--text-primary-color,#fff) }
+      .group-editor .delete-group { color:var(--error-color,#ba3232) }
+      @media(max-width:600px) and (orientation:portrait) {
+        .live-grid.pair { --columns:1 !important; --grid-ratio:.88889 !important }
+        .camera-views select { max-width:none }
+      }
       @media(max-width:700px) {
         main:has(> .viewer:not([hidden]), > .multi-view:not([hidden])) { padding:4px 0 105px }
         .workspace-header { gap:4px }
@@ -608,12 +630,16 @@ class HikAssistantPanel extends HTMLElement {
     gallery.title = "Local gallery";
     this.icon("Gallery", gallery);
     const layoutToggle = this.button(masthead, "", () => {
-      const list = this.grid.classList.toggle("list-mode");
+      this.grid.classList.toggle("list-mode");
+      this.updateLayoutIcon();
+    });
+    this.updateLayoutIcon = () => {
+      const list = this.grid.classList.contains("list-mode");
       layoutToggle.replaceChildren();
       this.icon(list ? "Grid" : "List", layoutToggle);
       layoutToggle.title = list ? "Show camera grid" : "Show camera list";
       layoutToggle.setAttribute("aria-label", layoutToggle.title);
-    });
+    };
     layoutToggle.className = "compact-icon";
     layoutToggle.title = "Show camera list";
     layoutToggle.setAttribute("aria-label", layoutToggle.title);
@@ -1150,12 +1176,117 @@ class HikAssistantPanel extends HTMLElement {
     this.searchArea = searchArea;
     this.setSearchMode("ANPR");
   }
+  cameraKey(entry, channel) { return JSON.stringify([entry,Number(channel)]); }
+  setupGroups() {
+    const owner = this._hass.user?.id;
+    const key = "hik-views-" + owner;
+    let groups = [], large = false;
+    try {
+      const saved = JSON.parse(localStorage.getItem(key));
+      groups = (saved?.groups || []).filter(g => typeof g?.name === "string" && Array.isArray(g.members));
+      large = saved?.large === true;
+    } catch (_) { /* Browser storage can be unavailable. */ }
+    const toolbar = this.el("div", undefined, this.grid);
+    toolbar.className = "camera-views";
+    const select = this.el("select", undefined, toolbar);
+    select.setAttribute("aria-label","Camera group");
+    const save = () => {
+      if (owner !== this._hass.user?.id) return;
+      try { localStorage.setItem(key, JSON.stringify({groups,large})); }
+      catch (_) { this.status.textContent = "Browser storage unavailable. Changes apply until reload."; }
+    };
+    const edit = index => {
+      const group = groups[index];
+      const {dialog,status} = this.mediaWindow(group ? "Edit camera group" : "New camera group");
+      status.textContent = "Saved for your account in this browser.";
+      const form = this.el("div",undefined,dialog);
+      form.className = "group-editor";
+      const name = this.field(form,"Group name");
+      name.maxLength = 40;
+      name.value = group?.name || "";
+      const checks = [];
+      for (const device of this.devices) {
+        const cameras = device.cameras.filter(c => c.permissions.includes("live"));
+        if (!cameras.length) continue;
+        this.el("h3",device.name,form);
+        for (const camera of cameras) {
+          const check = this.field(form,camera.name,"checkbox");
+          check.value = this.cameraKey(device.id,camera.id);
+          check.checked = !!group?.members.includes(check.value);
+          checks.push(check);
+        }
+      }
+      this.button(form,"Save group",() => {
+        const members = checks.filter(check => check.checked).map(check => check.value);
+        const title = name.value.trim();
+        if (!title || !members.length) { status.textContent = "Name your group and select at least one camera."; return; }
+        if (groups.some((g,i) => i !== index && g.name.toLowerCase() === title.toLowerCase())) {
+          status.textContent = "Choose a unique group name."; return;
+        }
+        // Keep cameras currently hidden by an offsite policy when editing remotely.
+        const available = new Set(checks.map(c => c.value));
+        groups[index] = {name:title,members:members.concat((group?.members || []).filter(id => !available.has(id)))};
+        save(); dialog.close(); update(index);
+      }).className = "save-group";
+      if (group) {
+        const remove = this.button(form,"Delete group",() => {
+          if (remove.textContent === "Delete group") { remove.textContent = "Confirm deletion"; return; }
+          groups.splice(index,1);
+          save(); dialog.close(); update(-1);
+        });
+        remove.className = "delete-group";
+      }
+      name.focus();
+    };
+    this.button(toolbar,"New group",() => edit(groups.length));
+    const change = this.button(toolbar,"Edit group",() => edit(Number(select.value)));
+    const size = this.button(toolbar,"Large tiles",() => {
+      large = !large;
+      this.grid.classList.remove("list-mode");
+      this.updateLayoutIcon();
+      save(); setSize();
+    });
+    const setSize = () => {
+      this.grid.classList.toggle("large-tiles",large);
+      size.setAttribute("aria-pressed",String(large));
+    };
+    const launch = this.button(toolbar,"Group live grid",() => this.openMultiView(null,groups[Number(select.value)]));
+    launch.className = "grid-launch";
+    this.icon("Grid",launch);
+    const empty = this.el("p","No cameras in this group are currently available.",this.grid);
+    const update = index => {
+      select.replaceChildren();
+      this.el("option","All cameras",select).value = "-1";
+      groups.forEach((g,i) => { this.el("option",g.name,select).value = i; });
+      select.value = String(index);
+      const group = groups[index];
+      const members = new Set(group?.members);
+      let count = 0;
+      for (const tile of this.tiles) {
+        tile.tile.hidden = !!group && !members.has(this.cameraKey(tile.entry,tile.channel));
+        if (!tile.tile.hidden) count++;
+      }
+      for (const section of this.grid.querySelectorAll(".device-group")) {
+        const n = section.querySelectorAll(".camera-tile:not([hidden])").length;
+        section.hidden = !n;
+        section.querySelector(".grid-launch").hidden = !!group;
+        section.querySelector(".group-count").textContent = n + (n === 1 ? " camera" : " cameras");
+      }
+      empty.hidden = !group || count > 0;
+      launch.hidden = !group || !count;
+      change.hidden = !group;
+    };
+    select.onchange = () => update(Number(select.value));
+    setSize();
+    return () => { toolbar.hidden = !this.tiles.length; update(-1); };
+  }
   renderGrid() {
     this.cancelTileLoads();
     this.tileObserver?.disconnect();
     for (const tile of this.tiles || []) if (tile.url) URL.revokeObjectURL(tile.url);
     this.grid.replaceChildren();
     this.tiles = [];
+    const syncGroups = this.setupGroups();
     const count = (this.devices || []).reduce((n, d) => n + d.cameras.filter(c => c.permissions.includes("live")).length, 0);
     if (this.workspaceCount) this.workspaceCount.textContent = count + (count === 1 ? " camera available" : " cameras available");
     for (const device of this.devices || []) {
@@ -1198,6 +1329,7 @@ class HikAssistantPanel extends HTMLElement {
         this.tiles.push({entry:device.id, channel:camera.id, img, time, tile});
       }
     }
+    syncGroups();
     if (!this.tiles.length) this.el("p", "No cameras available for live viewing.", this.grid);
     if (window.IntersectionObserver) {
       const lookup = new WeakMap(this.tiles.map(tile => [tile.tile, tile]));
@@ -1362,9 +1494,14 @@ class HikAssistantPanel extends HTMLElement {
     }
     this.setGridVisible(true);
   }
-  async openMultiView(entry) {
+  async openMultiView(entry, group = null) {
     const device = this.devices?.find(d => d.id === entry);
-    if (!device) throw new Error("Recorder unavailable.");
+    if (!device && !group) throw new Error("Recorder unavailable.");
+    const members = new Set(group?.members);
+    const cameras = (group ? this.devices : [device]).flatMap(d => d.cameras
+      .filter(c => c.permissions.includes("live") && (!group || members.has(this.cameraKey(d.id,c.id))))
+      .map(c => ({...c,entry:d.id,key:this.cameraKey(d.id,c.id)})));
+    if (!cameras.length) throw new Error("No cameras available.");
     if (this.activeTool) this.openTool(null, true);
     if (this.immersiveTarget === this.viewer) this.exitImmersive();
     const generation = this.multiGeneration = (this.multiGeneration || 0) + 1;
@@ -1376,7 +1513,7 @@ class HikAssistantPanel extends HTMLElement {
     this.multiView.hidden = false;
     this.multiView.replaceChildren();
     this.multiCards = [];
-    this.el("h2", device.name + " · Live grid", this.multiView);
+    this.el("h2", (group || device).name + " · Live grid", this.multiView);
     const controls = this.el("div", undefined, this.multiView);
     controls.className = "grid-controls";
     this.button(controls, "‹ Cameras", () => this.closeMultiView());
@@ -1384,24 +1521,24 @@ class HikAssistantPanel extends HTMLElement {
     this.setButtonIcon(rotateGrid, "Rotate / fullscreen");
     const layout = this.el("select", undefined, controls);
     layout.setAttribute("aria-label", "Cameras per page");
-    for (const count of [1, 4, 8, 9, 12, 16]) this.el("option", count + " cameras", layout).value = count;
-    layout.value = "4";
+    for (const count of [1, 2, 4, 8, 9, 12, 16]) this.el("option", count + (count === 1 ? " camera" : " cameras"), layout).value = count;
+    layout.value = group ? String([1,2,4,8,9,12,16].find(n => n >= cameras.length) || 16) : "4";
     const pageLabel = this.el("span", "", controls);
     const grid = this.el("div", undefined, this.multiView);
     grid.className = "live-grid";
     const actions = this.el("div", undefined, this.multiView);
     actions.className = "split-actions";
     let page = 0;
-    const cameras = device.cameras.filter(c => c.permissions.includes("live"));
     let selected = cameras[0];
     const select = camera => {
+      const entry = camera.entry;
       selected = camera;
-      for (const card of this.multiCards || []) card.classList.toggle("selected", card.cameraChannel === camera.id);
+      for (const card of this.multiCards || []) card.classList.toggle("selected", card.cameraKey === camera.key);
       actions.replaceChildren();
       this.el("span", "Selected · " + camera.name, actions);
       this.button(actions, "Single view", () => this.openCamera(entry, camera.id));
       this.button(actions, "Snapshot", () => {
-        const card = this.multiCards.find(item => item.cameraChannel === camera.id);
+        const card = this.multiCards.find(item => item.cameraKey === camera.key);
         return this.saveFrame(card?.nativePlayer?.videoElement || card?.video || null, camera.name);
       });
       if (camera.permissions.includes("playback")) this.button(actions, "Playback", async () => {
@@ -1424,27 +1561,29 @@ class HikAssistantPanel extends HTMLElement {
       page = Math.max(0, Math.min(page, pages - 1));
       // Keep overlapping players mounted when changing the split layout.
       // Removing a live card closes its recorder session.
-      const previousCards = new Map((this.multiCards || []).map(card => [card.cameraChannel, card]));
+      const previousCards = new Map((this.multiCards || []).map(card => [card.cameraKey, card]));
       const visibleCameras = cameras.slice(page * count, (page + 1) * count);
-      const visibleIds = new Set(visibleCameras.map(camera => camera.id));
+      const visibleIds = new Set(visibleCameras.map(camera => camera.key));
       for (const [id, card] of previousCards) if (!visibleIds.has(id)) card.remove();
       this.multiCards = [];
       grid.classList.toggle("eight", count === 8);
-      const columns = count === 8 || count === 12 ? 4 : Math.sqrt(count);
+      grid.classList.toggle("pair", count === 2);
+      const columns = count === 8 || count === 12 ? 4 : Math.ceil(Math.sqrt(count));
       grid.style.setProperty("--columns", String(columns));
       grid.style.setProperty("--grid-ratio", String(16 / 9 * columns ** 2 / count));
       pageLabel.textContent = (page + 1) + " / " + pages;
       previous.disabled = page === 0;
       next.disabled = page >= pages - 1;
       previous.hidden = next.hidden = pageLabel.hidden = pages <= 1;
-      if (!selected || !visibleIds.has(selected.id)) selected = visibleCameras[0];
+      if (!selected || !visibleIds.has(selected.key)) selected = visibleCameras[0];
       let cursor = grid.firstElementChild;
       for (const camera of visibleCameras) {
-        let card = previousCards.get(camera.id);
+        let card = previousCards.get(camera.key);
         if (!card) {
           card = document.createElement("hik-assistant-camera");
           card.setAttribute("compact", "");
-          card.setConfig({entry, channel:camera.id, name:camera.name, mode:"live", quality:"sub"});
+          card.setConfig({entry:camera.entry, channel:camera.id, name:camera.name, mode:"live", quality:"sub"});
+          card.cameraKey = camera.key;
           card.hass = this._hass;
           card.cameraChannel = camera.id;
           card.onOpen = () => select(camera);
@@ -2802,9 +2941,13 @@ class HikAssistantPanel extends HTMLElement {
     const refresh = () => this.loadNotifications(cameraFilter.value, date.value);
     this.button(header, "Refresh", refresh);
     this.button(filters, "Last hour", () => this.loadNotifications(cameraFilter.value));
+    this.button(filters, "Today", () => this.loadNotifications(cameraFilter.value,date.max));
     date.onchange = cameraFilter.onchange = () => this.run(refresh);
     const status = this.el("p", "Loading recent events…", area);
     status.setAttribute("role", "status");
+    const summary = this.el("div",undefined,area);
+    summary.className = "activity-summary";
+    summary.hidden = true;
     const list = this.el("div", undefined, area);
     const available = (this.devices || []).flatMap(device => device.cameras
       .filter(camera => camera.permissions.includes("playback"))
@@ -2824,16 +2967,18 @@ class HikAssistantPanel extends HTMLElement {
       if (tomorrow < end) end.setTime(tomorrow.getTime());
     }
     const range = {start:start.toISOString(), end:end.toISOString()};
-    let failed = 0, more = false;
+    let failed = 0, shown = 100, hour = "";
+    const pending = [];
     const rows = [];
     const current = () => !controller.signal.aborted && this.isConnected;
     const worker = async () => {
       while (queue.length && current()) {
-        const {entry, camera, recorder} = queue.shift();
+        const {entry, camera, recorder, page = {offset:0}} = queue.shift();
         try {
-          const data = await this.api("events", {entry, channel:camera.id, ...range, page:{offset:0}}, controller.signal);
+          const data = await this.api("events", {entry, channel:camera.id, ...range, page}, controller.signal);
           if (!current()) return;
-          more ||= !!data.nextPage;
+          if (data.nextPage && JSON.stringify(page) !== JSON.stringify(data.nextPage))
+            pending.push({entry,camera,recorder,page:data.nextPage});
           for (const event of data.result || []) {
             if (!Number.isFinite(Date.parse(event.time))) continue;
             rows.push({entry, camera, recorder, event});
@@ -2841,21 +2986,71 @@ class HikAssistantPanel extends HTMLElement {
         } catch (_) { failed++; }
       }
     };
-    await Promise.all([worker(), worker()]);
-    if (!current()) return;
-    rows.sort((a,b) => Date.parse(b.event.time) - Date.parse(a.event.time));
-    status.textContent = (rows.length ? "Events" : failed ? "No events retrieved" : "No events") +
-      " · " + (day ? start.toLocaleDateString() : "Last hour") +
-      (failed ? " · " + failed + " camera(s) unavailable" : "") +
-      (more || rows.length > 100 ? " · Open a camera for full history" : "");
-    const visible = rows.slice(0,100);
-    for (const name of new Set(visible.map(item => this.eventTitle(item.event))))
-      this.el("option", name, type).value = name;
-    type.disabled = !visible.length;
-    type.onchange = () => {
-      for (const row of list.children) row.hidden = !!type.value && row.dataset.type !== type.value;
+    const load = async () => {
+      await Promise.all([worker(), worker()]);
+      if (!current()) return;
+      rows.sort((a,b) => Date.parse(b.event.time) - Date.parse(a.event.time));
+      const selected = type.value;
+      type.options.length = 1;
+      for (const name of new Set(rows.map(item => this.eventTitle(item.event))))
+        this.el("option", name, type).value = name;
+      type.value = selected;
+      type.disabled = !rows.length;
+      render();
     };
-    for (const {entry, camera, recorder, event} of visible) {
+    const more = this.button(area,"Load more events",async () => {
+      shown += 100;
+      if (pending.length) {
+        status.textContent = "Loading more events…";
+        queue.push(...pending.splice(0));
+        await load();
+      } else render();
+    });
+    more.hidden = true;
+    const render = () => {
+      const filtered = rows.filter(item => !type.value || this.eventTitle(item.event) === type.value);
+      const counts = Array(24).fill(0);
+      for (const item of filtered) counts[new Date(item.event.time).getHours()]++;
+      const peak = Math.max(...counts);
+      summary.replaceChildren();
+      summary.hidden = !day || !peak;
+      if (!summary.hidden) {
+        const clock = h => String(h).padStart(2,"0") + ":00";
+        this.el("strong",filtered.length + " events · Busiest hour " + clock(counts.indexOf(peak)) +
+          (pending.length || failed ? " · Partial results" : ""),summary);
+        const chart = this.el("div",undefined,summary);
+        chart.className = "hours";
+        chart.setAttribute("aria-hidden","true");
+        const scale = this.el("div",undefined,summary);
+        scale.className = "scale";
+        for (const h of [0,6,12,18,24]) this.el("span",clock(h),scale);
+        const hours = this.el("select",undefined,summary);
+        hours.setAttribute("aria-label","Filter by hour");
+        this.el("option","All hours",hours).value = "";
+        counts.forEach((n,h) => {
+          const bar = this.el("i",undefined,chart);
+          bar.style.height = (n*100/peak) + "%";
+          bar.dataset.empty = String(!n);
+          bar.title = clock(h) + " · " + n;
+          if (n) this.el("option",bar.title,hours).value = h;
+        });
+        hours.value = hour;
+        hours.onchange = () => {
+          hour = hours.value; shown = 100; render();
+          summary.querySelector("select")?.focus({preventScroll:true});
+        };
+      }
+      const matches = hour === "" ? filtered : filtered.filter(item => new Date(item.event.time).getHours() === Number(hour));
+      status.textContent = (rows.length ? Math.min(shown,matches.length) + " of " + matches.length + " events" :
+        failed ? "No events retrieved" : "No events") + " · " + (day ? start.toLocaleDateString() : "Last hour") +
+        (failed ? " · " + failed + " camera(s) unavailable" : "") + (pending.length ? " · More available" : "");
+      more.hidden = !pending.length && matches.length <= shown;
+      for (const image of list.querySelectorAll("img")) this.eventImageObserver?.unobserve(image);
+      list.replaceChildren();
+      for (const item of matches.slice(0,shown)) append(item);
+    };
+    type.onchange = () => { hour = ""; shown = 100; render(); };
+    const append = ({entry, camera, recorder, event}) => {
       const row = this.el("div", undefined, list); row.className = "viewer-event";
       row.dataset.type = this.eventTitle(event);
       const label = this.el("span", undefined, row);
@@ -2881,7 +3076,8 @@ class HikAssistantPanel extends HTMLElement {
         img.onclick = () => review.click();
         this.observeEventImage(img, event.image.previewToken);
       }
-    }
+    };
+    await load();
   }
   openTool(title, navigate = false) {
     if (navigate && this.status) this.status.textContent = "";

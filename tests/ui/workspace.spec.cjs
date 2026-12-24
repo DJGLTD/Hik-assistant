@@ -854,6 +854,75 @@ async function capture(page, name, project) {
   }
 }
 
+test("personal groups preserve recorder identity and two-camera views", async ({page},info) => {
+  await configureFixture(page);
+  await page.route("**/api/hik_assistant/explorer",async route => {
+    if (route.request().postDataJSON().action !== "devices") return route.continue();
+    const response = await route.fetch();
+    const data = await response.json();
+    data.devices.push({id:"annex",name:"Annex",cameras:[
+      {id:1,name:"West door",permissions:["live"]},{id:2,name:"Private",permissions:["playback"]}]});
+    return route.fulfill({response,json:data});
+  });
+  await page.goto("/hik-assistant");
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByText("New group",{exact:true}).click();
+  const editor = panel.getByRole("dialog");
+  await expect(editor.getByText("Private")).toHaveCount(0);
+  await editor.getByLabel("Group name").fill("Entrances");
+  await editor.getByLabel("North entrance").check();
+  await editor.getByLabel("West door").check();
+  await editor.getByText("Save group").click();
+  await expect(panel.locator(".camera-tile:visible")).toHaveCount(2);
+  await panel.getByText("Large tiles").click();
+  await page.reload();
+  await panel.getByLabel("Camera group",{exact:true}).selectOption({label:"Entrances"});
+  await expect(panel.locator(".large-tiles .camera-tile:visible")).toHaveCount(2);
+  await expect(panel.locator(".camera-tile:visible img[src]")).toHaveCount(2);
+  await capture(page,"groups",info.project.name);
+  await panel.getByText("Group live grid").click();
+  const cards = panel.locator(".live-grid hik-assistant-camera");
+  await expect(cards).toHaveCount(2);
+  await expect(panel.getByLabel("Cameras per page")).toHaveValue("2");
+  await cards.last().evaluate(card => card.onOpen());
+  await expect(panel.locator(".split-actions")).toContainText("West door");
+  await expect(panel.locator(".live-grid .selected")).toHaveCount(1);
+  await expect(panel.locator(".split-actions").getByText("Playback")).toHaveCount(0);
+  await panel.locator(".split-actions").getByText("Single view").click();
+  await expect.poll(() => panel.evaluate(p => p.entry.value)).toBe("annex");
+  await panel.getByRole("button",{name:"Cameras",exact:true}).click();
+  await panel.getByText("Edit group").click();
+  await editor.getByText("Delete group").click();
+  await editor.getByText("Confirm deletion").click();
+  await expect(panel.locator(".camera-tile:visible")).toHaveCount(5);
+});
+
+test("daily event summary filters hours and loads additional pages",async ({page},info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const data = route.request().postDataJSON();
+    if (data.action !== "events") return route.continue();
+    const next = data.page.offset === 0;
+    const result = (next ? [6,8,8,9,12,15,16,16,16,17,20] : [21]).map((hour,i) =>
+      ({time:new Date(2025,0,2,hour,i+data.channel).toISOString(),type:i%2 ? "VMD" : "peopleDetection"}));
+    return route.fulfill({json:{result,nextPage:next ? {offset:11} : null}});
+  });
+  await panel.getByRole("button",{name:"Notifications",exact:true}).click();
+  const area = panel.locator(".notifications");
+  await area.getByLabel("Event date").fill("2025-01-02");
+  await expect(area).toContainText("44 events · Busiest hour 16:00 · Partial results");
+  await area.getByText("Load more events").click();
+  await expect(area).toContainText("48 events · Busiest hour 16:00");
+  await expect(area).not.toContainText("Partial results");
+  await area.locator("header").evaluate(el => el.scrollIntoView({block:"start"}));
+  await capture(page,"daily",info.project.name);
+  await area.getByLabel("Filter by hour").selectOption("16");
+  await expect(area.locator(".viewer-event")).toHaveCount(12);
+  await area.getByLabel("Event type").selectOption("Motion detection");
+  await expect(area.locator(".viewer-event")).toHaveCount(20);
+});
+
 test("speaker requires consent and sends only a confirmed message", async ({page}, info) => {
   await configureFixture(page);
   let sent = 0;

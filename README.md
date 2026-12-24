@@ -47,13 +47,17 @@ Add the integration under Settings → Devices & services. The **Hik Assistant**
 
 ## Live viewing
 
-Use **Live grid** on a recorder or the grid button in the viewer to open 1, 4, 8, 9, 12 or 16 cameras per page. The grid requests the secondary stream where available. Each visible tile consumes a stream, so larger layouts can increase recorder and Home Assistant load.
+Use **Live grid** on a recorder or the grid button in the viewer to open 1, 2, 4, 8, 9, 12 or 16 cameras per page. The grid requests the secondary stream where available. Each visible tile consumes a stream, so larger layouts can increase recorder and Home Assistant load.
+
+Choose **New group** to save cameras from one or more recorders for your Home Assistant user in this browser. Select the group and press **Group live grid** to open the permitted feeds together. A pair stacks on portrait phones. **Large tiles** changes preview size. Groups never grant access.
+
+Open **Notifications** and choose **Today** or a date for the hourly activity chart. Use **All hours** to narrow the list to an hour. **Load more events** fetches the next pages. Counts describe loaded events in browser local time and show a partial-results warning when pages are outstanding or cameras fail.
 
 In the single viewer, select **Digital zoom** or double-click the picture. Drag to pan and pinch or use the zoom buttons to change magnification up to 8×. This only moves the picture on your screen. **Record video** saves a silent clip to your browser on supported devices. Stop capture manually or let it finish after 60 seconds or approximately 32 MiB. Treat downloaded media as private.
 
 See the [Hik-Connect feature comparison and test results](docs/hik-connect-function-review.md).
 
-### Talk, export and local gallery (3.2.3 preview)
+### Talk, export and local gallery
 
 - **Talk** requires both live and talk permissions. Administrators have both. In Settings, grant **Talk through speaker** separately for onsite and remote use. Use HTTPS and allow microphone access. **Start live talk** transmits immediately for up to a minute. Stop manually or close the dialog. Unmute the live viewer to hear the camera. Alternatively, **Record voice message** captures up to ten seconds and waits for confirmation. Closing before sending discards the message.
 - Talkback requires a compatible 8 kHz G.711 A-law or μ-law output. A directly connected camera can use its matching audio channel. A recorder must explicitly map the output to the requested video input. Recorder-wide speakers are never selected by guessing a channel number. Live mode also needs streaming HTTP upload support. Device acceptance does not prove audible output.

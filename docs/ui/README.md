@@ -1,5 +1,14 @@
 # Hik Assist interface
 
+## Personal camera groups and activity · 3.2.4
+
+Personal groups filter existing tiles and reuse their previews. Live tiles are keyed by recorder and channel so identical channel numbers stay distinct. A two-way split stacks in portrait on small phones. The notifications chart bins loaded events by local hour and recalculates for the selected event type. The hour selector provides keyboard access to the chart values.
+
+| Synthetic fixture | Desktop | Mobile |
+|---|---|---|
+| Group with large previews | [Desktop](screenshots/groups-desktop.png) | [Mobile](screenshots/groups-mobile.png) |
+| Daily summary | [Desktop](screenshots/daily-desktop.png) | [Mobile](screenshots/daily-mobile.png) |
+
 ## Camera media tools in 3.2.3
 
 The gallery icon belongs to the cameras header. Talk is a live-view action and range download belongs to the recording timeline. Each uses a native modal dialog with an explicit close action. The test fixture uses synthetic video, a silent microphone stream and intercepted speaker commands.
