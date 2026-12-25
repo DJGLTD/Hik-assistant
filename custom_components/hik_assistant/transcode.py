@@ -18,10 +18,10 @@ def tune_live_worker(worker):
     # Preserve HA's full segment duration. Shorter initial segments can cause
     # a second startup stall while a long-GOP camera prepares the next segment.
     with suppress(AttributeError, TypeError, ValueError):
-        if settings.part_target_duration > 0.4:
+        if settings.part_target_duration > 0.2:
             worker._stream_settings = replace(
-                settings, part_target_duration=0.4,
-                hls_advance_part_limit=max(settings.hls_advance_part_limit, 8),
+                settings, part_target_duration=0.2,
+                hls_advance_part_limit=max(settings.hls_advance_part_limit, 15),
             )
 
 

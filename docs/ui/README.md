@@ -1,10 +1,18 @@
 # Hik Assist interface
 
+## Live latency - 3.3.3
+
+WebRTC remains the first choice. Local ICE candidates no longer block processing of the answer. The receiver checks for persistent stalls or excessive jitter buffer delay every two seconds.
+
+The viewer, live grid and dashboard cards share one LL-HLS policy. Each stream aims for 1.5 parts with a 450 ms floor. Supported live workers request 200 ms parts, which increases playlist and part requests per camera. Check recorder and HA load with multiple feeds. On incoming media, buffered corrections are limited to one every three seconds and leave at least 300 ms available. A stall adds headroom that shrinks after ten stable seconds. Standard HLS retains a larger safety buffer. Recording playback is unchanged.
+
+The HLS badge reports estimated stream edge distance, bounded below by the buffered video ahead. Compare the camera clock with a synchronised local clock for end-to-end timing. Validate each transport on LAN and mobile data with physical cameras.
+
 ## PTZ joystick · 3.3.2
 
 Drag from the centre or hold an arrow key. Drag distance sets speed and both axes can move together. Release, cancellation, focus loss and leaving the viewer request a stop immediately. Ordered commands belong to one live session. The server expires movement after 400 ms without a renewal. A stop waits behind any in-flight recorder command (one second timeout) and retries once on failure. A disconnected recorder cannot be guaranteed to stop. The central dead zone prevents accidental taps. Optical zoom and presets remain separate.
 
-On LL-HLS the viewer targets 1.5 parts with a 600 ms minimum and attempts one buffered catch-up. Waiting for video restores the normal target for the session. This measures distance from the stream edge only. The fixture intercepts PTZ actions. Physical motion and companion app validation remain outstanding.
+The fixture intercepts PTZ actions. Physical motion and companion app validation remain outstanding.
 
 Set `CAPTURE_PTZ=1` to regenerate the [desktop](screenshots/joystick-desktop.png), [tablet](screenshots/joystick-tablet.png) and [phone](screenshots/joystick-mobile.png) previews.
 

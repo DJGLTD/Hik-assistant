@@ -181,6 +181,9 @@ test("live card requests low latency HLS and allows gentle catch-up", async () =
     attachMedia() {}
   }
   const card = Object.create(loadCard({Hls}));
+  card.liveMedia = vm.runInNewContext(fs.readFileSync(path.join(__dirname,
+    "../custom_components/hik_assistant/frontend/media-loader.js"), "utf8").replaceAll("export ", "") + ";({followLiveEdge,loadHls,liveDelay})",
+    {window:{Hls}});
   card.visible = card.isConnected = true;
   card.message = {};
   card.video = {play:() => Promise.resolve()};
@@ -191,13 +194,13 @@ test("live card requests low latency HLS and allows gentle catch-up", async () =
   clearInterval(card.liveHeartbeat);
   clearTimeout(card.liveRetry);
   assert.equal(options.lowLatencyMode, true);
-  assert.equal(options.maxLiveSyncPlaybackRate, 1.05);
+  assert.equal(options.maxLiveSyncPlaybackRate, 1.1);
   assert.equal(options.liveSyncDuration, 2);
   card.hls.level(null,{details:{live:true,targetduration:6}});
   assert.equal(card.hls.targetLatency,9);
   card.hls.config.liveSyncDuration = 9;
   card.hls.level(null,{details:{live:true,targetduration:6,partTarget:1}});
-  assert.equal(card.hls.targetLatency,2);
+  assert.equal(card.hls.targetLatency,1.5);
   assert.equal(request.lowLatency, true);
 });
 

@@ -22,9 +22,9 @@ def test_live_parts_preserve_global_settings_and_keyframe_window():
     tune_live_worker(worker)
     assert settings.part_target_duration == 1
     assert worker._stream_settings.min_segment_duration == 5.9
-    assert worker._stream_settings.part_target_duration == 0.4
-    assert worker._stream_settings.hls_advance_part_limit == 8
-    for enabled, part in ((False, 1), (True, 0.25)):
+    assert worker._stream_settings.part_target_duration == 0.2
+    assert worker._stream_settings.hls_advance_part_limit == 15
+    for enabled, part in ((False, 1), (True, 0.2)):
         settings.ll_hls = enabled
         settings.part_target_duration = part
         worker._stream_settings = settings

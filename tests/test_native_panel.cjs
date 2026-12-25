@@ -168,25 +168,39 @@ test("automatic immersive mode works without requesting native fullscreen", () =
   assert.equal(classes.has("immersive"), false);
 });
 
-test("PTZ catch-up waits for buffered media and restores normal latency after a stall", () => {
-  const {panel} = setup();
-  panel.viewerKind = "live";
-  panel.ptzPanel = {hidden:false};
-  panel.livePart = .4;
-  panel.hls = {config:{},latency:1.1};
-  let edge = 10.3;
-  panel.video = {currentTime:10, buffered:{length:1,start:()=>0,end:()=>edge}};
-  panel.updatePtzLatency();
-  assert.equal(panel.video.currentTime,10);
-  edge = 10.9;
-  panel.catchUpPtz();
-  assert.equal(panel.video.currentTime,10.5);
-  panel.catchUpPtz();
-  assert.equal(panel.video.currentTime,10.5);
-  panel.ptzBuffering = true;
-  panel.updatePtzLatency();
-  assert.equal(panel.hls.targetLatency,.9);
-  assert.equal(panel.hls.config.maxLiveSyncPlaybackRate,1.05);
+test("all live players correct buffered drift and relinquish stall headroom", () => {
+  let now = 0, stopped = 0, edge = 10.3;
+  const follow = vm.runInNewContext(fs.readFileSync(path.join(__dirname,
+    "../custom_components/hik_assistant/frontend/media-loader.js"), "utf8").replaceAll("export ", "") + ";followLiveEdge",
+    {window:{Hls:{Events:{LEVEL_LOADED:"level",BUFFER_APPENDED:"append"}}},document:{hidden:false},performance:{now:()=>now}});
+  const hls = {config:{},latency:1.1,on(name, fn){ this[name] = fn; }};
+  const video = {currentTime:10, readyState:4, buffered:{length:1,start:()=>0,end:()=>edge}};
+  follow(hls,video,()=>stopped++);
+  const refresh = () => hls.level(null,{details:{live:true,partTarget:.25}});
+  refresh();
+  assert.equal(hls.targetLatency,.45);
+  hls.append();
+  assert.equal(video.currentTime,10);
+  edge = 11;
+  hls.append();
+  assert.equal(video.currentTime,10.65);
+  edge = 12;
+  hls.append();
+  assert.equal(video.currentTime,10.65);
+  video.onwaiting();
+  assert.equal(stopped,1);
+  assert.equal(hls.targetLatency,.7);
+  now = 10001;
+  video.paused = true;
+  refresh();
+  hls.append();
+  assert.equal(video.currentTime,10.65);
+  assert.equal(hls.targetLatency,.7);
+  video.paused = false;
+  refresh();
+  now += 5001;
+  refresh();
+  assert.equal(hls.targetLatency,.45);
 });
 
 test("live edge recovery skips only when the target is seekable", () => {

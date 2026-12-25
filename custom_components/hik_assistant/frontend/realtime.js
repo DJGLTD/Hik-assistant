@@ -64,7 +64,8 @@ class HikAssistantRealtime extends HTMLElement {
           if (!current()) return;
           if (message.type === "session") {
             session = message.session_id;
-            for (const candidate of local.splice(0)) await sendCandidate(candidate);
+            // Do not block the remote answer on a round trip per local candidate.
+            for (const candidate of local.splice(0)) void sendCandidate(candidate);
           } else if (message.type === "answer") {
             await pc.setRemoteDescription({type:"answer", sdp:message.answer});
             answered = true;
@@ -76,7 +77,7 @@ class HikAssistantRealtime extends HTMLElement {
       }, {type:"camera/webrtc/offer", entity_id:entity, offer:pc.localDescription.sdp});
       if (!current()) { unsubscribe(); return; }
       this.unsubscribe = unsubscribe;
-      this.monitor = setInterval(() => this.checkStats(pc, generation), 5000);
+      this.monitor = setInterval(() => this.checkStats(pc, generation), 2000);
     } catch (_) { this.fail(generation); }
   }
   async checkStats(pc, generation) {
@@ -92,7 +93,7 @@ class HikAssistantRealtime extends HTMLElement {
         const emitted = report.jitterBufferEmittedCount - previous.jitterBufferEmittedCount;
         const delay = report.jitterBufferDelay - previous.jitterBufferDelay;
         const stalled = report.framesDecoded !== undefined && report.framesDecoded === previous.framesDecoded;
-        const slow = emitted > 0 && delay / emitted > 1;
+        const slow = emitted > 0 && delay / emitted > .6;
         this.badSamples = stalled || slow ? (this.badSamples || 0) + 1 : 0;
         if (this.badSamples >= 2) this.recover(generation);
       });
@@ -108,7 +109,7 @@ class HikAssistantRealtime extends HTMLElement {
     this.status({type:"web_rtc", connecting:true});
     this.retry = setTimeout(() => {
       if (this.generation === next && this.isConnected) this.start(hass, entity);
-    }, 1000);
+    }, 200);
   }
   fail(generation) {
     if (generation !== this.generation) return;

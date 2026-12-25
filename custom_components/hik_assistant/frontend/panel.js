@@ -45,10 +45,10 @@ class HikAssistantPanel extends HTMLElement {
     return data;
   }
   warmHls() {
-    if (window.Hls) return Promise.resolve(window.Hls);
+    if (window.Hls && this.liveMedia) return Promise.resolve(window.Hls);
     if (!this.hlsReady) {
       this.hlsReady = import("/hik-assistant-static/media-loader.js")
-        .then(({loadHls}) => loadHls())
+        .then(media => { this.liveMedia = media; return media.loadHls(); })
         .catch(error => { this.hlsReady = null; throw error; });
     }
     return this.hlsReady;
@@ -788,7 +788,6 @@ class HikAssistantPanel extends HTMLElement {
       this.stopPtz?.();
       this.ptzPanel.hidden = true;
       this.ptzButton.setAttribute("aria-expanded","false");
-      this.updatePtzLatency();
       this.ptzButton.hidden = !this.ptzSupported || this.viewerKind !== "live" || !this.timelinePanel.hidden;
       if (!this.timelinePanel.hidden) await this.loadTimeline();
     });
@@ -867,7 +866,7 @@ class HikAssistantPanel extends HTMLElement {
       }
       this.ptzButton.setAttribute("aria-expanded", String(!this.ptzPanel.hidden));
       this.revealImmersive(this.viewer);
-      this.updatePtzLatency(); });
+    });
     this.ptzPanel = this.el("section", undefined, this.viewer); this.ptzPanel.hidden = true;
     this.ptzPanel.className = "ptz-panel";
     this.el("h3", "PTZ control", this.ptzPanel);
@@ -2250,35 +2249,6 @@ class HikAssistantPanel extends HTMLElement {
       }
     }
     return false;
-  }
-  liveLatencyTarget() {
-    return !this.ptzPanel.hidden && !this.ptzBuffering
-      ? Math.max(.6, 1.5*this.livePart) : Math.max(.9, 2*this.livePart);
-  }
-  updatePtzLatency() {
-    if (!this.hls || this.viewerKind !== "live" || !this.livePart) return;
-    const steering = !this.ptzPanel.hidden && !this.ptzBuffering;
-    const target = this.liveLatencyTarget();
-    if (this.hls.config.liveSyncDuration !== target) this.hls.targetLatency = target;
-    this.hls.config.maxLiveSyncPlaybackRate = steering ? 1.1 : 1.05;
-    this.ptzCatchup = steering;
-    this.catchUpPtz();
-  }
-  catchUpPtz() {
-    if (this.ptzCatchup && this.hls && !this.video.paused && !this.video.seeking) {
-      // Catch up once on opening the joystick, never seek on each movement.
-      const ranges = this.video.buffered;
-      if (!ranges.length) return;
-      const end = ranges.end(ranges.length-1);
-      const gap = this.hls.latency - this.hls.targetLatency;
-      if (!Number.isFinite(gap)) return;
-      const position = Math.min(end - .25, this.video.currentTime + gap);
-      if (gap < .12) this.ptzCatchup = false;
-      if (position > this.video.currentTime + .18 && position >= ranges.start(ranges.length-1)) {
-        this.ptzCatchup = false;
-        this.video.currentTime = position;
-      }
-    }
   }
   async setupPtz(entry, channel) {
     const token = this.token;
@@ -4742,7 +4712,7 @@ class HikAssistantPanel extends HTMLElement {
     if (this.token !== token || !this.hls || this.video.paused || this.video.seeking || document.hidden) return;
     const latency = this.hls.latency, target = this.hls.targetLatency, sync = this.hls.liveSyncPosition;
     if (!Number.isFinite(latency) || !Number.isFinite(target) || !Number.isFinite(sync)) return;
-    const estimate = this.ptzPanel?.hidden === false ? latency.toFixed(1) : Math.round(latency);
+    const estimate = (this.liveMedia?.liveDelay(this.hls, this.video) ?? latency).toFixed(2);
     this.badge.textContent = "● HLS · ~" + Math.max(0, estimate) + "s behind stream edge";
     if (latency <= Math.max(4, target + 3) || sync <= this.video.currentTime + 2 ||
         Date.now() - (this.lastLiveCorrection || 0) < 10000) return;
@@ -4879,7 +4849,7 @@ class HikAssistantPanel extends HTMLElement {
     this.video.onended = kind === "playback" && playbackEnd
       ? () => this.continuePlayback(token, playbackEnd) : () => this.endWatch();
     if (this.hls) this.hls.destroy();
-    if (!window.Hls) {
+    if (!window.Hls || (kind === "live" && !this.liveMedia)) {
       try {
         await this.warmHls();
       } catch (error) { if (this.token === token) await this.endWatch(); throw error; }
@@ -4891,7 +4861,7 @@ class HikAssistantPanel extends HTMLElement {
     }
     this.hls = new window.Hls({
       ...(kind === "live"
-        ? {lowLatencyMode: true, maxLiveSyncPlaybackRate: 1.05, backBufferLength: 10,
+        ? {lowLatencyMode: true, maxLiveSyncPlaybackRate: 1.1, backBufferLength: 10,
            liveSyncDuration: 2, maxBufferLength: 12, maxMaxBufferLength: 20}
         : {lowLatencyMode: false, startPosition: Math.max(0, offset), maxBufferLength: 30,
            maxMaxBufferLength: 60, backBufferLength: 30, maxBufferHole: 0.5}),
@@ -4909,21 +4879,7 @@ class HikAssistantPanel extends HTMLElement {
       if (!xhr.readyState) xhr.open("GET", target, true);
       xhr.setRequestHeader("Authorization", "Bearer " + auth.accessToken);
     }});
-    this.ptzCatchup = false;
-    this.livePart = 0;
-    if (kind === "live") this.hls.on(window.Hls.Events.BUFFER_APPENDED, () => {
-      if (this.ptzCatchup && this.token === token) this.catchUpPtz();
-    });
-    this.ptzBuffering = false;
-    if (kind === "live") this.hls.on(window.Hls.Events.LEVEL_LOADED, (_, data) => {
-      if (!data.details.live || !this.hls || this.token !== token) return;
-      const {partTarget, targetduration} = data.details;
-      this.livePart = partTarget || 0;
-      const target = partTarget ? this.liveLatencyTarget()
-        : Math.max(3,1.5*targetduration);
-      if (Number.isFinite(target) && this.hls.config.liveSyncDuration !== target)
-        this.hls.targetLatency = target;
-    });
+    if (kind === "live") this.liveMedia.followLiveEdge(this.hls, this.video, () => this.stopPtz?.());
     let playbackRetries = 0;
     this.hls.on(window.Hls.Events.ERROR, (_, data) => {
       if (data.fatal) {
@@ -4943,13 +4899,7 @@ class HikAssistantPanel extends HTMLElement {
     this.video.play().catch(() => {});
     if (kind === "playback" && playbackStart) this.loadTimeline().catch(() => {});
     if (kind === "live") {
-      this.video.onwaiting = () => {
-        if (!playing || this.ptzPanel.hidden || this.video.seeking || this.token !== token || this.ptzBuffering) return;
-        this.stopPtz?.();
-        this.ptzBuffering = true;
-        this.updatePtzLatency();
-      };
-      this.liveEdgeTimer = setInterval(() => this.checkLiveEdge(token), 5000);
+      this.liveEdgeTimer = setInterval(() => this.checkLiveEdge(token), 1000);
       let playing = false;
       this.video.onplaying = () => {
         playing = true;

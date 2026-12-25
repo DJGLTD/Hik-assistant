@@ -253,7 +253,7 @@ class HikAssistantCameraCard extends HTMLElement {
     }
     if (this.hls) { this.hls.destroy(); this.hls = null; }
     if (this.video) {
-      this.video.onplaying = this.video.onpause = null;
+      this.video.onplaying = this.video.onpause = this.video.onwaiting = null;
       this.video.pause();
       this.video.removeAttribute("src");
       this.video.load();
@@ -268,7 +268,7 @@ class HikAssistantCameraCard extends HTMLElement {
   showHlsStatus(latency) {
     if (!this.transport) return;
     this.transport.textContent = "● HLS" + (this.config?.show_delay !== false && Number.isFinite(latency)
-      ? " · ~" + Math.max(0, Math.round(latency)) + "s behind stream edge" : "");
+      ? " · ~" + Math.max(0, latency.toFixed(2)) + "s behind stream edge" : "");
   }
   checkLiveProgress(token, camera) {
     if (this.token !== token || !this.visible || !this.isConnected) return;
@@ -292,7 +292,7 @@ class HikAssistantCameraCard extends HTMLElement {
           }
         }
       }
-      this.showHlsStatus(latency);
+      this.showHlsStatus(this.liveMedia?.liveDelay(this.hls, video) ?? latency);
     }
     const time = video.currentTime;
     const quality = video.getVideoPlaybackQuality?.();
@@ -420,10 +420,8 @@ class HikAssistantCameraCard extends HTMLElement {
         return;
       }
       this.token = token;
-      if (!window.Hls) {
-        const {loadHls} = await import("/hik-assistant-static/media-loader.js");
-        await loadHls();
-      }
+      this.liveMedia ??= await import("/hik-assistant-static/media-loader.js");
+      await this.liveMedia.loadHls();
       if (this.liveRequest !== request || !this.visible) return;
       if (!window.Hls?.isSupported()) throw new Error("HLS unavailable");
       const fail = () => {
@@ -436,7 +434,7 @@ class HikAssistantCameraCard extends HTMLElement {
       };
       this.hls = new window.Hls({
         lowLatencyMode: true,
-        maxLiveSyncPlaybackRate: 1.05,
+        maxLiveSyncPlaybackRate: 1.1,
         // A segment count can mean very different delays on two recorders.
         liveSyncDuration: 2,
         maxBufferLength: 12,
@@ -455,14 +453,7 @@ class HikAssistantCameraCard extends HTMLElement {
         if (!xhr.readyState) xhr.open("GET", target, true);
         xhr.setRequestHeader("Authorization", "Bearer " + auth.accessToken);
       }});
-      this.hls.on(window.Hls.Events.LEVEL_LOADED, (_, data) => {
-        if (!data.details.live || !this.hls || this.token !== token) return;
-        const {partTarget, targetduration} = data.details;
-        // Full-segment playlists need more headroom than partial segments.
-        const target = partTarget ? Math.max(0.9, 2 * partTarget) : Math.max(3, 1.5 * targetduration);
-        if (Number.isFinite(target) && this.hls.config.liveSyncDuration !== target)
-          this.hls.targetLatency = target;
-      });
+      this.liveMedia.followLiveEdge(this.hls, this.video);
       this.hls.on(window.Hls.Events.ERROR, (_, data) => { if (data.fatal) fail(); });
       this.hls.on(window.Hls.Events.MANIFEST_PARSED, () => this.video.play().catch(() => {}));
       this.video.onplaying = () => {
