@@ -1640,6 +1640,10 @@ class Explorer:
             worker = stream.create_stream(self.hass, source, options={}, dynamic_stream_settings=settings)
             if recording and (transcode or audio):
                 tune_recording_worker(worker, short_lead=short_lead)
+            elif not recording:
+                from .transcode import tune_live_worker
+
+                tune_live_worker(worker)
         except BaseException:
             for resource in reversed(resources):
                 await resource.close()
@@ -2390,7 +2394,8 @@ class ExplorerView(HomeAssistantView):
                 for event in linked if not (body.get("page") or {}).get("offset") else []:
                     label = event["type"] + (" · " + event["outcome"] if event.get("outcome", "unknown") != "unknown" else "")
                     result.append({"time": event["time"], "type": label, "accessEventId": event["id"],
-                                   "source": "AK Access Control", "deviceName": event["device_name"]})
+                                   "source": "AK Access Control", "deviceName": event["device_name"],
+                                   **({"actor": event["actor"]} if event.get("actor") else {})})
                 if action == "events":
                     result = filter_indexed_events(result, body.get("eventTypeFilter", ""))
                 return web.json_response({"result": result, "accessSignature": access_signature(linked),

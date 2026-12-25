@@ -12,6 +12,27 @@ from custom_components.hik_assistant.transcode import (
 )
 
 
+def test_live_parts_preserve_global_settings_and_keyframe_window():
+    from homeassistant.components.stream.core import StreamSettings
+    from custom_components.hik_assistant.transcode import tune_live_worker
+
+    settings = StreamSettings(ll_hls=True, min_segment_duration=5.9, part_target_duration=1,
+                              hls_advance_part_limit=3, hls_part_timeout=2)
+    worker = SimpleNamespace(_stream_settings=settings)
+    tune_live_worker(worker)
+    assert settings.part_target_duration == 1
+    assert worker._stream_settings.min_segment_duration == 5.9
+    assert worker._stream_settings.part_target_duration == 0.4
+    assert worker._stream_settings.hls_advance_part_limit == 8
+    for enabled, part in ((False, 1), (True, 0.25)):
+        settings.ll_hls = enabled
+        settings.part_target_duration = part
+        worker._stream_settings = settings
+        tune_live_worker(worker)
+        assert worker._stream_settings is settings
+    tune_live_worker(SimpleNamespace())
+
+
 def test_recording_tuning_is_local_and_preserves_shorter_settings():
     from homeassistant.components.stream.core import StreamSettings
 

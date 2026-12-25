@@ -10,6 +10,21 @@ import secrets
 _LOGGER = logging.getLogger(__name__)
 
 
+def tune_live_worker(worker):
+    """Shorten LL-HLS parts locally without changing the keyframe window."""
+    settings = getattr(worker, "_stream_settings", None)
+    if not getattr(settings, "ll_hls", False):
+        return
+    # Preserve HA's full segment duration. Shorter initial segments can cause
+    # a second startup stall while a long-GOP camera prepares the next segment.
+    with suppress(AttributeError, TypeError, ValueError):
+        if settings.part_target_duration > 0.4:
+            worker._stream_settings = replace(
+                settings, part_target_duration=0.4,
+                hls_advance_part_limit=max(settings.hls_advance_part_limit, 8),
+            )
+
+
 def tune_recording_worker(worker, *, short_lead=False):
     """Reduce the first playlist wait for our MPEG-TS recording relay only."""
     # HA exposes no per-stream duration argument. Replace the worker's copy

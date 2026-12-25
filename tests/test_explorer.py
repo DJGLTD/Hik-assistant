@@ -2377,6 +2377,40 @@ async def test_plate_mark_records_uncertain_or_conflicting_writes(monkeypatch, e
     assert hass.bus.async_fire.call_count == (1 if status == 502 else 0)
 
 
+async def test_linked_actor_requires_camera_playback_permission():
+    import json
+    from custom_components.hik_assistant.access_events import normalize_event
+
+    event = normalize_event({"_key": "row", "_t": 1700000000, "_device_id": "gate",
+                             "UserName": "Alex Example", "PIN": "secret", "Type": "DTMF"})
+    device = SimpleNamespace(get_camera_by_id=lambda channel: SimpleNamespace(id=2))
+    config = SimpleNamespace(entry_id="nvr", domain="hik_assistant", runtime_data=device)
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda key: config))
+    permissions = ["live"]
+    policy = {"users": {"viewer": {"nvr:2": {"remote": permissions}}}}
+    history = Mock(return_value=[event])
+    ex = SimpleNamespace(hass=hass, data={"policy": policy, "access_links": []}, audit=Mock(),
+                         access_frames=SimpleNamespace(linked_history=history))
+
+    class Request(dict):
+        remote = "203.0.113.1"
+
+        async def json(self):
+            return {"action": "access_events", "entry": "nvr", "channel": 2,
+                    "start": "2023-11-14T22:00:00Z", "end": "2023-11-14T23:00:00Z"}
+
+    request = Request({explorer.KEY_HASS_USER: SimpleNamespace(id="viewer", is_admin=False)})
+    view = explorer.ExplorerView(ex)
+    with pytest.raises(explorer.web.HTTPForbidden):
+        await view.post(request)
+    history.assert_not_called()
+    permissions.append("playback")
+    response = await view.post(request)
+    assert json.loads(response.text)["result"][0]["actor"] == "Alex Example"
+    assert "secret" not in response.text
+    assert "Alex Example" not in str(ex.audit.call_args)
+
+
 async def test_native_live_requires_camera_permission_and_tracks_session(monkeypatch):
     camera = SimpleNamespace(id=2, streams=[SimpleNamespace(id=201)])
     device = SimpleNamespace(get_camera_by_id=lambda channel: camera,

@@ -74,6 +74,8 @@ When [AK Access Control](https://github.com/DJGLTD/AK_Access_ctrl) is configured
 
 Linked events appear in the camera's event history and as orange markers and a browsable list on its recording timeline. Select an event to review its recording. The integration attempts to save a recorded JPEG for new linked events after the NVR indexes them. Images appear in the list when available. Older events can be retrieved on demand while their recordings remain available. A missing recording, unsupported playback or unavailable FFmpeg can prevent image retrieval. The recorder may return a nearby keyframe.
 
+Viewers with camera playback permission can see the operator when Akuvox supplies a display name on that event. Paired names follow the linked event retention period. The integration skips numeric identifiers and credential values. It never infers an operator from a nearby call or another event. Existing rows can gain names while the source history is still available.
+
 New paired access events are checked every five seconds independently of background image backfill. AK call and non-key access signals also trigger an immediate history refresh, with short retries for events still being recorded. Other event types continue to use the periodic check. Slow recorder exports therefore do not delay forwarding new events to the presence notification workflow.
 
 Hik Assistant retains up to 5,000 paired event summaries for 30 days, including across Home Assistant restarts. Removing a link immediately hides its events from that camera. Recorded images have a separate bounded cache.
@@ -99,7 +101,7 @@ show_status: false
 
 Under **Appearance**, switch off **Show title** to remove the entire footer or enter a custom title. Clear the title field to use the camera name alone. Switch off **Show stream badge** for unobstructed video, or disable just **Show HLS delay estimate** (`show_delay: false`). These options default to on. With restricted cameras, select the recorder and camera in the visual editor instead of supplying an entity ID.
 
-The HLS estimate measures the player's distance from the latest stream data. It excludes any delay before the recorder delivers video. The panel and cards target two low-latency HLS parts with a 0.9 second minimum, typically two seconds with one-second parts. Longer parts, full segments and buffering can increase this delay. The cards play independently.
+The HLS estimate measures the player's distance from the latest stream data. It excludes any delay before the recorder delivers video. The panel and cards target two low-latency HLS parts with a 0.9 second minimum, using 400 ms parts on supported Hik Assistant live workers. The full segment window stays unchanged for long keyframe intervals. Longer parts, full segments and buffering can increase this delay. The cards play independently.
 
 Add `mode: preview` for an hourly still image. Live video is the default. Automatic quality prefers the enabled substream for smoother playback. HEVC sources are converted to H.264 for browser playback. Set `quality: main` to use the main stream. Each visible live card uses a stream.
 
