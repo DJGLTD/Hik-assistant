@@ -1177,6 +1177,21 @@ test("PTZ joystick sends bounded moves, recentres and keeps presets", async ({pa
   await expect(pad).toBeHidden();
 });
 
+async function panZoomed(page, surface) {
+  const session = await page.context().newCDPSession(page);
+  const box = await surface.boundingBox();
+  const media = surface.locator("video").first();
+  const before = await media.boundingBox();
+  try {
+    for (const [type,x,y] of [["touchStart",.45,.65],["touchMove",.52,.59],["touchMove",.62,.5]]) {
+      await session.send("Input.dispatchTouchEvent",{type,touchPoints:[{x:box.x+box.width*x,y:box.y+box.height*y}]});
+    }
+    await session.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+    await expect.poll(async () => (await media.boundingBox()).x-before.x).toBeGreaterThan(box.width*.12);
+    expect((await media.boundingBox()).y-before.y).toBeLessThan(-box.height*.1);
+  } finally { await session.detach(); }
+}
+
 async function pinchVideo(page, surface, from, to) {
   const session = await page.context().newCDPSession(page);
   const box = await surface.boundingBox();
@@ -1214,11 +1229,14 @@ test("direct pinch keeps video playing and restores camera swiping", async ({pag
   };
   await drag();
   expect(await stage.evaluate(el => parseFloat(el.style.getPropertyValue("--zx"))/el.clientWidth)).toBeCloseTo(-.7,1);
+  await panZoomed(page,stage);
+  if (process.env.CAPTURE_PAN === "1") await stage.screenshot({path:"docs/ui/screenshots/pan-"+info.project.name+".png"});
   await pinchVideo(page,stage,.25,.1);
   await expect(stage).not.toHaveClass(/zooming/);
   await panel.evaluate(p => p.enterImmersive(p.viewer, false));
   await pinchVideo(page,stage,.08,.2);
   await expect(stage.locator(".media-state")).toContainText("2.5×");
+  await panZoomed(page,stage);
   await pinchVideo(page,stage,.25,.06);
   await expect(stage).not.toHaveClass(/zooming/);
   await panel.evaluate(p => p.exitImmersive());
@@ -1839,6 +1857,7 @@ test("dashboard card display options preserve simultaneous live streams", async 
   await frame.click({trial:true});
   await pinchVideo(page, frame, .1, .23);
   await expect(frame).toHaveClass(/zoomed/);
+  await panZoomed(page,frame);
   await expect(cards.last().locator(".frame")).not.toHaveClass(/zoomed/);
   await pinchVideo(page, frame, .25, .08);
   await expect(frame).not.toHaveClass(/zoomed/);
@@ -1869,6 +1888,7 @@ test("multi-camera layout and selection", async ({page}, info) => {
   await frame.scrollIntoViewIfNeeded();
   await pinchVideo(page, frame, .1, .2);
   await expect(frame).toHaveClass(/zoomed/);
+  await panZoomed(page,frame);
   await expect(tiles.first().locator(".frame")).not.toHaveClass(/zoomed/);
   await frame.click();
   await expect(frame).not.toHaveClass(/zoomed/);

@@ -1,5 +1,11 @@
 # Hik Assist interface
 
+## Pan after pinch - 3.3.4
+
+After pinching, drag with one finger to reposition the video. Lift and drag again to continue. A mouse or pen drag also pans zoomed footage. Dragging stays inside the frame and does not send any physical PTZ commands. Pinch back to 1x for camera swipes, tap a zoomed card to reset, or use the viewer reset button.
+
+The Playwright tests check the rendered video position in both axes, stream continuity, grid isolation and normal swipes after reset. Set `CAPTURE_PAN=1` for synthetic [desktop](screenshots/pan-desktop.png), [tablet](screenshots/pan-tablet.png) and [mobile](screenshots/pan-mobile.png) captures. Physical companion app validation remains outstanding.
+
 ## Live latency - 3.3.3
 
 WebRTC remains the first choice. Local ICE candidates no longer block processing of the answer. The receiver checks for persistent stalls or excessive jitter buffer delay every two seconds.

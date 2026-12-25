@@ -56,7 +56,9 @@ class HikAssistantCameraCard extends HTMLElement {
         .frame { touch-action:pan-y; overflow:hidden; position:relative; aspect-ratio:16/9; display:grid; place-items:center; background:#18212a }
         img,video { width:100%; height:100%; position:absolute; inset:0; object-fit:cover }
         ha-camera-stream, hik-assistant-realtime { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
-        .frame.zoomed { touch-action:none }
+        .frame.zoomed { touch-action:none; cursor:grab; user-select:none; -webkit-user-select:none }
+        .frame.zoomed:active { cursor:grabbing }
+        .frame.zoomed > :is(img,video) { pointer-events:none }
         .frame.zoomed > :is(img,video,ha-camera-stream,hik-assistant-realtime) {
           transform-origin:0 0; transform:translate(var(--zx),var(--zy)) scale(var(--zoom)) }
         .transport { position:absolute; top:8px; left:8px; z-index:2; background:#111c;
@@ -91,7 +93,7 @@ class HikAssistantCameraCard extends HTMLElement {
       frame.classList.remove("zoomed");
       this.cancelVideoGesture?.();
     };
-    import("/hik-assistant-static/video-touch.js").then(({bindVideoTouch}) => {
+    import("/hik-assistant-static/video-touch.js?v=334").then(({bindVideoTouch}) => {
       this.cancelVideoGesture = bindVideoTouch(frame, () => scale > 1, (factor, cx, cy, dx, dy) => {
         const next = Math.min(8, Math.max(1, scale * factor));
         x = Math.min(0, Math.max(frame.clientWidth*(1-next), cx+(x-cx)*next/scale+dx));
