@@ -2519,6 +2519,11 @@ class ExplorerView(HomeAssistantView):
                     start = max(start, parse_time(segment["startTime"]))
                     end = min(end, parse_time(segment["endTime"]))
                     playback_from = playback_start(start, end, body.get("eventTime"))
+                    # The recorder accepts whole seconds. Avoid waiting for a second of
+                    # pre-roll before decoding the selected instant on interactive seeks.
+                    interactive = body.get("lowLatency") is True and bool(body.get("eventTime"))
+                    if interactive:
+                        playback_from = max(start, parse_time(body["eventTime"]).replace(microsecond=0))
                     source, relay = await device.async_playback_source(safe_rtsp(device, uri, playback_from, end), channel)
                     # Recorder search metadata can report a different codec from the RTSP track.
                     convert = bool(body.get("compatible"))
@@ -2526,12 +2531,15 @@ class ExplorerView(HomeAssistantView):
                     # The relay maps audio optionally, so silent recordings still work.
                     offset = (parse_time(body["eventTime"]) - playback_from).total_seconds() if body.get("eventTime") else 0
                     worker = await ex.play(source, relay, transcode=convert, audio=True,
-                                           recording=True, short_lead=0 < offset <= 1)
+                                           recording=True, short_lead=interactive or 0 < offset <= 1)
                     media = f"{playback_from.isoformat()} – {end.isoformat()}"
                     token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"),
                                      media, playback_range=(playback_from, end), address=policy_address(request),
                                      position=parse_time(body["eventTime"]) if body.get("eventTime") else playback_from)
+                    if interactive and getattr(getattr(worker, "_stream_settings", None), "ll_hls", False):
+                        ex.active[token]["early_parts"] = True
                     return web.json_response({"url": ex.stream_url(token), "token": token,
+                                              "earlyParts": ex.active[token].get("early_parts", False),
                                               "playbackStart": playback_from.isoformat(),
                                               "playbackEnd": end.isoformat(),
                                               "offset": max(0, offset)})
@@ -2926,7 +2934,28 @@ class ExplorerStreamView(HomeAssistantView):
             raise web.HTTPNotFound()
         session["seen"] = monotonic()
         await session["worker"].start()
+        # Let interactive recordings consume the same authenticated fMP4 parts
+        # before the master playlist has a complete keyframe interval.
+        track = None
+        if session.get("early_parts") and (resource == "init.mp4" or part):
+            track = session["worker"].add_provider("hls")
+            if resource == "init.mp4" and not track.sequences:
+                await track.recv()
         response = await view.handle(request, session["worker"], sequence, part)
+        if track is not None and response.status == 200:
+            if resource == "init.mp4":
+                first = next(iter(track.get_segments()), None)
+                if first and first.sequence == 0:
+                    with suppress(Exception):
+                        codecs = hls.get_codec_string(first.init)
+                        response.headers["Content-Type"] = f'video/mp4; codecs="{codecs}"'
+                        response.headers["Link"] = '<segment/0.0.m4s>; rel="next"'
+            elif segment := track.get_segment(int(sequence)):
+                index = int(part) + 1
+                number = segment.sequence
+                if segment.complete and index == len(segment.parts):
+                    number, index = number + 1, 0
+                response.headers["Link"] = f'<{number}.{index}.m4s>; rel="next"'
         if (session["kind"] == "live" and resource == "playlist.m3u8"
                 and response.status == 200 and not session.get("native")):
             response = web.Response(

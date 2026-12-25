@@ -1192,6 +1192,47 @@ async function panZoomed(page, surface) {
   } finally { await session.detach(); }
 }
 
+test("recording starts from authenticated parts and falls back on incompatible media", async ({page}, info) => {
+  await openPanel(page);
+  const bytes = require("node:fs").readFileSync(path.join(__dirname,"generated/parts.mp4"));
+  const split = bytes.indexOf("moof") - 4;
+  expect(split).toBeGreaterThan(0);
+  const panel = page.locator("hik-assistant-panel");
+  const root = "/api/hik_assistant/stream/recorded/";
+  let fallback = 0, authenticated = false, supported = true;
+  await page.route("**"+root+"**",async route => {
+    const name = new URL(route.request().url()).pathname.slice(root.length);
+    if (name === "init.mp4") return route.fulfill({body:bytes.subarray(0,split),
+      headers:{"Content-Type":supported ? 'video/mp4; codecs="avc1.42c01e"' : "video/mp4",
+        Link:'<segment/0.0.m4s>; rel="next"'}});
+    if (name === "segment/0.0.m4s") {
+      authenticated = !!(await route.request().headerValue("authorization"));
+      return route.fulfill({body:bytes.subarray(split),headers:{Link:'<0.1.m4s>; rel="next"'}});
+    }
+    if (name === "segment/0.1.m4s") return;
+    if (name === "master_playlist.m3u8") {
+      fallback++;
+      const playlist = await route.fetch({url:new URL("/api/hik_assistant/stream/play.m3u8",page.url()).href});
+      return route.fulfill({response:playlist,body:(await playlist.text()).replaceAll("segment","../segment")});
+    }
+    return route.abort();
+  });
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  const play = token => panel.evaluate((p,token) => p.watch({token,earlyParts:true,offset:.3,
+    playbackStart:new Date(Date.now()-60000).toISOString(),
+    url:"/api/hik_assistant/stream/recorded/master_playlist.m3u8"},"playback"),token);
+  await play("first");
+  await expect.poll(()=>panel.evaluate(p=>p.playbackBufferToken==="first" && p.video.currentTime>.5)).toBe(true);
+  expect(authenticated).toBe(true);
+  expect(fallback).toBe(0);
+  if (process.env.CAPTURE_EARLY) await panel.locator(".stage").screenshot({path:"docs/ui/screenshots/early-"+info.project.name+".png"});
+  supported = false;
+  await play("second");
+  await expect.poll(()=>panel.evaluate(p=>p.playbackBufferToken==="second" && p.video.currentTime>.5)).toBe(true);
+  expect(fallback).toBe(1);
+  await panel.evaluate(p=>p.endWatch());
+});
+
 async function pinchVideo(page, surface, from, to) {
   const session = await page.context().newCDPSession(page);
   const box = await surface.boundingBox();

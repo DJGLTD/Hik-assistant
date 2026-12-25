@@ -1,5 +1,15 @@
 # Hik Assist interface
 
+## Interactive recording startup - 3.3.5
+
+Timeline release and event selection start immediately. Repeated keyboard and skip actions still coalesce for 250 ms. Interactive recording requests start at the selected whole second and seek to the fractional offset. Browsers with compatible Media Source support append authenticated fragmented MP4 parts as they arrive. The player falls back to the existing HLS URL on missing codec information, part errors or timeouts. Playback speed and the recording clock stay independent of live catch-up.
+
+Supported LL-HLS live workers request ~133 ms parts. The shared target is 1.65 parts with a 300 ms floor and extra headroom after stalls. This increases HTTP requests per stream. Compare camera clocks on the actual network and check CPU load and stalls with the full grid open. No guaranteed maximum latency.
+
+The isolated Home Assistant test checks authenticated part delivery, advancing playback and HLS fallback. Set `CAPTURE_EARLY=1` for [desktop](screenshots/early-desktop.png), [tablet](screenshots/early-tablet.png) and [mobile](screenshots/early-mobile.png) captures. Recorder search, RTSP negotiation, physical iOS and remote access need hardware validation.
+
+In an isolated local run two Chromium viewers used synthetic 640x360 H.264/AAC feeds at 15 and 25 fps through Home Assistant stream workers. Sampling twice per second for 60 seconds after playback began gave 240 stream-edge readings ranging from 238 to 478 ms (median 359 ms) and no non-seeking waits. From event click or pointer release to the second presented recording frame, four measurements ranged from 590 to 710 ms using a 650 ms start offset. The test used synthetic search responses and MPEG-TS input. It excluded camera capture, recorder searches, RTSP and physical mobile networks. These are sample results, not latency guarantees.
+
 ## Pan after pinch - 3.3.4
 
 After pinching, drag with one finger to reposition the video. Lift and drag again to continue. A mouse or pen drag also pans zoomed footage. Dragging stays inside the frame and does not send any physical PTZ commands. Pinch back to 1x for camera swipes, tap a zoomed card to reset, or use the viewer reset button.

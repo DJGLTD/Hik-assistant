@@ -37,7 +37,7 @@ class HikAssistantPanel extends HTMLElement {
       action, entry: this.entry?.value, channel: Number(this.channel?.value), purpose: this.purpose?.value || "",
       compatible: action === "live" ? (this.compatible?.checked ? true : "auto") :
         (this.compatible?.checked || this.playbackNeedsCompatibility || false),
-      ...(action === "live" ? {lowLatency:true} : {}), ...extra
+      ...(action === "live" || action === "play" ? {lowLatency:true} : {}), ...extra
       })
     });
     const data = await response.json().catch(() => ({}));
@@ -2075,14 +2075,14 @@ class HikAssistantPanel extends HTMLElement {
       marker.style.setProperty("--event-color", colors[event.category]);
       marker.title = `${event.type} · ${new Date(event.time).toLocaleString()}${count > 1 ? ` · ${count} events` : ""}`;
       marker.setAttribute("aria-label", marker.title);
-      marker.onclick = e => { if (e.detail === 0) this.shiftTimeline(t - Number(this.timelineSlider.value)); };
+      marker.onclick = e => { if (e.detail === 0) this.shiftTimeline(t - Number(this.timelineSlider.value), 0); };
     }
     this.updateTimelineLabel();
   }
-  shiftTimeline(delta) {
+  shiftTimeline(delta, delay = 250) {
     this.timelineSlider.value = Math.max(0, Math.min(86399, Number(this.timelineSlider.value) + delta));
     this.renderTimeline();
-    this.scheduleTimelineSeek();
+    this.scheduleTimelineSeek(delay);
   }
   updatePlaybackControls() {
     if (!this.timelinePlayButton) return;
@@ -2109,7 +2109,7 @@ class HikAssistantPanel extends HTMLElement {
     }
     this.updatePlaybackControls();
   }
-  scheduleTimelineSeek() {
+  scheduleTimelineSeek(delay = 250) {
     clearTimeout(this.timelineSeekTimer);
     const generation = this.timelineSeekGeneration = (this.timelineSeekGeneration || 0) + 1;
     this.timelineSeeking = true;
@@ -2119,7 +2119,7 @@ class HikAssistantPanel extends HTMLElement {
           if (generation === this.timelineSeekGeneration) this.timelineSeeking = false;
         });
       else this.timelineSeeking = false;
-    }, 250);
+    }, delay);
   }
   cancelTimelineSeek() {
     clearTimeout(this.timelineSeekTimer);
@@ -2183,8 +2183,8 @@ class HikAssistantPanel extends HTMLElement {
         flush();
         this.timelineLayerCache = null;
         this.renderTimeline();
-        if (moved && !pinched) this.scheduleTimelineSeek();
-        else if (!pinched && markerTime !== null) this.shiftTimeline(markerTime - Number(this.timelineSlider.value));
+        if (moved && !pinched) this.scheduleTimelineSeek(0);
+        else if (!pinched && markerTime !== null) this.shiftTimeline(markerTime - Number(this.timelineSlider.value), 0);
       }
       distance = separation();
     };
@@ -3776,7 +3776,7 @@ class HikAssistantPanel extends HTMLElement {
       this.entry.value === entry && Number(this.channel.value) === Number(channel);
     if (!current()) return;
     if (!this.timelinePanel.hidden && await this.seekBuffered(moment.getTime(), entry, Number(channel), generation)) return;
-    // Keep the selected event inside the first two-second HLS segment.
+    // Include one second in the search window for recordings straddling the event.
     const range = {start:new Date(moment.getTime() - 1000).toISOString(),
       end:new Date(moment.getTime() + 45000).toISOString()};
     // The play endpoint already searches all pages and clamps to the matching recording.
@@ -4770,7 +4770,7 @@ class HikAssistantPanel extends HTMLElement {
       if (this.continuingPlayback === token) this.continuingPlayback = null;
     }
   }
-  async watch({url, token, playbackStart, playbackEnd, offset = 0}, kind = "live", {preview, eventTime} = {}) {
+  async watch({url, token, playbackStart, playbackEnd, offset = 0, earlyParts = false}, kind = "live", {preview, eventTime} = {}) {
     await this.endWatch();
     if (kind === "playback" && this.stagePreview) this.stagePreview.hidden = true;
     this.showViewer(kind);
@@ -4850,7 +4850,7 @@ class HikAssistantPanel extends HTMLElement {
     this.video.onended = kind === "playback" && playbackEnd
       ? () => this.continuePlayback(token, playbackEnd) : () => this.endWatch();
     if (this.hls) this.hls.destroy();
-    if (!window.Hls || (kind === "live" && !this.liveMedia)) {
+    if (!window.Hls || ((kind === "live" || earlyParts) && !this.liveMedia)) {
       try {
         await this.warmHls();
       } catch (error) { if (this.token === token) await this.endWatch(); throw error; }
@@ -4860,6 +4860,16 @@ class HikAssistantPanel extends HTMLElement {
       await this.endWatch();
       throw new Error("This browser does not support authenticated HLS playback.");
     }
+    if (kind === "playback" && earlyParts && (window.MediaSource || window.ManagedMediaSource) && this.liveMedia?.playParts) {
+      this.hls = this.liveMedia.playParts(this._hass, this.video, url, offset, position => {
+        if (this.token !== token) return;
+        this.hls.destroy();
+        this.startHls(url, token, kind, position);
+      });
+    } else this.startHls(url, token, kind, offset);
+    if (kind === "playback" && playbackStart) this.loadTimeline().catch(() => {});
+  }
+  startHls(url, token, kind, offset) {
     this.hls = new window.Hls({
       ...(kind === "live"
         ? {lowLatencyMode: true, maxLiveSyncPlaybackRate: 1.1, backBufferLength: 10,
@@ -4883,6 +4893,7 @@ class HikAssistantPanel extends HTMLElement {
     if (kind === "live") this.liveMedia.followLiveEdge(this.hls, this.video, () => this.stopPtz?.());
     let playbackRetries = 0;
     this.hls.on(window.Hls.Events.ERROR, (_, data) => {
+      if (this.token !== token) return;
       if (data.fatal) {
         if (kind === "live") { this.recoverLive(token); return; }
         if (this.token === token && playbackRetries++ < 2) {
@@ -4898,7 +4909,6 @@ class HikAssistantPanel extends HTMLElement {
     this.hls.loadSource(url);
     this.hls.attachMedia(this.video);
     this.video.play().catch(() => {});
-    if (kind === "playback" && playbackStart) this.loadTimeline().catch(() => {});
     if (kind === "live") {
       this.liveEdgeTimer = setInterval(() => this.checkLiveEdge(token), 1000);
       let playing = false;

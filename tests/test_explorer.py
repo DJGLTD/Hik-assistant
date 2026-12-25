@@ -1932,6 +1932,42 @@ async def test_stream_proxy_rejects_other_users_and_revoked_networks():
         await view.get(Request({KEY_HASS_USER: owner}), "token", "master_playlist.m3u8")
 
 
+async def test_early_recording_links_follow_parts_and_roll_over(monkeypatch):
+    from aiohttp import web
+    from homeassistant.components.http.const import KEY_HASS_USER
+    from homeassistant.components.stream import hls
+
+    owner = SimpleNamespace(id="alice", is_admin=True)
+    first = SimpleNamespace(sequence=0, init=b"init", parts=[1, 2], complete=True)
+    track = SimpleNamespace(sequences=[], recv=AsyncMock(), get_segments=lambda: [first],
+                            get_segment=lambda seq: first)
+    worker = SimpleNamespace(start=AsyncMock(), add_provider=lambda kind: track)
+    session = dict(user=owner, entry="rec", channel=1, kind="playback", worker=worker, early_parts=True)
+    view = explorer.ExplorerStreamView(SimpleNamespace(prune=lambda: None,
+        active={"token": session}, data={"policy": {}}))
+
+    class Request(dict):
+        remote = "192.0.2.1"
+
+    class Resource:
+        async def handle(self, *args):
+            return web.Response(body=b"synthetic")
+
+    monkeypatch.setattr(hls, "HlsInitView", Resource)
+    monkeypatch.setattr(hls, "HlsPartView", Resource)
+    monkeypatch.setattr(hls, "get_codec_string", lambda raw: "avc1.42c016")
+    request = Request({KEY_HASS_USER: owner})
+    init = await view.get(request, "token", "init.mp4")
+    track.recv.assert_awaited_once()
+    assert init.headers["Content-Type"] == 'video/mp4; codecs="avc1.42c016"'
+    assert init.headers["Link"] == '<segment/0.0.m4s>; rel="next"'
+    for part, following in [("0.0", "0.1"), ("0.1", "1.0")]:
+        response = await view.get(request, "token", f"segment/{part}.m4s")
+        assert response.headers["Link"] == f'<{following}.m4s>; rel="next"'
+    session["early_parts"] = False
+    assert "Link" not in (await view.get(request, "token", "init.mp4")).headers
+
+
 async def test_stream_proxy_serves_only_known_resources(monkeypatch):
     from aiohttp import web
     from homeassistant.components.http.const import KEY_HASS_USER

@@ -18,10 +18,10 @@ def tune_live_worker(worker):
     # Preserve HA's full segment duration. Shorter initial segments can cause
     # a second startup stall while a long-GOP camera prepares the next segment.
     with suppress(AttributeError, TypeError, ValueError):
-        if settings.part_target_duration > 0.2:
+        if settings.part_target_duration > 2 / 15:
             worker._stream_settings = replace(
-                settings, part_target_duration=0.2,
-                hls_advance_part_limit=max(settings.hls_advance_part_limit, 15),
+                settings, part_target_duration=2 / 15,
+                hls_advance_part_limit=max(settings.hls_advance_part_limit, 23),
             )
 
 
@@ -34,7 +34,7 @@ def tune_recording_worker(worker, *, short_lead=False):
         with suppress(AttributeError, TypeError, ValueError):
             # Keep the requested offset inside the first complete segment.
             # HA allows 100ms tolerance for keyframe alignment.
-            part = min(settings.part_target_duration, 0.5) if short_lead else settings.part_target_duration
+            part = min(settings.part_target_duration, 0.4) if short_lead else settings.part_target_duration
             target = max(2.0 if short_lead else 3.0, 3 * part) - 0.1
             if settings.min_segment_duration > target:
                 worker._stream_settings = replace(
@@ -44,7 +44,7 @@ def tune_recording_worker(worker, *, short_lead=False):
     options = getattr(worker, "pyav_options", None)
     if isinstance(options, dict):
         # Our relay emits MPEG-TS with optional AAC, so avoid a long probe.
-        worker.pyav_options = {"analyzeduration": "700000", **options}
+        worker.pyav_options = {"analyzeduration": "350000", **options}
 
 
 def needs_h264(codec):
@@ -124,7 +124,7 @@ class TranscodeRelay:
             process = await asyncio.create_subprocess_exec(
                 self.binary, "-nostdin", "-loglevel", "error", "-threads", "2",
                 "-rtsp_transport", "tcp",
-                *(("-analyzeduration", "700000") if self.recording else ()),
+                *(("-analyzeduration", "350000") if self.recording else ()),
                 "-i", self.source,
                 *output, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )

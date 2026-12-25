@@ -16,6 +16,8 @@ cp "$config/media/live.m3u8" "$config/media/play.m3u8"
 "$ffmpeg" -hide_banner -loglevel error -loop 1 -i "$config/media/scene.jpg" \
   -vf "zoompan=z='1.0+0.0005*on':d=1:s=640x360:fps=15" -t 3 \
   -c:v libx264 -preset ultrafast -pix_fmt yuv420p -movflags +faststart "$config/media/clip.mp4"
+"$ffmpeg" -y -hide_banner -loglevel error -i "$config/media/clip.mp4" -c copy \
+  -movflags +frag_keyframe+empty_moov+default_base_moof "$repo/tests/ui/generated/parts.mp4"
 cat > "$config/configuration.yaml" <<'YAML'
 frontend:
 recorder:
