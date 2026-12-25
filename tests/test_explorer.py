@@ -1850,6 +1850,52 @@ async def test_live_snapshots_are_fresh_and_shared(monkeypatch):
     assert fetch.await_count == 2
 
 
+async def test_joystick_stop_expiry_stale_requests_and_session_ownership():
+    device = SimpleNamespace(request=AsyncMock(return_value="<ok/>"))
+    user = SimpleNamespace(id="viewer")
+    lock = asyncio.Lock()
+    session = {"user": user, "entry": "nvr", "channel": 1, "kind": "live"}
+    ex = SimpleNamespace(active={"live": session}, audit=Mock(), ptz_drives={},
+                         hass=SimpleNamespace(async_create_task=asyncio.create_task))
+
+    async def send(seq, pan, tilt, begin=False, viewer=user):
+        await explorer.drive_ptz(ex, device, "nvr", 1, viewer, {
+            "token": "live", "sequence": seq, "pan": pan, "tilt": tilt, "begin": begin}, lock)
+
+    with pytest.raises(explorer.web.HTTPForbidden):
+        await send(1, 5, 12, True, SimpleNamespace(id="another"))
+    with pytest.raises(ValueError):
+        await send(1, 41, 0, True)
+    await send(1, 5, 12, True)
+    await asyncio.sleep(0)
+    await send(2, 5, 12)
+    assert device.request.await_count == 1
+    assert "<pan>5</pan>" in device.request.call_args.kwargs["data"]
+    assert "<tilt>12</tilt>" in device.request.call_args.kwargs["data"]
+    await send(3, -35, 0)
+    await asyncio.sleep(0)
+    assert "<pan>-35</pan>" in device.request.call_args.kwargs["data"]
+    await send(5, 0, 0)
+    assert "<pan>0</pan>" in device.request.call_args.kwargs["data"]
+    assert not lock.locked()
+    await send(4, 15, 0, True)
+    assert device.request.await_count == 3
+    await send(6, -15, 0, True)
+    task = ex.ptz_drives["nvr", 1].task
+    await asyncio.wait_for(asyncio.shield(task), 1)
+    assert "<pan>0</pan>" in device.request.call_args.kwargs["data"]
+    assert device.request.await_count == 5
+    with pytest.raises(explorer.web.HTTPConflict):
+        await send(7, 20, 0)
+
+    device.request.side_effect = [ValueError("failed move"), TimeoutError(), "<ok/>"]
+    await send(8, 15, 0, True)
+    await ex.ptz_drives["nvr", 1].task
+    assert device.request.await_count == 8
+    assert all("<pan>0</pan>" in call.kwargs["data"] for call in device.request.call_args_list[-2:])
+    assert not lock.locked()
+
+
 async def test_ptz_stops_after_failed_command():
     device = SimpleNamespace(request=AsyncMock(side_effect=[ValueError("failed"),
         '<ResponseStatus><statusCode>1</statusCode></ResponseStatus>']))

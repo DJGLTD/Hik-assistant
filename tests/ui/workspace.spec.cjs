@@ -1123,7 +1123,7 @@ test("PTZ joystick sends bounded moves, recentres and keeps presets", async ({pa
     const body = route.request().postDataJSON();
     if (body.action === "ptz_status") return route.fulfill({json:{supported:true,presets:[{id:3,name:"Entrance"}]}});
     if (["ptz","ptz_preset"].includes(body.action)) {
-      moves.push(body.direction || body.preset);
+      moves.push(body.direction === "joystick" ? [body.pan,body.tilt] : body.direction || body.preset);
       return route.fulfill({json:{ok:true}});
     }
     return route.continue();
@@ -1145,23 +1145,31 @@ test("PTZ joystick sends bounded moves, recentres and keeps presets", async ({pa
   await touch("touchMove",3,1);
   expect(moves).toHaveLength(0);
   await touch("touchMove",45,0);
-  await expect.poll(() => moves[0]).toBe("right");
+  await expect.poll(() => moves[0]?.[0]).toBeGreaterThan(0);
+  expect(moves[0][1]).toBe(0);
+  await touch("touchMove",15,15);
+  await expect.poll(() => moves.at(-1)?.[1]).toBeLessThan(0);
+  expect(moves.at(-1)[0]).toBeGreaterThan(0);
+  expect(moves.at(-1)[0]).toBeLessThan(moves[0][0]);
   if (process.env.CAPTURE_PTZ === "1")
     await panel.locator(".ptz-panel").screenshot({path:"docs/ui/screenshots/joystick-"+info.project.name+".png"});
   await touch("touchMove",0,-48);
-  await expect.poll(() => moves.at(-1)).toBe("up");
+  await expect.poll(() => moves.at(-1)?.[1]).toBeGreaterThan(0);
+  expect(moves.at(-1)[0]).toBe(0);
   await touch("touchEnd");
   await expect(pad).not.toHaveClass(/dragging/);
   await page.waitForTimeout(520);
+  expect(moves.at(-1)).toEqual([0,0]);
   const count = moves.length;
   await touch("touchStart");
   await touch("touchMove",-42,0);
   await touch("touchCancel");
   await page.waitForTimeout(550);
-  expect(moves.slice(count)).toEqual(["left"]);
+  expect(moves[count][0]).toBeLessThan(0);
+  expect(moves.at(-1)).toEqual([0,0]);
   await cdp.detach();
   await pad.press("ArrowDown");
-  await expect.poll(() => moves.at(-1)).toBe("down");
+  await expect.poll(() => moves.some(v => v[0] === 0 && v[1] < 0)).toBe(true);
   await page.waitForTimeout(480);
   await panel.getByRole("button",{name:"Go to preset"}).click();
   await expect.poll(() => moves.at(-1)).toBe(3);

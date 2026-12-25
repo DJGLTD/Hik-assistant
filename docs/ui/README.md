@@ -1,8 +1,8 @@
 # Hik Assist interface
 
-## PTZ joystick · 3.3.1
+## PTZ joystick · 3.3.2
 
-Drag from the centre or hold an arrow key. The joystick repeats one bounded command at a time in the dominant direction. Release, cancellation, focus loss and leaving the viewer cancel repeats. The existing recorder API finishes the current pulse before stopping. The central dead zone prevents accidental taps. Optical zoom and presets remain separate.
+Drag from the centre or hold an arrow key. Drag distance sets speed and both axes can move together. Release, cancellation, focus loss and leaving the viewer request a stop immediately. Ordered commands belong to one live session. The server expires movement after 400 ms without a renewal. A stop waits behind any in-flight recorder command (one second timeout) and retries once on failure. A disconnected recorder cannot be guaranteed to stop. The central dead zone prevents accidental taps. Optical zoom and presets remain separate.
 
 On LL-HLS the viewer targets 1.5 parts with a 600 ms minimum and attempts one buffered catch-up. Waiting for video restores the normal target for the session. This measures distance from the stream edge only. The fixture intercepts PTZ actions. Physical motion and companion app validation remain outstanding.
 

@@ -2302,33 +2302,52 @@ class HikAssistantPanel extends HTMLElement {
     });
     const ball = this.el("div", undefined, pad);
     ball.className = "ptz-ball";
-    const hint = "Drag to move · Release to centre";
+    const hint = "Drag further for speed · Release to stop";
     this.ptzFeedback.textContent = hint;
-    let pointer = null, key = null, direction, pending = false, disposed = false;
+    let pointer = null, key = null, pending = false, disposed = false;
+    let velocity, timer, driving = false, previous, lastSent = 0;
     const allowed = () => !disposed && this.isConnected && !document.hidden && !this.viewer.hidden &&
       this.viewerKind === "live" && this.token === token && !this.activeVideo()?.paused && !this.ptzPanel.hidden && this.timelinePanel.hidden &&
       this.entry.value === entry && Number(this.channel.value) === channel;
+    const command = (pan, tilt, begin = false) => {
+      this.ptzSequence = (this.ptzSequence || 0) + 1;
+      return this.api("ptz", {entry,channel,token,direction:"joystick",pan,tilt,begin,sequence:this.ptzSequence});
+    };
+    const release = () => {
+      clearTimeout(timer);
+      velocity = previous = null;
+      if (!driving) return;
+      driving = false;
+      // A stop must never wait behind an unacknowledged movement request.
+      command(0,0).catch(() => {
+        if (!disposed) this.ptzFeedback.textContent = "Stop not confirmed. Check the camera.";
+      });
+    };
     const stop = this.stopPtz = () => {
-      pointer = key = direction = null;
+      pointer = key = null;
+      release();
       pad.classList.remove("dragging");
       ball.style.removeProperty("--px");
       ball.style.removeProperty("--py");
       arrows.forEach(mark => mark.classList.remove("active"));
     };
     const send = async () => {
-      if (pending || !direction || !allowed()) return;
-      pending = true;
+      if (pending || !velocity) return;
+      if (!allowed()) { stop(); return; }
+      clearTimeout(timer);
+      const begin = !driving;
+      pending = driving = true;
+      previous = velocity;
+      lastSent = performance.now();
       try {
-        // Only request another bounded move if still held when the recorder stops.
-        await Promise.all([this.api("ptz", {entry, channel, direction}),
-          new Promise(resolve => setTimeout(resolve, 450))]);
+        await command(...velocity, begin);
       } catch (_) {
         stop();
-        if (!disposed) this.ptzFeedback.textContent = "PTZ command failed. Check the camera before retrying.";
+        if (!disposed) this.ptzFeedback.textContent = "PTZ unavailable. Release and try again.";
       } finally {
         pending = false;
       }
-      if (direction && allowed()) void send();
+      if (velocity && !disposed) timer = setTimeout(send, velocity === previous ? 130 : 0);
     };
     const move = (x,y) => {
       const distance = Math.hypot(x,y);
@@ -2336,9 +2355,19 @@ class HikAssistantPanel extends HTMLElement {
       const factor = Math.min(1, radius/(distance || 1));
       ball.style.setProperty("--px", x*factor+"px");
       ball.style.setProperty("--py", y*factor+"px");
-      direction = distance < 8 ? null : Math.abs(x) > Math.abs(y) ? (x<0?"left":"right") : (y<0?"up":"down");
-      arrows.forEach((mark,i) => mark.classList.toggle("active",directions[i] === direction));
-      void send();
+      const speed = Math.min(40, 5 + 35*(distance-8)/(radius-8));
+      const component = v => Math.abs(v) < distance*.18 ? 0 : Math.round(speed*v/distance);
+      const pan = distance < 8 ? 0 : component(x);
+      const tilt = distance < 8 ? 0 : component(-y);
+      arrows.forEach((mark,i) => mark.classList.toggle("active",[tilt,pan,-tilt,-pan][i]>0));
+      if (!pan && !tilt) { release(); return; }
+      if (velocity?.[0] === pan && velocity?.[1] === tilt) return;
+      velocity = [pan,tilt];
+      if (pending) return;
+      clearTimeout(timer);
+      const delay = driving ? 50 - (performance.now()-lastSent) : 0;
+      if (delay > 0) timer = setTimeout(send,delay);
+      else void send();
     };
     const drag = e => {
       if (pointer !== e.pointerId) return;
@@ -2384,12 +2413,12 @@ class HikAssistantPanel extends HTMLElement {
     const tools = this.el("div", undefined, this.ptzControls);
     tools.className = "ptz-tools";
     for (const [label, direction] of [["Zoom +","zoom_in"],["Zoom −","zoom_out"]])
-      this.button(tools, label, () => allowed() && !pending && this.api("ptz", {entry, channel, direction}));
+      this.button(tools, label, () => allowed() && !pending && !driving && this.api("ptz", {entry, channel, direction}));
     if (status.presets?.length) {
       const select = this.el("select", undefined, tools);
       select.setAttribute("aria-label","PTZ preset");
       for (const p of status.presets) this.el("option", p.name, select).value = p.id;
-      this.button(tools, "Go to preset", () => allowed() && !pending &&
+      this.button(tools, "Go to preset", () => allowed() && !pending && !driving &&
         this.api("ptz_preset", {entry, channel, preset:Number(select.value)})).className = "ptz-go";
     }
   }

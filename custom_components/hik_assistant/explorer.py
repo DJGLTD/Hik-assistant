@@ -95,6 +95,97 @@ async def ptz_request(device, method, path, data=None):
     return raw
 
 
+class PtzDrive:
+    """Serialize continuous moves, stopping on release or missing renewals."""
+
+    def __init__(self, device, channel, lock, session):
+        self.device = device
+        self.path = f"PTZCtrl/channels/{channel}/continuous"
+        self.lock = lock
+        self.session = session
+        self.changed = asyncio.Event()
+        self.velocity = None
+        self.deadline = 0
+        self.task = None
+
+    def update(self, velocity):
+        self.deadline = monotonic() + 0.4
+        if self.velocity != velocity:
+            self.velocity = velocity
+            self.changed.set()
+
+    async def run(self):
+        async with self.lock:
+            try:
+                while self.velocity and monotonic() < self.deadline:
+                    if self.changed.is_set():
+                        self.changed.clear()
+                        async with asyncio.timeout(1):
+                            await ptz_request(self.device, "PUT", self.path, ptz_payload(*self.velocity))
+                    try:
+                        async with asyncio.timeout(max(0, self.deadline - monotonic())):
+                            await self.changed.wait()
+                    except TimeoutError:
+                        pass  # Unchanged heartbeats may have extended the deadline.
+            except Exception as err:
+                _LOGGER.warning("PTZ movement failed (%s)", type(err).__name__)
+            finally:
+                self.velocity = None
+                for attempt in range(2):
+                    try:
+                        async with asyncio.timeout(1):
+                            await ptz_request(self.device, "PUT", self.path, ptz_payload())
+                        break
+                    except Exception as err:
+                        if attempt:
+                            _LOGGER.error("Could not confirm PTZ stop (%s)", type(err).__name__)
+                            raise ValueError("PTZ stop not confirmed") from err
+
+
+async def drive_ptz(ex, device, entry, channel, user, body, lock):
+    """Accept ordered vectors only for the current authorized live session."""
+    session = ex.active.get(body.get("token"))
+    if (not session or session["kind"] != "live" or session["user"].id != user.id
+            or session["entry"] != entry or session["channel"] != channel):
+        raise web.HTTPForbidden()
+    sequence, pan, tilt = body.get("sequence"), body.get("pan"), body.get("tilt")
+    if (type(sequence) is not int or sequence <= 0 or type(pan) is not int or type(tilt) is not int
+            or abs(pan) > 40 or abs(tilt) > 40):
+        raise ValueError("Invalid PTZ vector")
+    if sequence <= session.get("ptz_seq", 0):
+        return
+    session["ptz_seq"] = sequence
+    key = (entry, channel)
+    drive = ex.ptz_drives.get(key)
+    if drive and drive.task.done():
+        drive = None
+    if not (pan or tilt):
+        if drive and drive.session is session:
+            drive.update(None)
+            await asyncio.shield(drive.task)
+        return
+    if drive and (drive.session is not session or not drive.velocity or drive.deadline <= monotonic()):
+        raise web.HTTPConflict()
+    if not drive:
+        if lock.locked() or body.get("begin") is not True:
+            raise web.HTTPConflict()
+        drive = PtzDrive(device, channel, lock, session)
+        ex.ptz_drives[key] = drive
+        drive.update((pan, tilt))
+        drive.task = ex.hass.async_create_task(drive.run())
+
+        def finished(task):
+            if ex.ptz_drives.get(key) is drive:
+                ex.ptz_drives.pop(key, None)
+            if not task.cancelled():
+                task.exception()
+
+        drive.task.add_done_callback(finished)
+        ex.audit(user, "ptz", entry, channel, "Joystick")
+    else:
+        drive.update((pan, tilt))
+
+
 async def move_ptz(device, channel, direction, lock):
     """Move briefly and always send a stop command, even if the client disconnects."""
     if direction not in PTZ_MOVES:
@@ -1124,6 +1215,7 @@ class Explorer:
         self.talk_sessions = {}
         self.downloads = asyncio.Semaphore(1)
         self.ptz_locks = {}
+        self.ptz_drives = {}
         self.event_cache = {}
 
     async def tracked_text_search(self, user, entry, channels, device, payload, similarity):
@@ -1511,6 +1603,10 @@ class Explorer:
         engines = self.engine_status_cache.pop(entry, None)
         if engines and not engines[1].done():
             engines[1].cancel()
+        for key, drive in list(self.ptz_drives.items()):
+            if key[0] == entry:
+                drive.update(None)
+                await asyncio.gather(drive.task, return_exceptions=True)
         self.recorded_previews.close_entry(entry)
         self.clips.close_entry(entry)
         for session in list(self.talk_sessions.values()):
@@ -2107,6 +2203,11 @@ class ExplorerView(HomeAssistantView):
                         pass
                     return web.json_response({"supported": True, "presets": presets})
                 lock = ex.ptz_locks.setdefault((entry.entry_id, channel), asyncio.Lock())
+                if action == "ptz" and body.get("direction") == "joystick":
+                    await drive_ptz(ex, device, entry.entry_id, channel, user, body, lock)
+                    return web.json_response({"ok": True})
+                if (entry.entry_id, channel) in ex.ptz_drives:
+                    raise web.HTTPConflict()
                 if action == "ptz":
                     await move_ptz(device, channel, body.get("direction"), lock)
                 else:
