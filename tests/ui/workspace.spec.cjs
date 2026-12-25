@@ -1115,6 +1115,60 @@ test("time range download and local gallery retention", async ({page},info) => {
   await expect(dialog.locator("article")).toHaveCount(1);
 });
 
+test("PTZ joystick sends bounded moves, recentres and keeps presets", async ({page}, info) => {
+  await openPanel(page);
+  await page.emulateMedia({colorScheme:"dark"});
+  const moves = [];
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const body = route.request().postDataJSON();
+    if (body.action === "ptz_status") return route.fulfill({json:{supported:true,presets:[{id:3,name:"Entrance"}]}});
+    if (["ptz","ptz_preset"].includes(body.action)) {
+      moves.push(body.direction || body.preset);
+      return route.fulfill({json:{ok:true}});
+    }
+    return route.continue();
+  });
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  await expect.poll(() => panel.locator(".stage video").evaluate(v => v.currentTime)).toBeGreaterThan(0);
+  await panel.locator(".toolbar").getByRole("button",{name:"PTZ",exact:true}).click();
+  const pad = panel.locator(".ptz-pad");
+  await expect.poll(async () => panel.evaluate(p => p.ptzPanel.getBoundingClientRect().bottom <=
+    p.shadowRoot.querySelector(".bottom-nav").getBoundingClientRect().top + 1)).toBe(true);
+  const box = await pad.boundingBox();
+  const x = box.x+box.width/2, y = box.y+box.height/2;
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, dx=0, dy=0) => cdp.send("Input.dispatchTouchEvent",{
+    type,touchPoints:type === "touchEnd" || type === "touchCancel" ? [] : [{x:x+dx,y:y+dy}]
+  });
+  await touch("touchStart");
+  await touch("touchMove",3,1);
+  expect(moves).toHaveLength(0);
+  await touch("touchMove",45,0);
+  await expect.poll(() => moves[0]).toBe("right");
+  if (process.env.CAPTURE_PTZ === "1")
+    await panel.locator(".ptz-panel").screenshot({path:"docs/ui/screenshots/joystick-"+info.project.name+".png"});
+  await touch("touchMove",0,-48);
+  await expect.poll(() => moves.at(-1)).toBe("up");
+  await touch("touchEnd");
+  await expect(pad).not.toHaveClass(/dragging/);
+  await page.waitForTimeout(520);
+  const count = moves.length;
+  await touch("touchStart");
+  await touch("touchMove",-42,0);
+  await touch("touchCancel");
+  await page.waitForTimeout(550);
+  expect(moves.slice(count)).toEqual(["left"]);
+  await cdp.detach();
+  await pad.press("ArrowDown");
+  await expect.poll(() => moves.at(-1)).toBe("down");
+  await page.waitForTimeout(480);
+  await panel.getByRole("button",{name:"Go to preset"}).click();
+  await expect.poll(() => moves.at(-1)).toBe(3);
+  await panel.locator(".toolbar").getByRole("button",{name:"Playback",exact:true}).click();
+  await expect(pad).toBeHidden();
+});
+
 async function pinchVideo(page, surface, from, to) {
   const session = await page.context().newCDPSession(page);
   const box = await surface.boundingBox();

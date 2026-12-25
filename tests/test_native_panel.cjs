@@ -168,6 +168,27 @@ test("automatic immersive mode works without requesting native fullscreen", () =
   assert.equal(classes.has("immersive"), false);
 });
 
+test("PTZ catch-up waits for buffered media and restores normal latency after a stall", () => {
+  const {panel} = setup();
+  panel.viewerKind = "live";
+  panel.ptzPanel = {hidden:false};
+  panel.livePart = .4;
+  panel.hls = {config:{},latency:1.1};
+  let edge = 10.3;
+  panel.video = {currentTime:10, buffered:{length:1,start:()=>0,end:()=>edge}};
+  panel.updatePtzLatency();
+  assert.equal(panel.video.currentTime,10);
+  edge = 10.9;
+  panel.catchUpPtz();
+  assert.equal(panel.video.currentTime,10.5);
+  panel.catchUpPtz();
+  assert.equal(panel.video.currentTime,10.5);
+  panel.ptzBuffering = true;
+  panel.updatePtzLatency();
+  assert.equal(panel.hls.targetLatency,.9);
+  assert.equal(panel.hls.config.maxLiveSyncPlaybackRate,1.05);
+});
+
 test("live edge recovery skips only when the target is seekable", () => {
   const {panel} = setup();
   panel.token = "session";

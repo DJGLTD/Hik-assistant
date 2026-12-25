@@ -1,5 +1,13 @@
 # Hik Assist interface
 
+## PTZ joystick · 3.3.1
+
+Drag from the centre or hold an arrow key. The joystick repeats one bounded command at a time in the dominant direction. Release, cancellation, focus loss and leaving the viewer cancel repeats. The existing recorder API finishes the current pulse before stopping. The central dead zone prevents accidental taps. Optical zoom and presets remain separate.
+
+On LL-HLS the viewer targets 1.5 parts with a 600 ms minimum and attempts one buffered catch-up. Waiting for video restores the normal target for the session. This measures distance from the stream edge only. The fixture intercepts PTZ actions. Physical motion and companion app validation remain outstanding.
+
+Set `CAPTURE_PTZ=1` to regenerate the [desktop](screenshots/joystick-desktop.png), [tablet](screenshots/joystick-tablet.png) and [phone](screenshots/joystick-mobile.png) previews.
+
 ## Direct video zoom · 3.3.0
 
 Spread two fingers over the detail you want to inspect. Drag to pan up to 8× digital magnification. Pinch back to 1× to resume camera swipes. In the viewer, the × button resets magnification. On dashboard and grid cards, tap the zoomed image to reset it. Each tile has its own zoom. This does not move the physical camera or reopen its stream.

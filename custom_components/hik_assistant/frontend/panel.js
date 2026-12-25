@@ -264,8 +264,34 @@ class HikAssistantPanel extends HTMLElement {
       }
       .panel-status:empty { display:none }
       .event-icon { color:var(--error-color,#e65a5a); font-size:18px; margin-right:8px }
-      .ptz-pad { display:grid; grid-template-columns:repeat(3,44px); gap:3px }
-      .ptz-pad button { margin:0; padding:8px 0 }
+      .ptz-panel { container-type:inline-size; scroll-margin-bottom:calc(90px + env(safe-area-inset-bottom)) }
+      .viewer:not(.immersive):has(.ptz-panel:not([hidden])) .stage { max-height:max(145px,calc(100dvh - 610px)) }
+      .ptz-panel h3 { margin:0 0 10px }
+      .ptz-controls { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:16px }
+      .ptz-pad { width:clamp(144px,42cqw,192px); aspect-ratio:1; position:relative; touch-action:none;
+        user-select:none; -webkit-touch-callout:none; cursor:grab; border-radius:50%;
+        background:radial-gradient(circle,var(--hik-soft) 0 30%,transparent 31% 51%,var(--hik-soft) 52%);
+        border:1px solid var(--divider-color,#8885); box-shadow:inset 0 2px 8px #0002 }
+      .ptz-pad:focus-visible { outline:2px solid var(--hik-accent); outline-offset:3px }
+      .ptz-pad.dragging { cursor:grabbing }
+      .ptz-pad i { position:absolute; left:50%; top:50%; width:100%; height:100%; pointer-events:none;
+        transform:translate(-50%,-50%) rotate(var(--angle)) }
+      .ptz-pad i::before { content:""; position:absolute; top:9%; left:50%; width:8px; height:8px;
+        border:solid currentColor; border-width:2px 2px 0 0; transform:translateX(-50%) rotate(-45deg); opacity:.65 }
+      .ptz-pad i.active::before { color:var(--hik-accent); opacity:1 }
+      .ptz-ball { position:absolute; top:50%; left:50%; width:33%; aspect-ratio:1; pointer-events:none;
+        border-radius:50%; transform:translate(-50%,-50%) translate(var(--px,0px),var(--py,0px));
+        background:linear-gradient(150deg,#ffffff30,#0001),var(--card-background-color,#333);
+        border:1px solid var(--divider-color,#8886); box-shadow:0 4px 10px #0004; transition:transform .14s ease-out }
+      .ptz-ball::after { content:""; position:absolute; inset:40%; border-radius:50%; background:var(--hik-accent) }
+      .dragging .ptz-ball { transition:none; border-color:var(--hik-accent) }
+      .ptz-tools { display:grid; grid-template-columns:1fr 1fr; gap:8px; flex:1 1 118px; max-width:230px }
+      .ptz-tools :is(button,select) { min-width:0; width:100%; margin:0; padding:8px 4px; min-height:44px; box-sizing:border-box }
+      .ptz-tools :is(select,.ptz-go) { grid-column:1/-1 }
+      .ptz-tools button { font-size:14px }
+      .ptz-feedback { display:block; text-align:center; margin-top:10px; color:var(--secondary-text-color) }
+      .viewer.immersive > .ptz-panel:not([hidden]) { left:auto; width:min(360px,calc(100% - 48px)) }
+      @media (prefers-reduced-motion:reduce) { .ptz-ball { transition:none } }
       .viewer-events { display:grid; gap:6px }
       .viewer-event { content-visibility:auto; contain-intrinsic-size:auto 64px }
       .viewer-event { display:flex; align-items:center; justify-content:space-between; gap:10px;
@@ -674,7 +700,7 @@ class HikAssistantPanel extends HTMLElement {
     this.pauseButton = this.button(this.toolbar, "Pause", async () => {
       const video = this.activeVideo();
       if (!video) return;
-      if (video.paused) await video.play(); else video.pause();
+      if (video.paused) await video.play(); else { this.stopPtz?.(); video.pause(); }
       this.setButtonIcon(this.pauseButton, video.paused ? "Play" : "Pause");
     });
     this.audioButton = this.button(this.toolbar, "Unmute", () => {
@@ -759,7 +785,10 @@ class HikAssistantPanel extends HTMLElement {
     this.talkButton.hidden = true;
     this.playbackButton = this.button(this.toolbar, "Playback", async () => {
       this.timelinePanel.hidden = !this.timelinePanel.hidden;
+      this.stopPtz?.();
       this.ptzPanel.hidden = true;
+      this.ptzButton.setAttribute("aria-expanded","false");
+      this.updatePtzLatency();
       this.ptzButton.hidden = !this.ptzSupported || this.viewerKind !== "live" || !this.timelinePanel.hidden;
       if (!this.timelinePanel.hidden) await this.loadTimeline();
     });
@@ -831,11 +860,22 @@ class HikAssistantPanel extends HTMLElement {
     this.button(this.timelinePanel, "Download recording", () => this.openExport());
     this.timelineAccess = this.el("div", undefined, this.timelinePanel);
     this.timelineAccess.className = "viewer-events";
-    this.ptzButton = this.button(this.toolbar, "PTZ", () => { this.ptzPanel.hidden = !this.ptzPanel.hidden; });
+    this.ptzButton = this.button(this.toolbar, "PTZ", () => { this.ptzPanel.hidden = !this.ptzPanel.hidden;
+      if (this.ptzPanel.hidden) this.stopPtz?.();
+      else if (!this.immersiveTarget) {
+        this.ptzPanel.scrollIntoView({block:"nearest",behavior:"instant"});
+      }
+      this.ptzButton.setAttribute("aria-expanded", String(!this.ptzPanel.hidden));
+      this.revealImmersive(this.viewer);
+      this.updatePtzLatency(); });
     this.ptzPanel = this.el("section", undefined, this.viewer); this.ptzPanel.hidden = true;
     this.ptzPanel.className = "ptz-panel";
     this.el("h3", "PTZ control", this.ptzPanel);
     this.ptzControls = this.el("div", undefined, this.ptzPanel);
+    this.ptzControls.className = "ptz-controls";
+    this.ptzFeedback = this.el("small", "", this.ptzPanel);
+    this.ptzFeedback.className = "ptz-feedback";
+    this.ptzFeedback.setAttribute("role", "status");
     this.el("h3", "Event messages", this.viewer);
     this.eventList = this.el("div", undefined, this.viewer); this.eventList.className = "viewer-events";
     this.tools = this.el("div", undefined, main); this.tools.className = "tool-container";
@@ -1462,7 +1502,8 @@ class HikAssistantPanel extends HTMLElement {
     if (this.immersiveTarget !== target) return;
     target.classList.remove("controls-hidden");
     clearTimeout(this.immersiveTimer);
-    this.immersiveTimer = setTimeout(() => target.classList.add("controls-hidden"), 4000);
+    if (target !== this.viewer || this.ptzPanel?.hidden !== false)
+      this.immersiveTimer = setTimeout(() => target.classList.add("controls-hidden"), 4000);
   }
   enterImmersive(target, requestNative = true) {
     if (!target || target.hidden) return;
@@ -1635,6 +1676,8 @@ class HikAssistantPanel extends HTMLElement {
     this.playbackButton.hidden = !camera.permissions.includes("playback");
     this.qualityButton.hidden = kind !== "live";
     this.liveButton.hidden = !camera.permissions.includes("live") || kind === "live";
+    this.disposePtz?.();
+    this.ptzButton.setAttribute("aria-expanded", "false");
     this.ptzButton.hidden = true;
     this.ptzSupported = false;
     this.ptzPanel.hidden = true;
@@ -2208,27 +2251,146 @@ class HikAssistantPanel extends HTMLElement {
     }
     return false;
   }
+  liveLatencyTarget() {
+    return !this.ptzPanel.hidden && !this.ptzBuffering
+      ? Math.max(.6, 1.5*this.livePart) : Math.max(.9, 2*this.livePart);
+  }
+  updatePtzLatency() {
+    if (!this.hls || this.viewerKind !== "live" || !this.livePart) return;
+    const steering = !this.ptzPanel.hidden && !this.ptzBuffering;
+    const target = this.liveLatencyTarget();
+    if (this.hls.config.liveSyncDuration !== target) this.hls.targetLatency = target;
+    this.hls.config.maxLiveSyncPlaybackRate = steering ? 1.1 : 1.05;
+    this.ptzCatchup = steering;
+    this.catchUpPtz();
+  }
+  catchUpPtz() {
+    if (this.ptzCatchup && this.hls && !this.video.paused && !this.video.seeking) {
+      // Catch up once on opening the joystick, never seek on each movement.
+      const ranges = this.video.buffered;
+      if (!ranges.length) return;
+      const end = ranges.end(ranges.length-1);
+      const gap = this.hls.latency - this.hls.targetLatency;
+      if (!Number.isFinite(gap)) return;
+      const position = Math.min(end - .25, this.video.currentTime + gap);
+      if (gap < .12) this.ptzCatchup = false;
+      if (position > this.video.currentTime + .18 && position >= ranges.start(ranges.length-1)) {
+        this.ptzCatchup = false;
+        this.video.currentTime = position;
+      }
+    }
+  }
   async setupPtz(entry, channel) {
+    const token = this.token;
     const status = await this.api("ptz_status", {entry, channel}).catch(() => null);
-    if (this.entry.value !== entry || Number(this.channel.value) !== Number(channel)) return;
+    if (this.token !== token || this.entry.value !== entry || Number(this.channel.value) !== Number(channel)) return;
+    this.disposePtz?.();
     this.ptzSupported = !!status?.supported;
     this.ptzButton.hidden = !this.ptzSupported || this.viewerKind !== "live" || !this.timelinePanel.hidden;
     this.ptzControls.replaceChildren();
     if (!status?.supported) return;
-    const pad = this.el("div", undefined, this.ptzControls); pad.className = "ptz-pad";
-    for (const [label, direction] of [["",null],["▲","up"],["",null],["◀","left"],["■",null],
-      ["▶","right"],["",null],["▼","down"],["",null]]) {
-      if (direction) {
-        const b = this.button(pad, label, () => this.api("ptz", {entry, channel, direction}));
-        b.setAttribute("aria-label", direction);
-      } else this.el("span", label, pad);
-    }
+    const pad = this.el("div", undefined, this.ptzControls);
+    pad.className = "ptz-pad";
+    pad.tabIndex = 0;
+    pad.setAttribute("role","group");
+    pad.setAttribute("aria-label","Pan and tilt. Drag or use arrow keys. Release to stop.");
+    const directions = ["up","right","down","left"];
+    const arrows = directions.map((_,i) => {
+      const mark = this.el("i", undefined, pad);
+      mark.style.setProperty("--angle", i*90+"deg");
+      return mark;
+    });
+    const ball = this.el("div", undefined, pad);
+    ball.className = "ptz-ball";
+    const hint = "Drag to move · Release to centre";
+    this.ptzFeedback.textContent = hint;
+    let pointer = null, key = null, direction, pending = false, disposed = false;
+    const allowed = () => !disposed && this.isConnected && !document.hidden && !this.viewer.hidden &&
+      this.viewerKind === "live" && this.token === token && !this.activeVideo()?.paused && !this.ptzPanel.hidden && this.timelinePanel.hidden &&
+      this.entry.value === entry && Number(this.channel.value) === channel;
+    const stop = this.stopPtz = () => {
+      pointer = key = direction = null;
+      pad.classList.remove("dragging");
+      ball.style.removeProperty("--px");
+      ball.style.removeProperty("--py");
+      arrows.forEach(mark => mark.classList.remove("active"));
+    };
+    const send = async () => {
+      if (pending || !direction || !allowed()) return;
+      pending = true;
+      try {
+        // Only request another bounded move if still held when the recorder stops.
+        await Promise.all([this.api("ptz", {entry, channel, direction}),
+          new Promise(resolve => setTimeout(resolve, 450))]);
+      } catch (_) {
+        stop();
+        if (!disposed) this.ptzFeedback.textContent = "PTZ command failed. Check the camera before retrying.";
+      } finally {
+        pending = false;
+      }
+      if (direction && allowed()) void send();
+    };
+    const move = (x,y) => {
+      const distance = Math.hypot(x,y);
+      const radius = pad.clientWidth*.32;
+      const factor = Math.min(1, radius/(distance || 1));
+      ball.style.setProperty("--px", x*factor+"px");
+      ball.style.setProperty("--py", y*factor+"px");
+      direction = distance < 8 ? null : Math.abs(x) > Math.abs(y) ? (x<0?"left":"right") : (y<0?"up":"down");
+      arrows.forEach((mark,i) => mark.classList.toggle("active",directions[i] === direction));
+      void send();
+    };
+    const drag = e => {
+      if (pointer !== e.pointerId) return;
+      const rect = pad.getBoundingClientRect();
+      move(e.clientX-rect.left-rect.width/2,e.clientY-rect.top-rect.height/2);
+    };
+    pad.onpointerdown = e => {
+      if (!allowed() || e.button !== 0 || pointer !== null || key) return;
+      e.preventDefault();
+      this.ptzFeedback.textContent = hint;
+      pointer = e.pointerId;
+      pad.setPointerCapture(pointer);
+      pad.classList.add("dragging");
+      drag(e);
+    };
+    pad.onpointermove = drag;
+    pad.onpointerup = pad.onpointercancel = pad.onlostpointercapture = e => {
+      if (pointer === e.pointerId) stop();
+    };
+    pad.oncontextmenu = e => e.preventDefault();
+    pad.onkeydown = e => {
+      const vector = {ArrowLeft:[-28,0],ArrowRight:[28,0],ArrowUp:[0,-28],ArrowDown:[0,28]}[e.key];
+      if (e.key === "Escape") stop();
+      if (!vector || !allowed() || pointer !== null) return;
+      e.preventDefault();
+      if (key || e.repeat) return;
+      key = e.key;
+      move(...vector);
+    };
+    pad.onkeyup = e => { if (key === e.key) stop(); };
+    pad.onblur = () => { if (key) stop(); };
+    window.addEventListener("blur",stop);
+    window.addEventListener("pagehide",stop);
+    document.addEventListener("visibilitychange",stop);
+    this.disposePtz = () => {
+      disposed = true;
+      stop();
+      window.removeEventListener("blur",stop);
+      window.removeEventListener("pagehide",stop);
+      document.removeEventListener("visibilitychange",stop);
+      this.disposePtz = this.stopPtz = null;
+    };
+    const tools = this.el("div", undefined, this.ptzControls);
+    tools.className = "ptz-tools";
     for (const [label, direction] of [["Zoom +","zoom_in"],["Zoom −","zoom_out"]])
-      this.button(this.ptzControls, label, () => this.api("ptz", {entry, channel, direction}));
+      this.button(tools, label, () => allowed() && !pending && this.api("ptz", {entry, channel, direction}));
     if (status.presets?.length) {
-      const select = this.el("select", undefined, this.ptzControls);
+      const select = this.el("select", undefined, tools);
+      select.setAttribute("aria-label","PTZ preset");
       for (const p of status.presets) this.el("option", p.name, select).value = p.id;
-      this.button(this.ptzControls, "Go to preset", () => this.api("ptz_preset", {entry, channel, preset:Number(select.value)}));
+      this.button(tools, "Go to preset", () => allowed() && !pending &&
+        this.api("ptz_preset", {entry, channel, preset:Number(select.value)})).className = "ptz-go";
     }
   }
   cancelViewerHistoryRequest() {
@@ -4499,6 +4661,7 @@ class HikAssistantPanel extends HTMLElement {
     return item.promise;
   }
   async endWatch() {
+    this.disposePtz?.();
     if (this.eventOpening) {
       this.eventStill?.remove();
       this.eventStill = null;
@@ -4550,7 +4713,8 @@ class HikAssistantPanel extends HTMLElement {
     if (this.token !== token || !this.hls || this.video.paused || this.video.seeking || document.hidden) return;
     const latency = this.hls.latency, target = this.hls.targetLatency, sync = this.hls.liveSyncPosition;
     if (!Number.isFinite(latency) || !Number.isFinite(target) || !Number.isFinite(sync)) return;
-    this.badge.textContent = "● HLS · ~" + Math.max(0, Math.round(latency)) + "s behind stream edge";
+    const estimate = this.ptzPanel?.hidden === false ? latency.toFixed(1) : Math.round(latency);
+    this.badge.textContent = "● HLS · ~" + Math.max(0, estimate) + "s behind stream edge";
     if (latency <= Math.max(4, target + 3) || sync <= this.video.currentTime + 2 ||
         Date.now() - (this.lastLiveCorrection || 0) < 10000) return;
     for (let i = 0; i < (this.video.seekable?.length || 0); i++) {
@@ -4716,10 +4880,18 @@ class HikAssistantPanel extends HTMLElement {
       if (!xhr.readyState) xhr.open("GET", target, true);
       xhr.setRequestHeader("Authorization", "Bearer " + auth.accessToken);
     }});
+    this.ptzCatchup = false;
+    this.livePart = 0;
+    if (kind === "live") this.hls.on(window.Hls.Events.BUFFER_APPENDED, () => {
+      if (this.ptzCatchup && this.token === token) this.catchUpPtz();
+    });
+    this.ptzBuffering = false;
     if (kind === "live") this.hls.on(window.Hls.Events.LEVEL_LOADED, (_, data) => {
       if (!data.details.live || !this.hls || this.token !== token) return;
       const {partTarget, targetduration} = data.details;
-      const target = partTarget ? Math.max(0.9, 2 * partTarget) : Math.max(3, 1.5 * targetduration);
+      this.livePart = partTarget || 0;
+      const target = partTarget ? this.liveLatencyTarget()
+        : Math.max(3,1.5*targetduration);
       if (Number.isFinite(target) && this.hls.config.liveSyncDuration !== target)
         this.hls.targetLatency = target;
     });
@@ -4742,6 +4914,12 @@ class HikAssistantPanel extends HTMLElement {
     this.video.play().catch(() => {});
     if (kind === "playback" && playbackStart) this.loadTimeline().catch(() => {});
     if (kind === "live") {
+      this.video.onwaiting = () => {
+        if (!playing || this.ptzPanel.hidden || this.video.seeking || this.token !== token || this.ptzBuffering) return;
+        this.stopPtz?.();
+        this.ptzBuffering = true;
+        this.updatePtzLatency();
+      };
       this.liveEdgeTimer = setInterval(() => this.checkLiveEdge(token), 5000);
       let playing = false;
       this.video.onplaying = () => {
@@ -5190,6 +5368,7 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this.disposePtz?.();
     this.mediaDialog?.close();
     this.zoomResize?.disconnect();
     this.notificationRequest?.abort();
