@@ -53,9 +53,12 @@ class HikAssistantCameraCard extends HTMLElement {
         button { display:block; width:100%; padding:0; border:0; background:#171717;
           color:white; cursor:pointer; text-align:left; font:inherit }
         button:focus-visible { outline:2px solid var(--primary-color); outline-offset:-2px }
-        .frame { position:relative; aspect-ratio:16/9; display:grid; place-items:center; background:#18212a }
+        .frame { touch-action:pan-y; overflow:hidden; position:relative; aspect-ratio:16/9; display:grid; place-items:center; background:#18212a }
         img,video { width:100%; height:100%; position:absolute; inset:0; object-fit:cover }
         ha-camera-stream, hik-assistant-realtime { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
+        .frame.zoomed { touch-action:none }
+        .frame.zoomed > :is(img,video,ha-camera-stream,hik-assistant-realtime) {
+          transform-origin:0 0; transform:translate(var(--zx),var(--zy)) scale(var(--zoom)) }
         .transport { position:absolute; top:8px; left:8px; z-index:2; background:#111c;
           color:white; border-radius:12px; padding:3px 8px; font-size:11px; pointer-events:none }
         [hidden] { display:none !important }
@@ -80,7 +83,28 @@ class HikAssistantCameraCard extends HTMLElement {
     this.message = this.shadowRoot.querySelector(".message");
     this.transport = this.shadowRoot.querySelector(".transport");
     this.caption = this.shadowRoot.querySelector(".caption");
+    const frame = this.shadowRoot.querySelector(".frame");
+    let scale = 1, x = 0, y = 0;
+    this.resetCardZoom = () => {
+      scale = 1;
+      x = y = 0;
+      frame.classList.remove("zoomed");
+      this.cancelVideoGesture?.();
+    };
+    import("/hik-assistant-static/video-touch.js").then(({bindVideoTouch}) => {
+      this.cancelVideoGesture = bindVideoTouch(frame, () => scale > 1, (factor, cx, cy, dx, dy) => {
+        const next = Math.min(8, Math.max(1, scale * factor));
+        x = Math.min(0, Math.max(frame.clientWidth*(1-next), cx+(x-cx)*next/scale+dx));
+        y = Math.min(0, Math.max(frame.clientHeight*(1-next), cy+(y-cy)*next/scale+dy));
+        scale = next;
+        frame.style.setProperty("--zoom", scale);
+        frame.style.setProperty("--zx", x+"px");
+        frame.style.setProperty("--zy", y+"px");
+        frame.classList.toggle("zoomed", scale > 1);
+      }, () => { if (scale <= 1.01) this.resetCardZoom(); });
+    }).catch(() => {});
     this.button.onclick = () => {
+      if (scale > 1) { this.resetCardZoom(); return; }
       if (!this.camera) return;
       if (this.onOpen) { this.onOpen(this.camera); return; }
       const query = new URLSearchParams({view:"live", entry:this.camera.entry, channel:this.camera.channel});
@@ -147,6 +171,7 @@ class HikAssistantCameraCard extends HTMLElement {
     this.clearPreview();
   }
   clearPreview() {
+    this.resetCardZoom?.();
     this.stopLive();
     this.camera = null;
     this.button.disabled = true;

@@ -101,6 +101,8 @@ show_status: false
 
 Under **Appearance**, switch off **Show title** to remove the entire footer or enter a custom title. Clear the title field to use the camera name alone. Switch off **Show stream badge** for unobstructed video, or disable just **Show HLS delay estimate** (`show_delay: false`). These options default to on. With restricted cameras, select the recorder and camera in the visual editor instead of supplying an entity ID.
 
+Spread two fingers on the live video to zoom up to 8× and drag to pan. Pinch back to 1× to resume camera swiping. Tap a zoomed dashboard or grid tile to reset it.
+
 The HLS estimate measures the player's distance from the latest stream data. It excludes any delay before the recorder delivers video. The panel and cards target two low-latency HLS parts with a 0.9 second minimum, using 400 ms parts on supported Hik Assistant live workers. The full segment window stays unchanged for long keyframe intervals. Longer parts, full segments and buffering can increase this delay. The cards play independently.
 
 Add `mode: preview` for an hourly still image. Live video is the default. Automatic quality prefers the enabled substream for smoother playback. HEVC sources are converted to H.264 for browser playback. Set `quality: main` to use the main stream. Each visible live card uses a stream.

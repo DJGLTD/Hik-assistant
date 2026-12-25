@@ -1,5 +1,11 @@
 # Hik Assist interface
 
+## Direct video zoom · 3.3.0
+
+Spread two fingers over the detail you want to inspect. Drag to pan up to 8× digital magnification. Pinch back to 1× to resume camera swipes. In the viewer, the × button resets magnification. On dashboard and grid cards, tap the zoomed image to reset it. Each tile has its own zoom. This does not move the physical camera or reopen its stream.
+
+Synthetic fixture examples show [desktop](screenshots/pinch-desktop.png), [tablet](screenshots/pinch-tablet.png) and [mobile](screenshots/pinch-mobile.png). The Chromium tests use touch input on the live viewer, immersive viewer, grid and dashboard. Native companion app gestures still require physical-device validation.
+
 ## Event review and live video · 3.2.8
 
 Timeline marker requests carry the current viewing token during playback. Before a session starts, the timeline uses the authorised event search. Event rows start loading after 250 ms or as soon as video starts. Viewer thumbnails prefetch within 400 pixels of the viewport and pending viewer image requests are cancelled on camera changes.

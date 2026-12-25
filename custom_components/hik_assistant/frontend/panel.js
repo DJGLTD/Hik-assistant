@@ -503,10 +503,13 @@ class HikAssistantPanel extends HTMLElement {
       .viewer-event.read .event-icon { color:var(--hik-muted) }
       .viewer-event.day-start { position:relative; padding-top:38px }
       .viewer-event.day-start::before { content:attr(data-day); position:absolute; top:6px; left:0; font-size:14px; font-weight:650 }
-      .viewer:not(.immersive) .stage { touch-action:pan-y pinch-zoom }
+      .viewer .stage { touch-action:pan-y }
+      .viewer.immersive .stage { touch-action:none }
       .viewer .stage.zooming { touch-action:none; cursor:grab }
       .stage.zooming > :is(video,ha-camera-stream,hik-assistant-realtime,.stage-preview) {
         transform-origin:0 0; transform:translate(-50%,-50%) translate(var(--zx),var(--zy)) scale(var(--zoom)) }
+      .stage.zooming.rotated > :is(video,ha-camera-stream,hik-assistant-realtime) {
+        transform-origin:center; transform:translate(-50%,-50%) translate(var(--zrx),var(--zry)) scale(var(--zoom)) rotate(90deg) }
       .stage.zooming > .stage-preview { transform:translate(var(--zx),var(--zy)) scale(var(--zoom)) }
       .viewer .toolbar button[aria-pressed=true] { background:var(--hik-soft); color:var(--hik-accent) }
       .viewer .toolbar button.recording { color:#fff; background:#b3192a }
@@ -2807,9 +2810,12 @@ class HikAssistantPanel extends HTMLElement {
       stage.style.setProperty("--zoom", scale);
       stage.style.setProperty("--zx", x + "px");
       stage.style.setProperty("--zy", y + "px");
+      stage.style.setProperty("--zrx", x + (scale-1)*stage.clientWidth/2 + "px");
+      stage.style.setProperty("--zry", y + (scale-1)*stage.clientHeight/2 + "px");
       value.textContent = Number(scale.toFixed(1)) + "×";
     };
     this.resetZoom = () => {
+      this.cancelVideoGesture?.();
       this.zoomActive = false;
       points.clear();
       previous = null;
@@ -2818,7 +2824,7 @@ class HikAssistantPanel extends HTMLElement {
       zoom.setAttribute("aria-pressed","false");
       stage.classList.remove("zooming");
     };
-    const begin = () => {
+    const begin = (factor = 2) => {
       this.zoomActive = true;
       stage.classList.add("zooming");
       zoom.setAttribute("aria-pressed","true");
@@ -2826,8 +2832,18 @@ class HikAssistantPanel extends HTMLElement {
       value = this.el("span", "", state);
       this.button(state, "+", () => change(2)).setAttribute("aria-label","Zoom in video");
       this.button(state, "×", this.resetZoom).setAttribute("aria-label","Reset video zoom");
-      change(2);
+      change(factor);
     };
+    import("/hik-assistant-static/video-touch.js").then(({bindVideoTouch}) => {
+      this.cancelVideoGesture = bindVideoTouch(stage, () => this.zoomActive, (factor, ...args) => {
+        if (!this.zoomActive) {
+          if (factor <= 1) return;
+          begin(1);
+        }
+        change(factor, ...args);
+      }, () => { if (this.zoomActive && scale <= 1.01) this.resetZoom(); });
+      this.touchZoomReady = true;
+    }).catch(() => {}); // The toolbar and pointer controls remain available.
     stage.addEventListener("dblclick", e => {
       if (!state.contains(e.target)) this.zoomActive ? this.resetZoom() : begin();
     });
@@ -2837,7 +2853,7 @@ class HikAssistantPanel extends HTMLElement {
       return {cx:(a.x+b.x)/2-rect.left, cy:(a.y+b.y)/2-rect.top, distance:Math.hypot(a.x-b.x,a.y-b.y)};
     };
     stage.addEventListener("pointerdown", e => {
-      if (!this.zoomActive || state.contains(e.target) || points.size >= 2) return;
+      if ((this.touchZoomReady && e.pointerType === "touch") || !this.zoomActive || state.contains(e.target) || points.size >= 2) return;
       stage.setPointerCapture(e.pointerId);
       points.set(e.pointerId, {x:e.clientX,y:e.clientY});
       previous = geometry();

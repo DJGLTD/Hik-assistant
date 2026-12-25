@@ -1115,6 +1115,53 @@ test("time range download and local gallery retention", async ({page},info) => {
   await expect(dialog.locator("article")).toHaveCount(1);
 });
 
+async function pinchVideo(page, surface, from, to) {
+  const session = await page.context().newCDPSession(page);
+  const box = await surface.boundingBox();
+  const fingers = radius => [-1,1].map((sign,id) => ({
+    id:id+1, x:box.x+box.width*(0.4+sign*radius), y:box.y+box.height*0.55
+  }));
+  try {
+    await session.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:fingers(from)});
+    await session.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:fingers(to)});
+    await session.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+  } finally { await session.detach(); }
+}
+
+test("direct pinch keeps video playing and restores camera swiping", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  const stage = panel.locator(".stage");
+  await expect.poll(() => stage.locator("video").evaluate(v => v.currentTime)).toBeGreaterThan(0);
+  await stage.scrollIntoViewIfNeeded();
+  const token = await panel.evaluate(p => p.token);
+  await pinchVideo(page, stage, .1, .2);
+  await expect(stage.locator(".media-state")).toContainText("2×");
+  expect(await stage.evaluate(el => parseFloat(el.style.getPropertyValue("--zx"))/el.clientWidth)).toBeCloseTo(-.4,1);
+  if (process.env.CAPTURE_UI === "1") await stage.screenshot({path:"docs/ui/screenshots/pinch-"+info.project.name+".png"});
+  const session = await page.context().newCDPSession(page);
+  const box = await stage.boundingBox();
+  const drag = async () => {
+    for (const [type,offset] of [["touchStart",.7],["touchMove",.4],["touchEnd",0]])
+      await session.send("Input.dispatchTouchEvent",{type,touchPoints:offset ? [{x:box.x+box.width*offset,y:box.y+box.height*.6}] : []});
+  };
+  await drag();
+  expect(await stage.evaluate(el => parseFloat(el.style.getPropertyValue("--zx"))/el.clientWidth)).toBeCloseTo(-.7,1);
+  await pinchVideo(page,stage,.25,.1);
+  await expect(stage).not.toHaveClass(/zooming/);
+  await panel.evaluate(p => p.enterImmersive(p.viewer, false));
+  await pinchVideo(page,stage,.08,.2);
+  await expect(stage.locator(".media-state")).toContainText("2.5×");
+  await pinchVideo(page,stage,.25,.06);
+  await expect(stage).not.toHaveClass(/zooming/);
+  await panel.evaluate(p => p.exitImmersive());
+  expect(await panel.evaluate(p => p.token)).toBe(token);
+  await drag();
+  await expect.poll(() => panel.evaluate(p => p.channel.value)).not.toBe("1");
+  await session.detach();
+});
+
 test("video zoom, silent local recording and grid divisions", async ({page}, info) => {
   await openPanel(page);
   const panel = page.locator("hik-assistant-panel");
@@ -1720,6 +1767,12 @@ test("dashboard card display options preserve simultaneous live streams", async 
   const cards = host.locator("hik-assistant-camera");
   await expect.poll(() => cards.evaluateAll(cs=>cs.filter(c=>c.video.currentTime>0).length),{timeout:20000}).toBe(2);
   await cards.first().evaluate(c=>{ c.originalPlayer = c.hls; });
+  const frame = cards.first().locator(".frame");
+  await pinchVideo(page, frame, .1, .23);
+  await expect(frame).toHaveClass(/zoomed/);
+  await expect(cards.last().locator(".frame")).not.toHaveClass(/zoomed/);
+  await pinchVideo(page, frame, .25, .08);
+  await expect(frame).not.toHaveClass(/zoomed/);
   await host.getByLabel("Card title").fill("Front door");
   await host.getByLabel("Card title").press("Tab");
   await expect(cards.first().locator(".caption")).toHaveText("Front door");
@@ -1742,6 +1795,14 @@ test("multi-camera layout and selection", async ({page}, info) => {
   await expect.poll(() => page.locator(".live-grid hik-assistant-camera").evaluateAll(
     cards => cards.filter(c => c.shadowRoot?.querySelector("video")?.readyState > 1).length
   ), {timeout:30000}).toBeGreaterThanOrEqual(2);
+  const tiles = page.locator(".live-grid hik-assistant-camera");
+  const frame = tiles.nth(1).locator(".frame");
+  await frame.scrollIntoViewIfNeeded();
+  await pinchVideo(page, frame, .1, .2);
+  await expect(frame).toHaveClass(/zoomed/);
+  await expect(tiles.first().locator(".frame")).not.toHaveClass(/zoomed/);
+  await frame.click();
+  await expect(frame).not.toHaveClass(/zoomed/);
   await page.locator(".live-grid hik-assistant-camera").evaluateAll(cards => {
     cards.forEach(card => { card.retainedPlayerTest = true; });
   });
