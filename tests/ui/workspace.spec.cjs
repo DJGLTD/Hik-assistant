@@ -1185,7 +1185,11 @@ async function pinchVideo(page, surface, from, to) {
   }));
   try {
     await session.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:fingers(from)});
-    await session.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:fingers(to)});
+    // Deliver the gesture over several rendered frames, like physical touch input.
+    for (let step = 1; step <= 4; step++) {
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+      await session.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:fingers(from+(to-from)*step/4)});
+    }
     await session.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
   } finally { await session.detach(); }
 }
@@ -1829,7 +1833,10 @@ test("dashboard card display options preserve simultaneous live streams", async 
   const cards = host.locator("hik-assistant-camera");
   await expect.poll(() => cards.evaluateAll(cs=>cs.filter(c=>c.video.currentTime>0).length),{timeout:20000}).toBe(2);
   await cards.first().evaluate(c=>{ c.originalPlayer = c.hls; });
+  await expect.poll(() => cards.evaluateAll(cs => cs.every(c =>
+    c.hasPlayed && !c.video.hidden && typeof c.cancelVideoGesture === "function"))).toBe(true);
   const frame = cards.first().locator(".frame");
+  await frame.click({trial:true});
   await pinchVideo(page, frame, .1, .23);
   await expect(frame).toHaveClass(/zoomed/);
   await expect(cards.last().locator(".frame")).not.toHaveClass(/zoomed/);
