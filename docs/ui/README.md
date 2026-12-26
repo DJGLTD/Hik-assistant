@@ -328,3 +328,13 @@ Defer history until the first frame or 3.5 seconds and limit viewer thumbnail
 requests to two at a time. The HD browser regression holds init for 2.7 seconds.
 The HD and SD screenshots use synthetic video. Measure elapsed time to moving
 video separately from steady-state camera latency.
+
+
+### 3.4.0 live relay
+
+For shared live workers, join at the newest independent part within the
+last three seconds. Send up to eight additional ready parts within 1 MiB
+per response. Do not wait to fill a batch. Recordings retain their original
+start point and one-part responses. Both live MPEG-TS tracks use a common
+200 ms timestamp offset to keep initial AAC packets above zero. This is a
+clock adjustment and adds no sleep or buffering.

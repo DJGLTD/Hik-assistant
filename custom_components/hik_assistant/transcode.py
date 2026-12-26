@@ -162,7 +162,11 @@ class TranscodeRelay:
                   "-preset", "superfast" if self.recording else "ultrafast", "-tune", "zerolatency", "-bf", "0",
                   "-pix_fmt", "yuv420p", "-g", "12"))
         return ("-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "96k",
-                *video, *(("-max_interleave_delta", "150000") if not self.recording else ()),
+                # 8 kHz AAC priming starts 128 ms before zero. With low mux
+                # delay it can arrive after video and wrap to 2**33 - 11520.
+                # Shift both clocks equally without buffering extra packets.
+                *video, *(("-max_interleave_delta", "150000", "-output_ts_offset", "0.2")
+                          if not self.recording else ()),
                 "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1",
                 "-f", "mpegts", "pipe:1")
 

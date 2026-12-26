@@ -2408,13 +2408,9 @@ class ExplorerView(HomeAssistantView):
                                  address=policy_address(request))
                 ex.audit(user, action, entry.entry_id, channel)
                 ex.active[token]["low_latency"] = body.get("lowLatency") is True
-                # Only start at part zero for a fresh producer. A shared worker
-                # may already have minutes of footage behind its current edge.
-                early = False
-                if (body.get("earlyParts") is True and ex.active[token]["low_latency"]
-                        and getattr(getattr(worker, "_stream_settings", None), "ll_hls", False)):
-                    with suppress(AttributeError, TypeError):
-                        early = not worker.add_provider("hls").sequences
+                # Shared viewers join at the newest independent live fragment.
+                early = (body.get("earlyParts") is True and ex.active[token]["low_latency"]
+                         and getattr(getattr(worker, "_stream_settings", None), "ll_hls", False))
                 ex.active[token]["early_parts"] = early
                 return web.json_response({"url": ex.stream_url(token), "token": token, "earlyParts": early,
                                           "quality": stream_quality(stream), "audio": getattr(stream, "audio", None),
@@ -2901,6 +2897,43 @@ def native_playlist(text, token, sign):
     return "\n".join(lines) + "\n"
 
 
+def live_start(track):
+    """Join an existing producer at a recent keyframe without crossing discontinuities."""
+    segments = track.get_segments()
+    if not segments or segments[0].stream_id != segments[-1].stream_id:
+        return None
+    age = 0
+    for segment in reversed(segments):
+        for index in reversed(range(len(segment.parts))):
+            part = segment.parts[index]
+            if part.has_keyframe:
+                return segment.sequence, index
+            age += part.duration
+            if age > 3:
+                return None
+    if len(segments) == 1 and not segments[0].parts:
+        return segments[0].sequence, 0
+    return None
+
+
+def append_live_parts(response, segment, index):
+    """Send ready fragments together, limiting copying and never waiting to fill a batch."""
+    chunks = [response.body]
+    size = len(response.body)
+    while index < len(segment.parts) and len(chunks) < 9:
+        data = segment.parts[index].data
+        if size + len(data) > 1024 * 1024:
+            break
+        chunks.append(data)
+        size += len(data)
+        index += 1
+    if len(chunks) > 1:
+        response.body = b"".join(chunks)
+    if segment.complete and index == len(segment.parts):
+        return segment.sequence + 1, 0
+    return segment.sequence, index
+
+
 class ExplorerStreamView(HomeAssistantView):
     """Serve HLS only to the authenticated user who opened the session."""
 
@@ -2927,6 +2960,9 @@ class ExplorerStreamView(HomeAssistantView):
             raise web.HTTPNotFound()
         sequence = part = ""
         if resource == "master_playlist.m3u8":
+            # The standard player addresses every fragment by index. Never
+            # return bundled fragments after switching back to HLS.
+            session["early_parts"] = False
             view = hls.HlsMasterPlaylistView()
         elif resource == "playlist.m3u8":
             view = hls.HlsPlaylistView()
@@ -2953,15 +2989,21 @@ class ExplorerStreamView(HomeAssistantView):
         if track is not None and response.status == 200:
             if resource == "init.mp4":
                 first = next(iter(track.get_segments()), None)
-                if first and first.sequence == 0:
+                if first:
                     with suppress(Exception):
-                        codecs = hls.get_codec_string(first.init)
-                        response.headers["Content-Type"] = f'video/mp4; codecs="{codecs}"'
-                        response.headers["Link"] = '<segment/0.0.m4s>; rel="next"'
+                        start = live_start(track) if session["kind"] == "live" else (0, 0)
+                        if start and (session["kind"] == "live" or first.sequence == 0):
+                            codecs = hls.get_codec_string(first.init)
+                            response.headers["Content-Type"] = f'video/mp4; codecs="{codecs}"'
+                            if session["kind"] == "live":
+                                start = append_live_parts(response, track.get_segment(start[0]), start[1])
+                            response.headers["Link"] = f'<segment/{start[0]}.{start[1]}.m4s>; rel="next"'
             elif segment := track.get_segment(int(sequence)):
                 index = int(part) + 1
                 number = segment.sequence
-                if segment.complete and index == len(segment.parts):
+                if session["kind"] == "live":
+                    number, index = append_live_parts(response, segment, index)
+                elif segment.complete and index == len(segment.parts):
                     number, index = number + 1, 0
                 response.headers["Link"] = f'<{number}.{index}.m4s>; rel="next"'
         if (session["kind"] == "live" and resource == "playlist.m3u8"

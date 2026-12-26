@@ -2563,3 +2563,36 @@ def test_channel_permissions_match_individual_checks():
         for address in ("192.168.1.1", "192.168.1.2", "203.0.113.1", None):
             allowed = channel_permissions(policy, user, 1, is_local_peer(policy, address), "rec")
             assert allowed == {p for p in PERMISSIONS if permitted(policy, user, 1, p, address, "rec")}
+
+
+def test_shared_live_start_uses_only_recent_independent_frames():
+    key = SimpleNamespace(has_keyframe=True, duration=.15)
+    delta = SimpleNamespace(has_keyframe=False, duration=.15)
+    old = SimpleNamespace(stream_id=4, sequence=50, parts=[key])
+    new = SimpleNamespace(stream_id=4, sequence=51, parts=[delta, key, delta])
+    track = SimpleNamespace(get_segments=lambda: [old, new])
+    assert explorer.live_start(track) == (51, 1)
+    new.parts = [delta]
+    assert explorer.live_start(track) == (50, 0)
+    new.parts = [delta] * 25
+    assert explorer.live_start(track) is None
+    new.parts = [key]
+    new.stream_id = 5
+    assert explorer.live_start(track) is None
+    track.get_segments = lambda: [SimpleNamespace(stream_id=5, sequence=0, parts=[])]
+    assert explorer.live_start(track) == (0, 0)
+
+
+def test_live_batches_join_from_keyframe_and_bound_response():
+    from aiohttp import web
+
+    segment = SimpleNamespace(sequence=17, complete=True,
+                              parts=[SimpleNamespace(data=x) for x in (b"old", b"key", b"delta")])
+    response = web.Response(body=b"init")
+    assert explorer.append_live_parts(response, segment, 1) == (18, 0)
+    assert response.body == b"initkeydelta"
+    segment.complete = False
+    assert explorer.append_live_parts(response, segment, 3) == (17, 3)
+    segment.parts.append(SimpleNamespace(data=bytes(1024 * 1024)))
+    assert explorer.append_live_parts(response, segment, 3) == (17, 3)
+    assert response.body == b"initkeydelta"
