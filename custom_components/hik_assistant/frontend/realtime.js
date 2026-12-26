@@ -51,9 +51,17 @@ class HikAssistantRealtime extends HTMLElement {
       pc.onconnectionstatechange = () => {
         if (current() && ["failed", "closed"].includes(pc.connectionState)) this.fail(generation);
       };
-      this.videoElement.onplaying = () => {
-        if (current()) this.status({type:"web_rtc", connecting:false});
+      // Audio can start before the first decodable video frame.
+      const ready = () => {
+        if (!current() || !this.videoElement.videoWidth || this.videoElement.paused) return;
+        this.videoElement.onplaying = this.videoElement.onresize = null;
+        this.status({type:"web_rtc", connecting:false});
       };
+      if (this.videoElement.requestVideoFrameCallback) {
+        this.frame = this.videoElement.requestVideoFrameCallback(ready);
+      } else {
+        this.videoElement.onplaying = this.videoElement.onresize = ready;
+      }
       pc.addTransceiver("video", {direction:"recvonly"});
       pc.addTransceiver("audio", {direction:"recvonly"});
       await pc.setLocalDescription(await pc.createOffer());
@@ -64,7 +72,8 @@ class HikAssistantRealtime extends HTMLElement {
           if (!current()) return;
           if (message.type === "session") {
             session = message.session_id;
-            for (const candidate of local.splice(0)) await sendCandidate(candidate);
+            // Do not block the remote answer on a round trip per local candidate.
+            for (const candidate of local.splice(0)) void sendCandidate(candidate);
           } else if (message.type === "answer") {
             await pc.setRemoteDescription({type:"answer", sdp:message.answer});
             answered = true;
@@ -76,7 +85,7 @@ class HikAssistantRealtime extends HTMLElement {
       }, {type:"camera/webrtc/offer", entity_id:entity, offer:pc.localDescription.sdp});
       if (!current()) { unsubscribe(); return; }
       this.unsubscribe = unsubscribe;
-      this.monitor = setInterval(() => this.checkStats(pc, generation), 5000);
+      this.monitor = setInterval(() => this.checkStats(pc, generation), 2000);
     } catch (_) { this.fail(generation); }
   }
   async checkStats(pc, generation) {
@@ -92,7 +101,7 @@ class HikAssistantRealtime extends HTMLElement {
         const emitted = report.jitterBufferEmittedCount - previous.jitterBufferEmittedCount;
         const delay = report.jitterBufferDelay - previous.jitterBufferDelay;
         const stalled = report.framesDecoded !== undefined && report.framesDecoded === previous.framesDecoded;
-        const slow = emitted > 0 && delay / emitted > 1;
+        const slow = emitted > 0 && delay / emitted > .6;
         this.badSamples = stalled || slow ? (this.badSamples || 0) + 1 : 0;
         if (this.badSamples >= 2) this.recover(generation);
       });
@@ -108,7 +117,7 @@ class HikAssistantRealtime extends HTMLElement {
     this.status({type:"web_rtc", connecting:true});
     this.retry = setTimeout(() => {
       if (this.generation === next && this.isConnected) this.start(hass, entity);
-    }, 1000);
+    }, 200);
   }
   fail(generation) {
     if (generation !== this.generation) return;
@@ -123,7 +132,9 @@ class HikAssistantRealtime extends HTMLElement {
     this.badSamples = 0;
     if (this.unsubscribe) { this.unsubscribe(); this.unsubscribe = null; }
     if (this.pc) { this.pc.onconnectionstatechange = null; this.pc.close(); this.pc = null; }
-    this.videoElement.onplaying = null;
+    if (this.frame != null) this.videoElement.cancelVideoFrameCallback?.(this.frame);
+    this.frame = null;
+    this.videoElement.onplaying = this.videoElement.onresize = null;
     this.videoElement.srcObject = null;
   }
   disconnectedCallback() { this.close(); }

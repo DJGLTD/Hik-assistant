@@ -131,6 +131,23 @@ test("live watchdog catches up only to a seekable stream edge", () => {
   assert.equal(card.video.currentTime, 35);
 });
 
+test("eight seconds of HLS lag catches up once while three seconds remains stable", () => {
+  const card = Object.create(loadCard());
+  Object.assign(card, {token:"s", visible:true, isConnected:true, hasPlayed:true,
+    transport:{}, hls:{latency:8, targetLatency:3, liveSyncPosition:97},
+    video:{currentTime:92, paused:false, seekable:{length:1,start:()=>0,end:()=>100}}});
+  card.checkLiveProgress("s",{});
+  assert.equal(card.video.currentTime,97);
+  card.hls.liveSyncPosition = 102;
+  card.video.seekable.end = () => 105;
+  card.checkLiveProgress("s",{});
+  assert.equal(card.video.currentTime,97);
+  card.lastCatchUp = 0;
+  card.hls.latency = 3;
+  card.checkLiveProgress("s",{});
+  assert.equal(card.video.currentTime,97);
+});
+
 test("a stream returned after the card leaves view is closed", async () => {
   const card = Object.create(loadCard());
   const calls = [];
@@ -157,13 +174,16 @@ test("live card requests low latency HLS and allows gentle catch-up", async () =
   class Hls {
     static isSupported() { return true; }
     static DefaultConfig = {manifestLoadPolicy:{default:{}}, playlistLoadPolicy:{default:{}}};
-    static Events = {ERROR:"error", MANIFEST_PARSED:"parsed"};
-    constructor(config) { options = config; }
-    on() {}
+    static Events = {ERROR:"error", MANIFEST_PARSED:"parsed", LEVEL_LOADED:"level"};
+    constructor(config) { options = this.config = config; }
+    on(name, fn) { this[name] = fn; }
     loadSource() {}
     attachMedia() {}
   }
   const card = Object.create(loadCard({Hls}));
+  card.liveMedia = vm.runInNewContext(fs.readFileSync(path.join(__dirname,
+    "../custom_components/hik_assistant/frontend/media-loader.js"), "utf8").replaceAll("export ", "") + ";({followLiveEdge,loadHls,liveDelay})",
+    {window:{Hls}});
   card.visible = card.isConnected = true;
   card.message = {};
   card.video = {play:() => Promise.resolve()};
@@ -174,10 +194,15 @@ test("live card requests low latency HLS and allows gentle catch-up", async () =
   clearInterval(card.liveHeartbeat);
   clearTimeout(card.liveRetry);
   assert.equal(options.lowLatencyMode, true);
-  assert.equal(options.maxLiveSyncPlaybackRate, 1.05);
-  assert.equal(options.liveSyncDurationCount, 2);
-  assert.equal(options.liveMaxLatencyDurationCount, 4);
+  assert.equal(options.maxLiveSyncPlaybackRate, 1.1);
+  assert.equal(options.liveSyncDuration, 2);
+  card.hls.level(null,{details:{live:true,targetduration:6}});
+  assert.equal(card.hls.targetLatency,9);
+  card.hls.config.liveSyncDuration = 9;
+  card.hls.level(null,{details:{live:true,targetduration:6,partTarget:1}});
+  assert.equal(card.hls.targetLatency,1.65);
   assert.equal(request.lowLatency, true);
+  assert.equal(request.earlyParts, true);
 });
 
 test("native WebRTC playback is tracked and closed with the card", async () => {

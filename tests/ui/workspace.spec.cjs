@@ -139,6 +139,90 @@ test("built-in WebRTC starts without waiting for generic camera capabilities", a
   expect(result).toEqual({started:true, checked:false});
 });
 
+test("stalled HD WebRTC opens authenticated HD parts promptly", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  const bytes = require("node:fs").readFileSync(path.join(__dirname,"generated/parts.mp4"));
+  const split = bytes.indexOf("moof") - 4;
+  let authenticated = false;
+  await page.route("**/api/hik_assistant/stream/hd/**", async route => {
+    const name = route.request().url().split("/").pop();
+    // Simulate a cold camera whose first keyframe misses the old 2.3 s cutoff.
+    if (name === "init.mp4") await new Promise(resolve => setTimeout(resolve, 2700));
+    if (name === "init.mp4") return route.fulfill({body:bytes.subarray(0,split),
+      headers:{"Content-Type":'video/mp4; codecs="avc1.42c01e"', Link:'<segment/0.0.m4s>; rel="next"'}});
+    if (name === "0.0.m4s") {
+      authenticated = !!(await route.request().headerValue("authorization"));
+      return route.fulfill({body:bytes.subarray(split),headers:{Link:'<0.1.m4s>; rel="next"'}});
+    }
+    if (name !== "0.1.m4s") return route.abort();
+  });
+  await panel.evaluate(async p => {
+    await import("/hik-assistant-static/realtime.js");
+    customElements.get("hik-assistant-realtime").prototype.start = () => {};
+    const api = p.api.bind(p);
+    p._hass = {...p._hass, states:{...p._hass.states, "camera.fixture":{state:"idle"}}};
+    p.api = async (action, data, signal) => {
+      if (action === "native_live") return {token:"native",entity_id:"camera.fixture",quality:"main"};
+      if (action === "live" && data.quality === "main" && data.earlyParts) {
+        p.relayDelay = performance.now() - p.hdStart;
+        return {token:"hd",quality:"main",earlyParts:true,url:"/api/hik_assistant/stream/hd/master_playlist.m3u8"};
+      }
+      return api(action,data,signal);
+    };
+    p.selectCamera(p.tiles[0].entry,p.tiles[0].channel);
+    p.liveQuality = "main";
+    p.hdStart = performance.now();
+    await p.liveView();
+  });
+  await expect.poll(()=>panel.evaluate(p=>p.token==="hd" && p.video.currentTime>.15),{timeout:7000}).toBe(true);
+  expect(await panel.evaluate(p=>p.relayDelay)).toBeLessThan(4000);
+  expect(authenticated).toBe(true);
+  if (process.env.CAPTURE_HD) await panel.locator(".stage").screenshot({path:"docs/ui/screenshots/hd-"+info.project.name+".png"});
+  await panel.evaluate(p=>p.endWatch());
+});
+
+test("SD panel and dashboard card start from fresh authenticated parts", async ({page}, info) => {
+  await openPanel(page);
+  const bytes = require("node:fs").readFileSync(path.join(__dirname,"generated/parts.mp4"));
+  const split = bytes.indexOf("moof") - 4;
+  const received = new Set();
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body.action !== "live" || !body.earlyParts || !body.lowLatency) return route.continue();
+    const token = body.purpose === "Dashboard live view" ? "sdcard" : "sdpanel";
+    return route.fulfill({json:{token,quality:"sub",earlyParts:true,
+      url:"/api/hik_assistant/stream/"+token+"/master_playlist.m3u8"}});
+  });
+  await page.route("**/api/hik_assistant/stream/sd*/**", async route => {
+    const url = route.request().url();
+    if (url.endsWith("/init.mp4")) return route.fulfill({body:bytes.subarray(0,split),
+      headers:{"Content-Type":'video/mp4; codecs="avc1.42c01e"',Link:'<segment/0.0.m4s>; rel="next"'}});
+    if (url.endsWith("/0.0.m4s")) {
+      if (await route.request().headerValue("authorization")) received.add(url.split("/").at(-3));
+      return route.fulfill({body:bytes.subarray(split),headers:{Link:'<0.1.m4s>; rel="next"'}});
+    }
+    if (!url.endsWith("/0.1.m4s")) return route.abort();
+  });
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  await expect.poll(()=>panel.evaluate(p=>p.video.currentTime>.1 && p.liveQuality==="sub")).toBe(true);
+  if (process.env.CAPTURE_SD) await panel.locator(".stage").screenshot({path:"docs/ui/screenshots/sd-"+info.project.name+".png"});
+  await panel.evaluate(async p => {
+    await p.endWatch();
+    await import("/hik-assistant-static/camera-card.js");
+    const card = document.createElement("hik-assistant-camera");
+    card.style.cssText = "position:fixed;inset:0;z-index:999";
+    card.hass = p._hass;
+    card.setConfig({entry:"recorder",channel:1,quality:"sub"});
+    document.body.append(card);
+  });
+  const card = page.locator("body > hik-assistant-camera");
+  await expect.poll(()=>card.evaluate(c=>c.hasPlayed && c.video.currentTime>.1)).toBe(true);
+  expect([...received].sort()).toEqual(["sdcard","sdpanel"]);
+  await card.evaluate(c=>c.remove());
+});
+
 test("stale camera previews recheck promptly after background refresh", async ({page}) => {
   await configureFixture(page);
   let requests = 0;
@@ -633,7 +717,9 @@ test("timeline loads subsequent event pages and retries failures", async ({page}
     const original = p.api.bind(p);
     let failed = false;
     p.api = (action, data) => {
-      if (action !== "viewer_events" || !data.markersOnly) return original(action, data);
+      if (!data?.markersOnly) return original(action, data);
+      if (action !== (p.token ? "viewer_events" : "events") || (p.token && data.token !== p.token))
+        throw new Error("Invalid marker session");
       const start = Date.parse(data.start);
       if (!data.page.offset) return Promise.resolve({result:[{time:new Date(start+1000).toISOString(),
         type:"peopleDetection"}], nextPage:{id:"fixture",offset:100}});
@@ -854,6 +940,81 @@ async function capture(page, name, project) {
   }
 }
 
+for (const access of [false, true]) test((access ? "Akuvox " : "") + "event playback opens directly and reuses authorised buffered video", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  const actions = [];
+  let play;
+  const stamp = new Date(Date.now() - 300000).toISOString();
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/hik_assistant/explorer/image/synthetic-event", route =>
+    route.fulfill({path:path.join(__dirname, "generated/scene.jpg"), contentType:"image/jpeg"}));
+  await page.route("**/api/hik_assistant/stream/play.m3u8", async route => {
+    await held;
+    await route.continue();
+  });
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (["play","recordings","watch_seek"].includes(body.action)) actions.push(body.action);
+    if (access && body.action === "access_frame") {
+      return route.fulfill({json:{image:require("node:fs").readFileSync(path.join(__dirname, "generated/scene.jpg"), "base64")}});
+    }
+    if (body.action === "viewer_events") {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.result = [{...data.result[0],time:stamp, ...(access
+        ? {accessEventId:"gate-1", deviceName:"Gate", actor:"Alex Example"}
+        : {image:{previewToken:"synthetic-event"}})}];
+      return route.fulfill({json:data});
+    }
+    if (body.action !== "play") return route.continue();
+    const response = await route.fetch();
+    play = body;
+    return route.fulfill({json:{...await response.json(), playbackStart:access ? body.start : body.eventTime, offset:access ? 1 : 0}});
+  });
+  await panel.getByRole("button", {name:"View North entrance live"}).click();
+  const event = panel.locator(".viewer-event").first().getByRole("button").first();
+  const thumbnail = panel.locator(".viewer-event img").first();
+  await expect.poll(async () => event.evaluate(el => {
+    el.scrollIntoView({block:"center"});
+    return el.isConnected;
+  })).toBe(true);
+  await expect.poll(() => thumbnail.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+  if (access) {
+    await expect(event).toContainText("Alex Example");
+    if (process.env.CAPTURE_ACTOR === "1") await panel.locator(".viewer-event").first().screenshot({
+      path:path.join("docs/ui/screenshots", "actor-" + info.project.name + ".png")
+    });
+  }
+  if (access) await thumbnail.click();
+  else await event.click();
+  try {
+    await expect(panel.locator(".stage .badge")).toContainText("Opening recording");
+    expect(actions[0]).toBe("play");
+    expect(Date.parse(play.eventTime) - Date.parse(play.start)).toBe(1000);
+    await expect(panel.locator(".stage canvas.stage-preview")).toBeVisible();
+    await panel.locator(".stage").evaluate(el => el.scrollIntoView({block:"center"}));
+    await capture(page, access ? "access-start" : "event-start", info.project.name);
+  } finally { release(); }
+  await expect(panel.locator(".stage .badge")).toHaveText("Playback");
+  await expect(panel.locator(".stage canvas.stage-preview")).toHaveCount(0);
+  await expect.poll(() => panel.evaluate(p => p.token && !p.timelinePanel.hidden)).toBe(true);
+  await panel.evaluate(async p => {
+    const original = p.api.bind(p);
+    p.api = (action, data, ...rest) => {
+      if (data?.markersOnly && (action !== "viewer_events" || data.token !== p.token))
+        return Promise.reject(new Error("Missing playback session"));
+      return original(action, data, ...rest);
+    };
+    try { await p.loadTimeline(); } finally { p.api = original; }
+  });
+  await expect(panel.getByText("Timeline events unavailable.", {exact:true})).toHaveCount(0);
+  await event.click();
+  await expect.poll(() => actions.filter(a => a === "watch_seek").length).toBe(1);
+  expect(actions.filter(a => a === "play")).toHaveLength(1);
+});
+
 test("personal groups preserve recorder identity and two-camera views", async ({page},info) => {
   await configureFixture(page);
   await page.route("**/api/hik_assistant/explorer",async route => {
@@ -1036,6 +1197,178 @@ test("time range download and local gallery retention", async ({page},info) => {
   await dialog.getByText("Delete",{exact:true}).first().click();
   await dialog.getByText("Confirm deletion").click();
   await expect(dialog.locator("article")).toHaveCount(1);
+});
+
+test("PTZ joystick sends bounded moves, recentres and keeps presets", async ({page}, info) => {
+  await openPanel(page);
+  await page.emulateMedia({colorScheme:"dark"});
+  const moves = [];
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const body = route.request().postDataJSON();
+    if (body.action === "ptz_status") return route.fulfill({json:{supported:true,presets:[{id:3,name:"Entrance"}]}});
+    if (["ptz","ptz_preset"].includes(body.action)) {
+      moves.push(body.direction === "joystick" ? [body.pan,body.tilt] : body.direction || body.preset);
+      return route.fulfill({json:{ok:true}});
+    }
+    return route.continue();
+  });
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  await expect.poll(() => panel.locator(".stage video").evaluate(v => v.currentTime)).toBeGreaterThan(0);
+  await panel.locator(".toolbar").getByRole("button",{name:"PTZ",exact:true}).click();
+  const pad = panel.locator(".ptz-pad");
+  await expect.poll(async () => panel.evaluate(p => p.ptzPanel.getBoundingClientRect().bottom <=
+    p.shadowRoot.querySelector(".bottom-nav").getBoundingClientRect().top + 1)).toBe(true);
+  const box = await pad.boundingBox();
+  const x = box.x+box.width/2, y = box.y+box.height/2;
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, dx=0, dy=0) => cdp.send("Input.dispatchTouchEvent",{
+    type,touchPoints:type === "touchEnd" || type === "touchCancel" ? [] : [{x:x+dx,y:y+dy}]
+  });
+  await touch("touchStart");
+  await touch("touchMove",3,1);
+  expect(moves).toHaveLength(0);
+  await touch("touchMove",45,0);
+  await expect.poll(() => moves[0]?.[0]).toBeGreaterThan(0);
+  expect(moves[0][1]).toBe(0);
+  await touch("touchMove",15,15);
+  await expect.poll(() => moves.at(-1)?.[1]).toBeLessThan(0);
+  expect(moves.at(-1)[0]).toBeGreaterThan(0);
+  expect(moves.at(-1)[0]).toBeLessThan(moves[0][0]);
+  if (process.env.CAPTURE_PTZ === "1")
+    await panel.locator(".ptz-panel").screenshot({path:"docs/ui/screenshots/joystick-"+info.project.name+".png"});
+  await touch("touchMove",0,-48);
+  await expect.poll(() => moves.at(-1)?.[1]).toBeGreaterThan(0);
+  expect(moves.at(-1)[0]).toBe(0);
+  await touch("touchEnd");
+  await expect(pad).not.toHaveClass(/dragging/);
+  await page.waitForTimeout(520);
+  expect(moves.at(-1)).toEqual([0,0]);
+  const count = moves.length;
+  await touch("touchStart");
+  await touch("touchMove",-42,0);
+  await touch("touchCancel");
+  await page.waitForTimeout(550);
+  expect(moves[count][0]).toBeLessThan(0);
+  expect(moves.at(-1)).toEqual([0,0]);
+  await cdp.detach();
+  await pad.press("ArrowDown");
+  await expect.poll(() => moves.some(v => v[0] === 0 && v[1] < 0)).toBe(true);
+  await page.waitForTimeout(480);
+  await panel.getByRole("button",{name:"Go to preset"}).click();
+  await expect.poll(() => moves.at(-1)).toBe(3);
+  await panel.locator(".toolbar").getByRole("button",{name:"Playback",exact:true}).click();
+  await expect(pad).toBeHidden();
+});
+
+async function panZoomed(page, surface) {
+  const session = await page.context().newCDPSession(page);
+  const box = await surface.boundingBox();
+  const media = surface.locator("video").first();
+  const before = await media.boundingBox();
+  try {
+    for (const [type,x,y] of [["touchStart",.45,.65],["touchMove",.52,.59],["touchMove",.62,.5]]) {
+      await session.send("Input.dispatchTouchEvent",{type,touchPoints:[{x:box.x+box.width*x,y:box.y+box.height*y}]});
+    }
+    await session.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+    await expect.poll(async () => (await media.boundingBox()).x-before.x).toBeGreaterThan(box.width*.12);
+    expect((await media.boundingBox()).y-before.y).toBeLessThan(-box.height*.1);
+  } finally { await session.detach(); }
+}
+
+test("recording starts from authenticated parts and falls back on incompatible media", async ({page}, info) => {
+  await openPanel(page);
+  const bytes = require("node:fs").readFileSync(path.join(__dirname,"generated/parts.mp4"));
+  const split = bytes.indexOf("moof") - 4;
+  expect(split).toBeGreaterThan(0);
+  const panel = page.locator("hik-assistant-panel");
+  const root = "/api/hik_assistant/stream/recorded/";
+  let fallback = 0, authenticated = false, supported = true;
+  await page.route("**"+root+"**",async route => {
+    const name = new URL(route.request().url()).pathname.slice(root.length);
+    if (name === "init.mp4") return route.fulfill({body:bytes.subarray(0,split),
+      headers:{"Content-Type":supported ? 'video/mp4; codecs="avc1.42c01e"' : "video/mp4",
+        Link:'<segment/0.0.m4s>; rel="next"'}});
+    if (name === "segment/0.0.m4s") {
+      authenticated = !!(await route.request().headerValue("authorization"));
+      return route.fulfill({body:bytes.subarray(split),headers:{Link:'<0.1.m4s>; rel="next"'}});
+    }
+    if (name === "segment/0.1.m4s") return;
+    if (name === "master_playlist.m3u8") {
+      fallback++;
+      const playlist = await route.fetch({url:new URL("/api/hik_assistant/stream/play.m3u8",page.url()).href});
+      return route.fulfill({response:playlist,body:(await playlist.text()).replaceAll("segment","../segment")});
+    }
+    return route.abort();
+  });
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  const play = token => panel.evaluate((p,token) => p.watch({token,earlyParts:true,offset:.3,
+    playbackStart:new Date(Date.now()-60000).toISOString(),
+    url:"/api/hik_assistant/stream/recorded/master_playlist.m3u8"},"playback"),token);
+  await play("first");
+  await expect.poll(()=>panel.evaluate(p=>p.playbackBufferToken==="first" && p.video.currentTime>.5)).toBe(true);
+  expect(authenticated).toBe(true);
+  expect(fallback).toBe(0);
+  if (process.env.CAPTURE_EARLY) await panel.locator(".stage").screenshot({path:"docs/ui/screenshots/early-"+info.project.name+".png"});
+  supported = false;
+  await play("second");
+  await expect.poll(()=>panel.evaluate(p=>p.playbackBufferToken==="second" && p.video.currentTime>.5)).toBe(true);
+  expect(fallback).toBe(1);
+  await panel.evaluate(p=>p.endWatch());
+});
+
+async function pinchVideo(page, surface, from, to) {
+  const session = await page.context().newCDPSession(page);
+  const box = await surface.boundingBox();
+  const fingers = radius => [-1,1].map((sign,id) => ({
+    id:id+1, x:box.x+box.width*(0.4+sign*radius), y:box.y+box.height*0.55
+  }));
+  try {
+    await session.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:fingers(from)});
+    // Deliver the gesture over several rendered frames, like physical touch input.
+    for (let step = 1; step <= 4; step++) {
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+      await session.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:fingers(from+(to-from)*step/4)});
+    }
+    await session.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+  } finally { await session.detach(); }
+}
+
+test("direct pinch keeps video playing and restores camera swiping", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  const stage = panel.locator(".stage");
+  await expect.poll(() => stage.locator("video").evaluate(v => v.currentTime)).toBeGreaterThan(0);
+  await stage.scrollIntoViewIfNeeded();
+  const token = await panel.evaluate(p => p.token);
+  await pinchVideo(page, stage, .1, .2);
+  await expect(stage.locator(".media-state")).toContainText("2×");
+  expect(await stage.evaluate(el => parseFloat(el.style.getPropertyValue("--zx"))/el.clientWidth)).toBeCloseTo(-.4,1);
+  if (process.env.CAPTURE_UI === "1") await stage.screenshot({path:"docs/ui/screenshots/pinch-"+info.project.name+".png"});
+  const session = await page.context().newCDPSession(page);
+  const box = await stage.boundingBox();
+  const drag = async () => {
+    for (const [type,offset] of [["touchStart",.7],["touchMove",.4],["touchEnd",0]])
+      await session.send("Input.dispatchTouchEvent",{type,touchPoints:offset ? [{x:box.x+box.width*offset,y:box.y+box.height*.6}] : []});
+  };
+  await drag();
+  expect(await stage.evaluate(el => parseFloat(el.style.getPropertyValue("--zx"))/el.clientWidth)).toBeCloseTo(-.7,1);
+  await panZoomed(page,stage);
+  if (process.env.CAPTURE_PAN === "1") await stage.screenshot({path:"docs/ui/screenshots/pan-"+info.project.name+".png"});
+  await pinchVideo(page,stage,.25,.1);
+  await expect(stage).not.toHaveClass(/zooming/);
+  await panel.evaluate(p => p.enterImmersive(p.viewer, false));
+  await pinchVideo(page,stage,.08,.2);
+  await expect(stage.locator(".media-state")).toContainText("2.5×");
+  await panZoomed(page,stage);
+  await pinchVideo(page,stage,.25,.06);
+  await expect(stage).not.toHaveClass(/zooming/);
+  await panel.evaluate(p => p.exitImmersive());
+  expect(await panel.evaluate(p => p.token)).toBe(token);
+  await drag();
+  await expect.poll(() => panel.evaluate(p => p.channel.value)).not.toBe("1");
+  await session.detach();
 });
 
 test("video zoom, silent local recording and grid divisions", async ({page}, info) => {
@@ -1613,6 +1946,61 @@ test("timeline stays centered while dragging in either direction", async ({page}
   await center();
 });
 
+test("dashboard card display options preserve simultaneous live streams", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  await panel.evaluate(async p => {
+    await import("/hik-assistant-static/camera-card.js");
+    const host = document.createElement("section");
+    host.id = "card-check";
+    host.style.cssText = "position:fixed;inset:0;z-index:999;background:var(--primary-background-color);padding:16px;overflow:auto";
+    const pair = document.createElement("div");
+    pair.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:8px;max-width:720px;margin:auto";
+    host.append(pair);
+    document.body.append(host);
+    for (const channel of [1,2]) {
+      const card = document.createElement("hik-assistant-camera");
+      card.hass = p._hass;
+      card.setConfig({entry:"recorder",channel,name:"Test recorder · Camera "+channel});
+      pair.append(card);
+    }
+    const card = pair.firstElementChild;
+    const editor = card.constructor.getConfigElement();
+    editor.style.cssText = "display:block;max-width:480px;margin:16px auto";
+    editor.setConfig(card.config);
+    editor.hass = p._hass;
+    editor.addEventListener("config-changed",e => card.setConfig(e.detail.config));
+    host.append(editor);
+  });
+  const host = page.locator("#card-check");
+  const cards = host.locator("hik-assistant-camera");
+  await expect.poll(() => cards.evaluateAll(cs=>cs.filter(c=>c.video.currentTime>0).length),{timeout:20000}).toBe(2);
+  await cards.first().evaluate(c=>{ c.originalPlayer = c.hls; });
+  await expect.poll(() => cards.evaluateAll(cs => cs.every(c =>
+    c.hasPlayed && !c.video.hidden && typeof c.cancelVideoGesture === "function"))).toBe(true);
+  const frame = cards.first().locator(".frame");
+  await frame.click({trial:true});
+  await pinchVideo(page, frame, .1, .23);
+  await expect(frame).toHaveClass(/zoomed/);
+  await panZoomed(page,frame);
+  await expect(cards.last().locator(".frame")).not.toHaveClass(/zoomed/);
+  await pinchVideo(page, frame, .25, .08);
+  await expect(frame).not.toHaveClass(/zoomed/);
+  await host.getByLabel("Card title").fill("Front door");
+  await host.getByLabel("Card title").press("Tab");
+  await expect(cards.first().locator(".caption")).toHaveText("Front door");
+  await host.getByLabel("Show HLS delay estimate").uncheck();
+  await expect(cards.first().locator(".transport")).toHaveText("● HLS");
+  await host.getByLabel("Show title").uncheck();
+  await host.getByLabel("Show stream badge").uncheck();
+  await expect(cards.first().locator(".caption")).toBeHidden();
+  await expect(cards.first().locator(".transport")).toBeHidden();
+  await expect(cards.first().getByRole("button")).toHaveAccessibleName("Open live view for Front door");
+  await expect(cards.last().locator(".caption")).toBeVisible();
+  expect(await cards.first().evaluate(c=>!!c.hls && c.originalPlayer===c.hls && !c.video.paused)).toBe(true);
+  await capture(page, "card-display", info.project.name);
+});
+
 test("multi-camera layout and selection", async ({page}, info) => {
   await openPanel(page);
   await page.getByRole("button",{name:"Live grid"}).click();
@@ -1620,6 +2008,15 @@ test("multi-camera layout and selection", async ({page}, info) => {
   await expect.poll(() => page.locator(".live-grid hik-assistant-camera").evaluateAll(
     cards => cards.filter(c => c.shadowRoot?.querySelector("video")?.readyState > 1).length
   ), {timeout:30000}).toBeGreaterThanOrEqual(2);
+  const tiles = page.locator(".live-grid hik-assistant-camera");
+  const frame = tiles.nth(1).locator(".frame");
+  await frame.scrollIntoViewIfNeeded();
+  await pinchVideo(page, frame, .1, .2);
+  await expect(frame).toHaveClass(/zoomed/);
+  await panZoomed(page,frame);
+  await expect(tiles.first().locator(".frame")).not.toHaveClass(/zoomed/);
+  await frame.click();
+  await expect(frame).not.toHaveClass(/zoomed/);
   await page.locator(".live-grid hik-assistant-camera").evaluateAll(cards => {
     cards.forEach(card => { card.retainedPlayerTest = true; });
   });

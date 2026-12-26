@@ -2,11 +2,54 @@
 
 import asyncio
 from contextlib import suppress
+from dataclasses import replace
 import logging
 import re
 import secrets
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def tune_live_worker(worker, *, relayed=False):
+    """Shorten LL-HLS parts locally without changing the keyframe window."""
+    # Only our loopback relay has a known MPEG-TS layout. Keep direct RTSP
+    # probing and explicit Home Assistant overrides intact.
+    options = getattr(worker, "pyav_options", None)
+    if relayed and isinstance(options, dict):
+        worker.pyav_options = {"analyzeduration": "350000", **options}
+    settings = getattr(worker, "_stream_settings", None)
+    if not getattr(settings, "ll_hls", False):
+        return
+    # Preserve HA's full segment duration. Shorter initial segments can cause
+    # a second startup stall while a long-GOP camera prepares the next segment.
+    with suppress(AttributeError, TypeError, ValueError):
+        if settings.part_target_duration > 2 / 15:
+            worker._stream_settings = replace(
+                settings, part_target_duration=2 / 15,
+                hls_advance_part_limit=max(settings.hls_advance_part_limit, 23),
+            )
+
+
+def tune_recording_worker(worker, *, short_lead=False):
+    """Reduce the first playlist wait for our MPEG-TS recording relay only."""
+    # HA exposes no per-stream duration argument. Replace the worker's copy
+    # before add_provider, never edit the global settings or a live worker.
+    settings = getattr(worker, "_stream_settings", None)
+    if getattr(settings, "ll_hls", False):
+        with suppress(AttributeError, TypeError, ValueError):
+            # Keep the requested offset inside the first complete segment.
+            # HA allows 100ms tolerance for keyframe alignment.
+            part = min(settings.part_target_duration, 0.2) if short_lead else settings.part_target_duration
+            target = max(2.0 if short_lead else 3.0, 3 * part) - 0.1
+            if settings.min_segment_duration > target:
+                worker._stream_settings = replace(
+                    settings, min_segment_duration=target, part_target_duration=part,
+                    hls_advance_part_limit=max(settings.hls_advance_part_limit, int(3 / part)),
+                )
+    options = getattr(worker, "pyav_options", None)
+    if isinstance(options, dict):
+        # Our relay emits MPEG-TS with optional AAC, so avoid a long probe.
+        worker.pyav_options = {"analyzeduration": "350000", **options}
 
 
 def needs_h264(codec):
@@ -55,10 +98,11 @@ def stream_quality(stream):
 class TranscodeRelay:
     """Serve browser-compatible MPEG-TS over loopback HTTP."""
 
-    def __init__(self, binary, source, *, copy_video=False):
+    def __init__(self, binary, source, *, copy_video=False, recording=False):
         self.binary = binary
         self.source = source
         self.copy_video = copy_video
+        self.recording = recording
         self.token = secrets.token_urlsafe(32)
         self.server = None
         self.tasks = set()
@@ -84,7 +128,9 @@ class TranscodeRelay:
             output = self.output_arguments()
             process = await asyncio.create_subprocess_exec(
                 self.binary, "-nostdin", "-loglevel", "error", "-threads", "2",
-                "-rtsp_transport", "tcp", "-i", self.source,
+                "-rtsp_transport", "tcp",
+                "-analyzeduration", "350000" if self.recording else "500000",
+                "-i", self.source,
                 *output, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
             errors = asyncio.create_task(self._read_errors(process.stderr))
@@ -113,10 +159,15 @@ class TranscodeRelay:
         """Convert camera audio to AAC while optionally preserving the video stream."""
         video = (("-c:v", "copy") if self.copy_video else
                  ("-vf", "scale=w='min(1280,iw)':h=-2", "-c:v", "libx264", "-threads", "2",
-                  "-preset", "superfast", "-tune", "zerolatency", "-bf", "0",
+                  "-preset", "superfast" if self.recording else "ultrafast", "-tune", "zerolatency", "-bf", "0",
                   "-pix_fmt", "yuv420p", "-g", "12"))
         return ("-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "96k",
-                *video, "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1",
+                # 8 kHz AAC priming starts 128 ms before zero. With low mux
+                # delay it can arrive after video and wrap to 2**33 - 11520.
+                # Shift both clocks equally without buffering extra packets.
+                *video, *(("-max_interleave_delta", "150000", "-output_ts_offset", "0.2")
+                          if not self.recording else ()),
+                "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1",
                 "-f", "mpegts", "pipe:1")
 
     @staticmethod

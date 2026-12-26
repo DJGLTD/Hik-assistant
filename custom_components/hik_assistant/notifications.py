@@ -305,6 +305,7 @@ class EventNotificationsView(HomeAssistantView):
                 message["snapshot"] = explorer.snapshot(image, device.entry.entry_id, alert.channel_id, event_time)
         if alert.detection_target:
             message["detection_target"] = alert.detection_target
+        if alert.region_id or alert.detection_target:
             message["region_id"] = alert.region_id
 
         self.hass.bus.fire(

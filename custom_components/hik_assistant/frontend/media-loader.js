@@ -17,3 +17,151 @@ export function loadHls() {
   }
   return loading;
 }
+
+// The estimated playlist edge can drift behind actual buffered frames.
+export function liveDelay(hls, video) {
+  const ranges = video.buffered;
+  const ahead = ranges?.length ? ranges.end(ranges.length - 1) - video.currentTime : 0;
+  return Math.max(0, ahead, hls.latency);
+}
+
+// One controller per live player. No polling, extra playlist requests or playback seeks.
+export function followLiveEdge(hls, video, onStall) {
+  let part = 0, extra = 0, reduceAfter = 0, correctedAt = -Infinity;
+  const tune = () => {
+    const target = Math.max(.30, 1.65 * part) + extra;
+    if (hls.config.liveSyncDuration !== target) hls.targetLatency = target;
+  };
+  hls.on(window.Hls.Events.LEVEL_LOADED, (_, {details}) => {
+    if (!details.live) return;
+    part = details.partTarget || 0;
+    if (!part) {
+      const target = Math.max(3, 1.5 * details.targetduration);
+      if (Number.isFinite(target) && hls.config.liveSyncDuration !== target) hls.targetLatency = target;
+      return;
+    }
+    if (extra && performance.now() >= reduceAfter && !video.paused && !document.hidden && video.readyState >= 3) {
+      extra = Math.max(0, extra - .15);
+      reduceAfter = performance.now() + 5000;
+    }
+    tune();
+  });
+  video.onwaiting = () => {
+    if (video.paused || video.seeking || !video.currentTime || document.hidden) return;
+    onStall?.();
+    if (!part) return;
+    extra = Math.min(1.5, extra + Math.max(.25, part));
+    reduceAfter = performance.now() + 10000;
+    tune();
+  };
+  hls.on(window.Hls.Events.BUFFER_APPENDED, () => {
+    if (!part || document.hidden || video.paused || video.seeking || video.readyState < 3) return;
+    const gap = liveDelay(hls, video) - hls.targetLatency;
+    const now = performance.now();
+    // Let hls.js correct small drift with playback speed. Skip only into buffered media.
+    if (!Number.isFinite(gap) || gap < .12 || now - correctedAt < 3000) return;
+    const ranges = video.buffered, last = ranges.length - 1;
+    if (last < 0) return;
+    const position = Math.min(video.currentTime + gap, ranges.end(last) - Math.max(.22, 1.2 * part));
+    if (position < ranges.start(last) || position - video.currentTime < .11) return;
+    correctedAt = now;
+    video.currentTime = position;
+  });
+}
+
+// Consume the recorder's fMP4 parts in order without waiting for the next keyframe.
+// The regular HLS player can take over the same authorised session on incompatibility.
+export function playParts(hass, video, url, offset, fallback, live = false) {
+  const controller = new AbortController();
+  const {signal} = controller;
+  const Source = window.MediaSource || window.ManagedMediaSource;
+  const source = new Source();
+  const remote = video.disableRemotePlayback;
+  if (Source === window.ManagedMediaSource) video.disableRemotePlayback = true;
+  const objectUrl = URL.createObjectURL(source);
+  let started = false, timer;
+  // Bound forward buffering even if the user pauses or the NVR sends faster than real time.
+  const space = () => new Promise(resolve => {
+    const check = () => {
+      const ranges = video.buffered;
+      if (!signal.aborted && ranges.length && ranges.end(ranges.length-1) - video.currentTime > 20) return;
+      video.removeEventListener("timeupdate", check);
+      signal.removeEventListener("abort", check);
+      resolve();
+    };
+    video.addEventListener("timeupdate", check);
+    signal.addEventListener("abort", check, {once:true});
+    check();
+  });
+  const fail = () => {
+    if (!signal.aborted) fallback(started ? video.currentTime : offset);
+  };
+  const read = async path => {
+    clearTimeout(timer);
+    // A cold recorder can take a full keyframe interval to send init.
+    // Switching to the master playlist then waits for yet another keyframe.
+    timer = setTimeout(fail, started ? 5000 : live ? 7500 : 2300);
+    const response = await hass.fetchWithAuth(path, {signal});
+    if (!response.ok) throw new Error("Recording part unavailable");
+    return response;
+  };
+  const open = async () => {
+    const base = new URL(url, location.href);
+    if (base.origin !== location.origin || !/^\/api\/hik_assistant\/stream\/[\w-]+\/master_playlist\.m3u8$/.test(base.pathname))
+      throw new Error("Unexpected recording URL");
+    const root = new URL(".", base).pathname;
+    const init = await read(root + "init.mp4");
+    const mime = init.headers.get("Content-Type");
+    if (!mime?.includes("codecs=") || !Source.isTypeSupported(mime)) throw new Error("Unsupported recording");
+    const buffer = source.addSourceBuffer(mime);
+    const update = operation => new Promise((resolve,reject) => {
+      const done = () => {
+        buffer.removeEventListener("error", reject);
+        resolve();
+      };
+      buffer.addEventListener("updateend", done, {once:true});
+      buffer.addEventListener("error", reject, {once:true});
+      operation();
+    });
+    let response = init;
+    while (!signal.aborted) {
+      const bytes = await response.arrayBuffer();
+      if (signal.aborted) return;
+      await update(() => buffer.appendBuffer(bytes));
+      if (signal.aborted) return;
+      if (!started && buffer.buffered.length && buffer.buffered.end(0) > offset) {
+        started = true;
+        video.currentTime = Math.max(offset, buffer.buffered.start(0));
+        video.play().catch(() => {});
+      }
+      if (live && started && !video.paused && !video.seeking && video.buffered.length) {
+        const edge = video.buffered.end(video.buffered.length - 1);
+        const gap = edge - video.currentTime;
+        if (gap > 1) video.currentTime = edge - .32;
+        video.playbackRate = gap > .48 && gap <= 1 ? 1.08 : 1;
+      }
+      if (started && buffer.buffered.length && video.currentTime - buffer.buffered.start(0) > 40)
+        await update(() => buffer.remove(0, video.currentTime - 30));
+      if (signal.aborted) return;
+      clearTimeout(timer);
+      if (video.buffered.length && video.buffered.end(video.buffered.length-1) - video.currentTime > 30) await space();
+      if (signal.aborted) return;
+      const link = /^<(?:segment\/)?(\d+\.\d+\.m4s)>; rel="next"$/.exec(response.headers.get("Link"));
+      if (!link) throw new Error("Missing next recording part");
+      response = await read(root + "segment/" + link[1]);
+    }
+  };
+  source.addEventListener("sourceopen", () => open().catch(fail), {once:true, signal});
+  video.addEventListener("error", fail, {signal});
+  timer = setTimeout(fail, 3000);
+  video.src = objectUrl;
+  return {destroy() {
+    controller.abort();
+    if (live) video.playbackRate = 1;
+    clearTimeout(timer);
+    video.removeAttribute("src");
+    video.load();
+    if (Source === window.ManagedMediaSource) video.disableRemotePlayback = remote;
+    URL.revokeObjectURL(objectUrl);
+  }};
+}

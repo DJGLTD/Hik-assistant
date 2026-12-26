@@ -103,6 +103,19 @@ def test_normalization_omits_credentials_and_rejects_bad_timestamps():
     assert normalize_event(raw(Type=None, Event="Gate opened", Result="Granted"))["type"] == "Gate opened"
 
 
+def test_actor_uses_display_names_and_refreshes_existing_events():
+    original = normalize_event(raw())
+    named = normalize_event(raw(LinkedUserName=" Alex  Example ", UserName="Other"))
+    assert named["actor"] == "Alex Example"
+    assert named["id"] == original["id"]
+    assert access_signature([original]) != access_signature([named])
+    assert normalize_event(raw(HomeAssistantUserName="Sam"))["actor"] == "Sam"
+    assert normalize_event(raw(Name="Jo Smith"))["actor"] == "Jo Smith"
+    assert "actor" not in normalize_event(raw(Name="Caller", _category="call"))
+    for value in ("1234", "secret", "Unknown", "PIN 1234", "sip:test@example", {}, "ABCD"):
+        assert "actor" not in normalize_event(raw(UserName=value, Credential="ABCD", UserID="Sam"))
+
+
 def test_history_is_optional_and_filtered():
     hass = SimpleNamespace(data={})
     assert history_events(hass) == []

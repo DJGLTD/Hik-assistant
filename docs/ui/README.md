@@ -1,5 +1,63 @@
 # Hik Assist interface
 
+## SD and dashboard startup - 3.3.7
+
+The panel and dashboard cards now request early fragments on fresh low-latency streams for both qualities. The live relay limits FFmpeg analysis to 500 ms and its MPEG-TS reader to 350 ms unless overridden. Direct RTSP reader settings remain unchanged. Interactive recording fragments target 200 ms. Check audio on cameras with slow track discovery and monitor request volume with multiple viewers.
+
+Run the Home Assistant browser suite with CAPTURE_SD=1 for [desktop](screenshots/sd-desktop.png), [tablet](screenshots/sd-tablet.png) and [mobile](screenshots/sd-mobile.png) examples. The synthetic SD test checks both the panel and camera card using authenticated requests. Verify actual startup, lag and recorder load separately.
+
+## HD startup recovery - 3.3.6
+
+The viewer allows 2.5 seconds for an HD WebRTC picture, including signalling. Audio alone does not count. The authenticated relay can use fragmented MP4 immediately on fresh LL-HLS workers. Existing workers and incompatible browsers keep the playlist route. HD relay attempts share a nine-second startup budget before the viewer requests SD where available. These are recovery thresholds, not guaranteed camera response times.
+
+Run the isolated Home Assistant suite with CAPTURE_HD=1 to reproduce [desktop](screenshots/hd-desktop.png), [tablet](screenshots/hd-tablet.png) and [mobile](screenshots/hd-mobile.png) captures. The test deliberately stalls WebRTC and serves synthetic fragments. Validate physical iOS, recorder keyframe intervals, sustained HD decoding, CPU usage and remote network delay separately.
+
+## Interactive recording startup - 3.3.5
+
+Timeline release and event selection start immediately. Repeated keyboard and skip actions still coalesce for 250 ms. Interactive recording requests start at the selected whole second and seek to the fractional offset. Browsers with compatible Media Source support append authenticated fragmented MP4 parts as they arrive. The player falls back to the existing HLS URL on missing codec information, part errors or timeouts. Playback speed and the recording clock stay independent of live catch-up.
+
+Supported LL-HLS live workers request ~133 ms parts. The shared target is 1.65 parts with a 300 ms floor and extra headroom after stalls. This increases HTTP requests per stream. Compare camera clocks on the actual network and check CPU load and stalls with the full grid open. No guaranteed maximum latency.
+
+The isolated Home Assistant test checks authenticated part delivery, advancing playback and HLS fallback. Set `CAPTURE_EARLY=1` for [desktop](screenshots/early-desktop.png), [tablet](screenshots/early-tablet.png) and [mobile](screenshots/early-mobile.png) captures. Recorder search, RTSP negotiation, physical iOS and remote access need hardware validation.
+
+In an isolated local run two Chromium viewers used synthetic 640x360 H.264/AAC feeds at 15 and 25 fps through Home Assistant stream workers. Sampling twice per second for 60 seconds after playback began gave 240 stream-edge readings ranging from 238 to 478 ms (median 359 ms) and no non-seeking waits. From event click or pointer release to the second presented recording frame, four measurements ranged from 590 to 710 ms using a 650 ms start offset. The test used synthetic search responses and MPEG-TS input. It excluded camera capture, recorder searches, RTSP and physical mobile networks. These are sample results, not latency guarantees.
+
+## Pan after pinch - 3.3.4
+
+After pinching, drag with one finger to reposition the video. Lift and drag again to continue. A mouse or pen drag also pans zoomed footage. Dragging stays inside the frame and does not send any physical PTZ commands. Pinch back to 1x for camera swipes, tap a zoomed card to reset, or use the viewer reset button.
+
+The Playwright tests check the rendered video position in both axes, stream continuity, grid isolation and normal swipes after reset. Set `CAPTURE_PAN=1` for synthetic [desktop](screenshots/pan-desktop.png), [tablet](screenshots/pan-tablet.png) and [mobile](screenshots/pan-mobile.png) captures. Physical companion app validation remains outstanding.
+
+## Live latency - 3.3.3
+
+WebRTC remains the first choice. Local ICE candidates no longer block processing of the answer. The receiver checks for persistent stalls or excessive jitter buffer delay every two seconds.
+
+The viewer, live grid and dashboard cards share one LL-HLS policy. Each stream aims for 1.5 parts with a 450 ms floor. Supported live workers request 200 ms parts, which increases playlist and part requests per camera. Check recorder and HA load with multiple feeds. On incoming media, buffered corrections are limited to one every three seconds and leave at least 300 ms available. A stall adds headroom that shrinks after ten stable seconds. Standard HLS retains a larger safety buffer. Recording playback is unchanged.
+
+The HLS badge reports estimated stream edge distance, bounded below by the buffered video ahead. Compare the camera clock with a synchronised local clock for end-to-end timing. Validate each transport on LAN and mobile data with physical cameras.
+
+## PTZ joystick · 3.3.2
+
+Drag from the centre or hold an arrow key. Drag distance sets speed and both axes can move together. Release, cancellation, focus loss and leaving the viewer request a stop immediately. Ordered commands belong to one live session. The server expires movement after 400 ms without a renewal. A stop waits behind any in-flight recorder command (one second timeout) and retries once on failure. A disconnected recorder cannot be guaranteed to stop. The central dead zone prevents accidental taps. Optical zoom and presets remain separate.
+
+The fixture intercepts PTZ actions. Physical motion and companion app validation remain outstanding.
+
+Set `CAPTURE_PTZ=1` to regenerate the [desktop](screenshots/joystick-desktop.png), [tablet](screenshots/joystick-tablet.png) and [phone](screenshots/joystick-mobile.png) previews.
+
+## Direct video zoom · 3.3.0
+
+Spread two fingers over the detail you want to inspect. Drag to pan up to 8× digital magnification. Pinch back to 1× to resume camera swipes. In the viewer, the × button resets magnification. On dashboard and grid cards, tap the zoomed image to reset it. Each tile has its own zoom. This does not move the physical camera or reopen its stream.
+
+Synthetic fixture examples show [desktop](screenshots/pinch-desktop.png), [tablet](screenshots/pinch-tablet.png) and [mobile](screenshots/pinch-mobile.png). The Chromium tests use touch input on the live viewer, immersive viewer, grid and dashboard. Native companion app gestures still require physical-device validation.
+
+## Event review and live video · 3.2.8
+
+Timeline marker requests carry the current viewing token during playback. Before a session starts, the timeline uses the authorised event search. Event rows start loading after 250 ms or as soon as video starts. Viewer thumbnails prefetch within 400 pixels of the viewport and pending viewer image requests are cancelled on camera changes.
+
+The optional actor label appears only when supplied by the event source. Synthetic examples show [desktop](screenshots/actor-desktop.png), [tablet](screenshots/actor-tablet.png) and [mobile](screenshots/actor-mobile.png). The fixture supplies the display name. A DTMF event alone does not identify an operator.
+
+Run the Playwright workspace tests with the isolated Home Assistant fixture. Set `CAPTURE_ACTOR=1` to refresh the examples. Run `python -m scripts.benchmark_playback` for time to master playlist. This excludes recorder search and browser decoding. Validate cold start, sustained delay and stalls against hardware separately.
+
 ## Personal camera groups and activity · 3.2.4
 
 Personal groups filter existing tiles and reuse their previews. Live tiles are keyed by recorder and channel so identical channel numbers stay distinct. A two-way split stacks in portrait on small phones. The notifications chart bins loaded events by local hour and recalculates for the selected event type. The hour selector provides keyboard access to the chart values.
@@ -259,3 +317,24 @@ Stream settings can also test audio by decoding up to three seconds through the 
 Digital zoom uses a video transform and local pointer handling. While zoom is enabled, dragging pans the image and camera swipe is suspended. Close zoom to resume switching. A red REC badge indicates local capture. In narrow playback layouts the two review actions retain their accessible names and use icons to keep the timeline in place.
 
 Synthetic captures show [desktop zoom](screenshots/video-zoom-desktop.png), [mobile zoom](screenshots/video-zoom-mobile.png), [desktop filters](screenshots/connect-notifications-desktop.png) and [mobile filters](screenshots/connect-notifications-mobile.png). See the [function review](../hik-connect-function-review.md) for coverage and hardware limits.
+
+
+### 3.3.8 live startup
+
+Allow 1.3 seconds for initial WebRTC negotiation before the authenticated relay.
+Let cold live streams wait up to 7.5 seconds for the first fragment before
+falling back to a playlist. The HD relay deadline remains nine seconds.
+Defer history until the first frame or 3.5 seconds and limit viewer thumbnail
+requests to two at a time. The HD browser regression holds init for 2.7 seconds.
+The HD and SD screenshots use synthetic video. Measure elapsed time to moving
+video separately from steady-state camera latency.
+
+
+### 3.4.0 live relay
+
+For shared live workers, join at the newest independent part within the
+last three seconds. Send up to eight additional ready parts within 1 MiB
+per response. Do not wait to fill a batch. Recordings retain their original
+start point and one-part responses. Both live MPEG-TS tracks use a common
+200 ms timestamp offset to keep initial AAC packets above zero. This is a
+clock adjustment and adds no sleep or buffering.
