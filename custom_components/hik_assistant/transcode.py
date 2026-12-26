@@ -10,8 +10,13 @@ import secrets
 _LOGGER = logging.getLogger(__name__)
 
 
-def tune_live_worker(worker):
+def tune_live_worker(worker, *, relayed=False):
     """Shorten LL-HLS parts locally without changing the keyframe window."""
+    # Only our loopback relay has a known MPEG-TS layout. Keep direct RTSP
+    # probing and explicit Home Assistant overrides intact.
+    options = getattr(worker, "pyav_options", None)
+    if relayed and isinstance(options, dict):
+        worker.pyav_options = {"analyzeduration": "350000", **options}
     settings = getattr(worker, "_stream_settings", None)
     if not getattr(settings, "ll_hls", False):
         return
@@ -34,7 +39,7 @@ def tune_recording_worker(worker, *, short_lead=False):
         with suppress(AttributeError, TypeError, ValueError):
             # Keep the requested offset inside the first complete segment.
             # HA allows 100ms tolerance for keyframe alignment.
-            part = min(settings.part_target_duration, 0.4) if short_lead else settings.part_target_duration
+            part = min(settings.part_target_duration, 0.2) if short_lead else settings.part_target_duration
             target = max(2.0 if short_lead else 3.0, 3 * part) - 0.1
             if settings.min_segment_duration > target:
                 worker._stream_settings = replace(
@@ -124,7 +129,7 @@ class TranscodeRelay:
             process = await asyncio.create_subprocess_exec(
                 self.binary, "-nostdin", "-loglevel", "error", "-threads", "2",
                 "-rtsp_transport", "tcp",
-                *(("-analyzeduration", "350000") if self.recording else ()),
+                "-analyzeduration", "350000" if self.recording else "500000",
                 "-i", self.source,
                 *output, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )

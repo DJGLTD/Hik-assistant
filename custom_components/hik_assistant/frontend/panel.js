@@ -4524,6 +4524,7 @@ class HikAssistantPanel extends HTMLElement {
     let attempt = this.liveAttempt;
     const selection = {entry:this.entry.value, channel:Number(this.channel.value), quality:this.liveQuality || "sub", ...extra};
     const hd = selection.quality === "main";
+    this.warmHls().catch(() => {});
     this.hdDeadline = null;
     this.subUnavailable = false;
     this.badge.textContent = hd ? (forceHls ? "Opening HD relay" : "Connecting HD") : "Connecting";
@@ -4542,7 +4543,7 @@ class HikAssistantPanel extends HTMLElement {
           }
         };
         // Include signalling and the session request in the first-frame budget.
-        this.liveTimeout = setTimeout(fallback, hd ? 2500 : 5000);
+        this.liveTimeout = setTimeout(fallback, 2500);
         const opening = this.api("native_live", selection);
         // The built-in player negotiates WebRTC directly and handles signalling
         // failures itself. Only Home Assistant's generic player needs this check.
@@ -4585,7 +4586,7 @@ class HikAssistantPanel extends HTMLElement {
           if (status.connecting && playing) {
             playing = false;
             this.badge.textContent = "Reconnecting";
-            this.liveTimeout = setTimeout(fallback, hd ? 2500 : 5000);
+            this.liveTimeout = setTimeout(fallback, 2500);
           } else if (status.type === "web_rtc" && !status.connecting && !status.disconnected && !status.unavailable) {
             if (playing) return;
             playing = true;
@@ -4623,7 +4624,7 @@ class HikAssistantPanel extends HTMLElement {
       let stream;
       try {
         if (hd) this.armHdFallback(selection, attempt);
-        stream = await this.api("live", {...selection, compatible, earlyParts:hd});
+        stream = await this.api("live", {...selection, compatible, earlyParts:true});
         if (attempt !== this.liveAttempt) {
           await this.api("watch_end", {token:stream.token}).catch(() => {});
           return;
@@ -5001,7 +5002,7 @@ class HikAssistantPanel extends HTMLElement {
         this.liveCompatible = true;
         this.status.textContent = "Retrying with browser-compatible video.";
         if (this.liveQuality === "main") this.armHdFallback(this.viewCamera, this.liveAttempt);
-        const stream = await this.api("live", {...this.viewCamera, compatible:true, earlyParts:this.liveQuality === "main"});
+        const stream = await this.api("live", {...this.viewCamera, compatible:true, earlyParts:true});
         if (this.token !== token) {
           await this.api("watch_end", {token:stream.token}).catch(() => {});
           return;

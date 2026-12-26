@@ -1739,7 +1739,7 @@ class Explorer:
             elif not recording:
                 from .transcode import tune_live_worker
 
-                tune_live_worker(worker)
+                tune_live_worker(worker, relayed=bool(transcode or audio))
         except BaseException:
             for resource in reversed(resources):
                 await resource.close()

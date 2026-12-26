@@ -393,7 +393,7 @@ class HikAssistantCameraCard extends HTMLElement {
           fallback();
         }
       });
-      this.nativeTimeout = setTimeout(fallback, session.quality === "main" ? 2500 : 5000);
+      this.nativeTimeout = setTimeout(fallback, 2500);
       this.shadowRoot.querySelector(".frame").append(player);
       if (realtime) player.start(this._hass, session.entity_id);
       return true;
@@ -414,7 +414,7 @@ class HikAssistantCameraCard extends HTMLElement {
       if (!forceHls && await this.startNative(camera, request)) return;
       if (this.liveRequest !== request || !this.visible) return;
       const stream = await this.request("live", {entry:camera.entry, channel:camera.channel,
-        compatible:"auto", quality:this.config?.quality || "auto", lowLatency:true, purpose:"Dashboard live view"});
+        compatible:"auto", quality:this.config?.quality || "auto", lowLatency:true, earlyParts:true, purpose:"Dashboard live view"});
       token = stream.token;
       this.streamQuality = stream.quality;
       if (this.liveRequest !== request || !this.isConnected || !this.visible) {
@@ -434,30 +434,6 @@ class HikAssistantCameraCard extends HTMLElement {
         this.showFallbackPreview(camera);
         if (this.isConnected && this.visible) this.liveRetry = setTimeout(() => this.startLive(camera), 15000);
       };
-      this.hls = new window.Hls({
-        lowLatencyMode: true,
-        maxLiveSyncPlaybackRate: 1.1,
-        // A segment count can mean very different delays on two recorders.
-        liveSyncDuration: 2,
-        maxBufferLength: 12,
-        maxMaxBufferLength: 20,
-        backBufferLength: 10,
-        manifestLoadPolicy: {default: {...window.Hls.DefaultConfig.manifestLoadPolicy.default,
-          maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
-        playlistLoadPolicy: {default: {...window.Hls.DefaultConfig.playlistLoadPolicy.default,
-          maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
-        xhrSetup: async (xhr, target) => {
-        const dest = new URL(target, location.href);
-        if (dest.origin !== location.origin || !dest.pathname.startsWith("/api/hik_assistant/stream/"))
-          throw new Error("Unexpected stream URL");
-        const auth = this._hass.auth;
-        if (auth.expired) await auth.refreshAccessToken();
-        if (!xhr.readyState) xhr.open("GET", target, true);
-        xhr.setRequestHeader("Authorization", "Bearer " + auth.accessToken);
-      }});
-      this.liveMedia.followLiveEdge(this.hls, this.video);
-      this.hls.on(window.Hls.Events.ERROR, (_, data) => { if (data.fatal) fail(); });
-      this.hls.on(window.Hls.Events.MANIFEST_PARSED, () => this.video.play().catch(() => {}));
       this.video.onplaying = () => {
         this.hasPlayed = true;
         if (this.transport) { this.transport.textContent = "● HLS"; this.transport.hidden = this.config?.show_status === false; }
@@ -471,9 +447,40 @@ class HikAssistantCameraCard extends HTMLElement {
         this.request("heartbeat", {token, playing:!this.video.paused}).catch(fail);
       }, 10000);
       this.video.hidden = false;
-      this.hls.loadSource(stream.url);
-      this.hls.attachMedia(this.video);
-      this.video.play().catch(() => {});
+      const playlist = () => {
+        if (this.token !== token) return;
+        this.hls?.destroy();
+        this.hls = new window.Hls({
+          lowLatencyMode: true,
+          maxLiveSyncPlaybackRate: 1.1,
+          // A segment count can mean very different delays on two recorders.
+          liveSyncDuration: 2,
+          maxBufferLength: 12,
+          maxMaxBufferLength: 20,
+          backBufferLength: 10,
+          manifestLoadPolicy: {default: {...window.Hls.DefaultConfig.manifestLoadPolicy.default,
+            maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
+          playlistLoadPolicy: {default: {...window.Hls.DefaultConfig.playlistLoadPolicy.default,
+            maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
+          xhrSetup: async (xhr, target) => {
+          const dest = new URL(target, location.href);
+          if (dest.origin !== location.origin || !dest.pathname.startsWith("/api/hik_assistant/stream/"))
+            throw new Error("Unexpected stream URL");
+          const auth = this._hass.auth;
+          if (auth.expired) await auth.refreshAccessToken();
+          if (!xhr.readyState) xhr.open("GET", target, true);
+          xhr.setRequestHeader("Authorization", "Bearer " + auth.accessToken);
+        }});
+        this.liveMedia.followLiveEdge(this.hls, this.video);
+        this.hls.on(window.Hls.Events.ERROR, (_, data) => { if (data.fatal) fail(); });
+        this.hls.on(window.Hls.Events.MANIFEST_PARSED, () => this.video.play().catch(() => {}));
+        this.hls.loadSource(stream.url);
+        this.hls.attachMedia(this.video);
+        this.video.play().catch(() => {});
+      };
+      if (stream.earlyParts && (window.MediaSource || window.ManagedMediaSource) && this.liveMedia.playParts) {
+        this.hls = this.liveMedia.playParts(this._hass, this.video, stream.url, 0, playlist, true);
+      } else playlist();
       this.liveRetry = setTimeout(() => { if (this.video.paused || !this.video.videoWidth) fail(); }, 12000);
     } catch (_) {
       if (this.liveRequest !== request) return;

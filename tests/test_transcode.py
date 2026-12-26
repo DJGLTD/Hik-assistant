@@ -31,6 +31,16 @@ def test_live_parts_preserve_global_settings_and_keyframe_window():
         tune_live_worker(worker)
         assert worker._stream_settings is settings
     tune_live_worker(SimpleNamespace())
+    original = {"timeout": "10000000"}
+    worker.pyav_options = original
+    tune_live_worker(worker)
+    assert "analyzeduration" not in worker.pyav_options
+    tune_live_worker(worker, relayed=True)
+    assert worker.pyav_options == {**original, "analyzeduration": "350000"}
+    assert "analyzeduration" not in original
+    worker.pyav_options = {"analyzeduration": "250000"}
+    tune_live_worker(worker, relayed=True)
+    assert worker.pyav_options["analyzeduration"] == "250000"
 
 
 def test_recording_tuning_is_local_and_preserves_shorter_settings():
@@ -46,8 +56,8 @@ def test_recording_tuning_is_local_and_preserves_shorter_settings():
     assert worker._stream_settings.min_segment_duration == 2.9
     tune_recording_worker(worker, short_lead=True)
     assert worker._stream_settings.min_segment_duration == 1.9
-    assert worker._stream_settings.part_target_duration == 0.4
-    assert worker._stream_settings.hls_advance_part_limit == 7
+    assert worker._stream_settings.part_target_duration == 0.2
+    assert worker._stream_settings.hls_advance_part_limit == 15
     assert settings.part_target_duration == 1
     assert worker.pyav_options == {"timeout": "10000000", "analyzeduration": "350000"}
     worker._stream_settings.min_segment_duration = 1.9
@@ -118,7 +128,7 @@ async def test_conversion_uses_video_only_even_when_decoding_fails(monkeypatch, 
     await relay._accept(reader, writer)
     spawn.assert_awaited_once()
     args = spawn.await_args.args
-    assert ("-analyzeduration" in args) is recording
+    assert args[args.index("-analyzeduration") + 1] == ("350000" if recording else "500000")
     assert "rtsp://127.0.0.1/camera" in args
     assert "0:a:0?" in args and "-an" not in args
     assert "-xerror" not in args and "explode" not in args and "image2pipe" not in args

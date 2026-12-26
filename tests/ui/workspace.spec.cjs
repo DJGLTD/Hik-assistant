@@ -180,6 +180,47 @@ test("stalled HD WebRTC opens authenticated HD parts promptly", async ({page}, i
   await panel.evaluate(p=>p.endWatch());
 });
 
+test("SD panel and dashboard card start from fresh authenticated parts", async ({page}, info) => {
+  await openPanel(page);
+  const bytes = require("node:fs").readFileSync(path.join(__dirname,"generated/parts.mp4"));
+  const split = bytes.indexOf("moof") - 4;
+  const received = new Set();
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body.action !== "live" || !body.earlyParts || !body.lowLatency) return route.continue();
+    const token = body.purpose === "Dashboard live view" ? "sdcard" : "sdpanel";
+    return route.fulfill({json:{token,quality:"sub",earlyParts:true,
+      url:"/api/hik_assistant/stream/"+token+"/master_playlist.m3u8"}});
+  });
+  await page.route("**/api/hik_assistant/stream/sd*/**", async route => {
+    const url = route.request().url();
+    if (url.endsWith("/init.mp4")) return route.fulfill({body:bytes.subarray(0,split),
+      headers:{"Content-Type":'video/mp4; codecs="avc1.42c01e"',Link:'<segment/0.0.m4s>; rel="next"'}});
+    if (url.endsWith("/0.0.m4s")) {
+      if (await route.request().headerValue("authorization")) received.add(url.split("/").at(-3));
+      return route.fulfill({body:bytes.subarray(split),headers:{Link:'<0.1.m4s>; rel="next"'}});
+    }
+    if (!url.endsWith("/0.1.m4s")) return route.abort();
+  });
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  await expect.poll(()=>panel.evaluate(p=>p.video.currentTime>.1 && p.liveQuality==="sub")).toBe(true);
+  if (process.env.CAPTURE_SD) await panel.locator(".stage").screenshot({path:"docs/ui/screenshots/sd-"+info.project.name+".png"});
+  await panel.evaluate(async p => {
+    await p.endWatch();
+    await import("/hik-assistant-static/camera-card.js");
+    const card = document.createElement("hik-assistant-camera");
+    card.style.cssText = "position:fixed;inset:0;z-index:999";
+    card.hass = p._hass;
+    card.setConfig({entry:"recorder",channel:1,quality:"sub"});
+    document.body.append(card);
+  });
+  const card = page.locator("body > hik-assistant-camera");
+  await expect.poll(()=>card.evaluate(c=>c.hasPlayed && c.video.currentTime>.1)).toBe(true);
+  expect([...received].sort()).toEqual(["sdcard","sdpanel"]);
+  await card.evaluate(c=>c.remove());
+});
+
 test("stale camera previews recheck promptly after background refresh", async ({page}) => {
   await configureFixture(page);
   let requests = 0;

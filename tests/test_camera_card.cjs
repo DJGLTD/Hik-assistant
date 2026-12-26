@@ -202,6 +202,7 @@ test("live card requests low latency HLS and allows gentle catch-up", async () =
   card.hls.level(null,{details:{live:true,targetduration:6,partTarget:1}});
   assert.equal(card.hls.targetLatency,1.65);
   assert.equal(request.lowLatency, true);
+  assert.equal(request.earlyParts, true);
 });
 
 test("native WebRTC playback is tracked and closed with the card", async () => {

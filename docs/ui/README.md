@@ -1,5 +1,11 @@
 # Hik Assist interface
 
+## SD and dashboard startup - 3.3.7
+
+The panel and dashboard cards now request early fragments on fresh low-latency streams for both qualities. The live relay limits FFmpeg analysis to 500 ms and its MPEG-TS reader to 350 ms unless overridden. Direct RTSP reader settings remain unchanged. Interactive recording fragments target 200 ms. Check audio on cameras with slow track discovery and monitor request volume with multiple viewers.
+
+Run the Home Assistant browser suite with CAPTURE_SD=1 for [desktop](screenshots/sd-desktop.png), [tablet](screenshots/sd-tablet.png) and [mobile](screenshots/sd-mobile.png) examples. The synthetic SD test checks both the panel and camera card using authenticated requests. Verify actual startup, lag and recorder load separately.
+
 ## HD startup recovery - 3.3.6
 
 The viewer allows 2.5 seconds for an HD WebRTC picture, including signalling. Audio alone does not count. The authenticated relay can use fragmented MP4 immediately on fresh LL-HLS workers. Existing workers and incompatible browsers keep the playlist route. HD relay attempts share a nine-second startup budget before the viewer requests SD where available. These are recovery thresholds, not guaranteed camera response times.
