@@ -29,7 +29,7 @@ To roll back, stop Core and restore the full Home Assistant backup. The migratio
 
 ### Shared recorder settings
 
-A recorder normally has one surveillance alarm destination. Hik Assistant leaves an existing destination untouched and only manages an unused destination when explicitly enabled. Upstream can overwrite or clear that destination if its own management is enabled. Configure **only one integration** to manage it for a given recorder. Only the integration receiving those pushes gets real-time alarm notifications. Searches, playback and live viewing can still be used by both, subject to recorder support and available stream capacity.
+A recorder normally has one surveillance alarm destination. Hik Assistant leaves an existing destination untouched and only manages an unused destination when explicitly enabled. Upstream can overwrite or clear that destination if its own management is enabled. Configure **only one integration** to manage it for a given recorder. Only the integration receiving those pushes gets push notifications. Hik Assistant can also receive line crossing and intrusion events through its read-only alert stream. Searches, playback and live viewing can still be used by both, subject to recorder support and available stream capacity.
 
 To transfer alarm delivery to Hik Assistant, first disable destination management in the other integration. Clear the old destination in the recorder's settings, then enable alarm destination management in Hik Assistant's configuration and reload the entry. A Home Assistant repair warning appears if Hik Assistant finds an occupied destination.
 
@@ -279,5 +279,11 @@ The event type is `line_crossing` or `intrusion_detection`. Attributes include
 updates the timestamp. Repeated notifications can belong to one incident.
 An entity may remain unknown until its first alert. The recorder must support
 and enable the rule and deliver alerts. Check Notify Surveillance Center and
-the alarm destination if alerts are missing. This feature does not enable rules
-or move the alarm destination.
+the recorder login permissions if alerts are missing. The recorder diagnostic
+**Smart alert feed** shows whether the read-only alert stream has delivered XML
+(including heartbeats). It reconnects after temporary network failures. Reload
+the integration after correcting permissions. Alerts received via this stream
+only update event entities. Existing alarm pushes still drive the original
+event bus, snapshots and notifications. Matching feed and push occurrences
+are paired by camera, rule type, region and timestamp. This feature does not
+enable rules or move the alarm destination.

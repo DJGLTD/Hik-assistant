@@ -1,8 +1,12 @@
 """Per-camera smart detection events for Home Assistant automations."""
 
+from time import monotonic
+
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.components.event import EventEntity
 from homeassistant.core import Event, callback
 
+from .alert_feed import FEED, listen
 from .const import HIKVISION_EVENT
 
 DETECTIONS = {
@@ -18,6 +22,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
         for camera in entry.runtime_data.cameras
         for kind in DETECTIONS
     )
+    if entry.runtime_data.cameras:
+        entry.async_create_background_task(hass, listen(hass, entry.runtime_data), "Hik smart alerts")
 
 
 class CameraDetection(EventEntity):
@@ -31,6 +37,7 @@ class CameraDetection(EventEntity):
         self._entry_id = entry.entry_id
         self._channel = channel
         self._kind = kind
+        self._recent = {}
         event_type, self._attr_name = DETECTIONS[kind]
         self._attr_event_types = [event_type]
         self._attr_unique_id = f"{entry.entry_id}_{channel}_{kind}"
@@ -39,13 +46,28 @@ class CameraDetection(EventEntity):
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         self.async_on_remove(self.hass.bus.async_listen(HIKVISION_EVENT, self._receive))
+        self.async_on_remove(async_dispatcher_connect(self.hass, FEED + self._entry_id, self._stream))
+
+    @callback
+    def _stream(self, data):
+        self._record(data, "feed")
 
     @callback
     def _receive(self, event: Event):
-        data = event.data
+        self._record(event.data, "push")
+
+    def _record(self, data, source):
         if (data.get("entry_id") != self._entry_id or data.get("channel_id") != self._channel
                 or data.get("event_id") != self._kind):
             return
+        # Match across transports only. Never collapse successive push notifications.
+        now = monotonic()
+        key = (data.get("time"), data.get("region_id") or 0)
+        self._recent = {k: v for k, v in self._recent.items() if now - v[1] < (10 if k[0] else 1)}
+        if key in self._recent and self._recent[key][0] != source:
+            del self._recent[key]
+            return
+        self._recent[key] = (source, now)
         details = {key: data[key] for key in ("channel_id", "region_id", "detection_target") if key in data}
         self._trigger_event(self._attr_event_types[0], details)
         self.async_write_ha_state()

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from homeassistant.components.binary_sensor import ENTITY_ID_FORMAT, BinarySensorEntity
-from homeassistant.core import HomeAssistant
+from homeassistant.components.binary_sensor import ENTITY_ID_FORMAT, BinarySensorDeviceClass, BinarySensorEntity
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.const import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import HikvisionConfigEntry
+from .alert_feed import STATUS
 from .const import EVENTS
 from .hikvision_device import HikvisionDevice
 from .isapi import EventInfo
@@ -22,7 +25,7 @@ async def async_setup_entry(
 
     device = entry.runtime_data
 
-    entities = []
+    entities = [AlertFeedStatus(device)] if device.cameras else []
 
     # Video Events
     for camera in device.cameras:
@@ -52,3 +55,29 @@ class EventBinarySensor(BinarySensorEntity):
         self._attr_device_class = EVENTS[event.id]["device_class"]
         self._attr_device_info = device.hass_device_info(device_id)
         self._attr_entity_registry_enabled_default = not event.disabled
+
+
+class AlertFeedStatus(BinarySensorEntity):
+    """Connected after receiving an alert document, including a heartbeat."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Smart alert feed"
+    _attr_should_poll = False
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, device):
+        self._device = device
+        self._attr_unique_id = f"{device.entry.entry_id}_smart_alert_feed"
+        self._attr_device_info = device.hass_device_info()
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self._attr_is_on = getattr(self._device, "feed_connected", False)
+        self.async_on_remove(async_dispatcher_connect(
+            self.hass, STATUS + self._device.entry.entry_id, self._update_status))
+
+    @callback
+    def _update_status(self, connected):
+        self._attr_is_on = connected
+        self.async_write_ha_state()
