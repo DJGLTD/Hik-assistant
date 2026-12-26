@@ -4509,7 +4509,7 @@ class HikAssistantPanel extends HTMLElement {
     if (this.audioButton && this.streamAudio === false) this.setButtonIcon(this.audioButton, "No audio");
     else if (this.audioButton) this.setButtonIcon(this.audioButton, this.video.muted ? "Unmute" : "Mute");
   }
-  async liveView(extra = {}, forceHls = false) {
+  async liveView(extra = {}, forceHls = false, restoringSd = false) {
     this.cancelTimelineSeek();
     this.playbackMoment = undefined;
     if (this.timelineDate) {
@@ -4523,12 +4523,26 @@ class HikAssistantPanel extends HTMLElement {
     await this.endWatch();
     let attempt = this.liveAttempt;
     const selection = {entry:this.entry.value, channel:Number(this.channel.value), quality:this.liveQuality || "sub", ...extra};
+    const hd = selection.quality === "main";
+    this.hdDeadline = null;
+    this.subUnavailable = false;
+    this.badge.textContent = hd ? (forceHls ? "Opening HD relay" : "Connecting HD") : "Connecting";
     let token;
     if (!forceHls && (customElements.get("hik-assistant-realtime") || window.loadCardHelpers) &&
         this._hass?.connection && window.RTCPeerConnection) {
       try {
         // Initialize the frontend player while the recorder opens the session.
         // Collect both outcomes so a failed player cannot leak a session.
+        const fallback = async () => {
+          if (attempt !== this.liveAttempt) return;
+          try { await this.liveView(selection, true); }
+          catch (_) {
+            if (this.entry.value === selection.entry && Number(this.channel.value) === selection.channel && !this.token)
+              this.badge.textContent = "Live video unavailable";
+          }
+        };
+        // Include signalling and the session request in the first-frame budget.
+        this.liveTimeout = setTimeout(fallback, hd ? 2500 : 5000);
         const opening = this.api("native_live", selection);
         // The built-in player negotiates WebRTC directly and handles signalling
         // failures itself. Only Home Assistant's generic player needs this check.
@@ -4540,6 +4554,9 @@ class HikAssistantPanel extends HTMLElement {
         if (opened.status === "rejected") throw opened.reason;
         const session = opened.value;
         token = session.token;
+        if (restoringSd && session.quality === "main")
+          throw new Error("Substream entity unavailable");
+        if (hd && session.quality === "sub") throw new Error("Main entity unavailable");
         if (playerReady.status === "rejected") throw playerReady.reason;
         if (attempt !== this.liveAttempt) throw new Error("Camera selection changed");
         if (capabilityResult.status === "rejected") throw capabilityResult.reason;
@@ -4560,17 +4577,16 @@ class HikAssistantPanel extends HTMLElement {
         player.fitMode = "contain";
         player.aspectRatio = 16 / 9;
         this.video.hidden = true;
-        this.badge.textContent = "Connecting";
+        this.badge.textContent = hd ? "Connecting HD" : "Connecting";
         let playing = false;
-        const fallback = async () => {
-          if (this.token !== token || playing) return;
-          try { await this.liveView(selection, true); }
-          catch (_) { this.status.textContent = "Live video unavailable."; }
-        };
         player.addEventListener("camera-stream-status-changed", event => {
           if (this.token !== token) return;
           const status = event.detail;
-          if (status.type === "web_rtc" && !status.connecting && !status.disconnected) {
+          if (status.connecting && playing) {
+            playing = false;
+            this.badge.textContent = "Reconnecting";
+            this.liveTimeout = setTimeout(fallback, hd ? 2500 : 5000);
+          } else if (status.type === "web_rtc" && !status.connecting && !status.disconnected && !status.unavailable) {
             if (playing) return;
             playing = true;
             clearTimeout(this.liveTimeout);
@@ -4588,7 +4604,6 @@ class HikAssistantPanel extends HTMLElement {
           this.streamAudio = true;
           this.setButtonIcon(this.audioButton, this.video.muted ? "Unmute" : "Mute");
         });
-        this.liveTimeout = setTimeout(fallback, 20000);
         if (realtime) player.start(this._hass, session.entity_id);
         this.heartbeat = setInterval(() => this.reportPlayback(token, !!this.activeVideo() && !this.activeVideo().paused), 10000);
         const camera = this.devices?.find(d => d.id === selection.entry)?.cameras
@@ -4600,19 +4615,23 @@ class HikAssistantPanel extends HTMLElement {
       }
     }
     if (attempt !== this.liveAttempt) return;
+    clearTimeout(this.liveTimeout);
     // A direct stream can fail before the player starts (for example when the
     // stream integration cannot initialise). Try the browser-compatible relay.
     let lastError;
     for (const compatible of ["auto", true]) {
       let stream;
       try {
-        stream = await this.api("live", {...selection, compatible});
+        if (hd) this.armHdFallback(selection, attempt);
+        stream = await this.api("live", {...selection, compatible, earlyParts:hd});
         if (attempt !== this.liveAttempt) {
           await this.api("watch_end", {token:stream.token}).catch(() => {});
           return;
         }
         this.applyStreamQuality(stream);
         this.liveCompatible = compatible === true;
+        if (hd) clearTimeout(this.liveTimeout);
+        this.subUnavailable = !hd && stream.quality === "main";
         await this.watch(stream);
         return;
       } catch (error) {
@@ -4625,7 +4644,31 @@ class HikAssistantPanel extends HTMLElement {
         if (attempt !== this.liveAttempt && !stream) return;
       }
     }
+    if (hd && attempt === this.liveAttempt) {
+      clearTimeout(this.liveTimeout);
+      return this.restoreSubstream(selection);
+    }
     throw new Error("Live video could not start. " + (lastError?.message || "Check the recorder stream configuration."));
+  }
+  armHdFallback(selection, attempt) {
+    this.hdDeadline ??= Date.now() + 9000;
+    clearTimeout(this.liveTimeout);
+    this.liveTimeout = setTimeout(() => {
+      if (attempt !== this.liveAttempt) return;
+      this.restoreSubstream(selection).catch(() => {
+        if (!this.token) this.badge.textContent = "Live video unavailable";
+      });
+    }, Math.max(0, this.hdDeadline - Date.now()));
+  }
+  async restoreSubstream(selection) {
+    if (this.qualityButton?.disabled || this.subUnavailable) {
+      this.badge.textContent = "HD unavailable";
+      return this.endWatch();
+    }
+    this.status.textContent = "HD unavailable. Trying SD.";
+    this.liveQuality = "sub";
+    this.updateQualityButton();
+    return this.liveView({...selection, quality:"sub"}, false, true);
   }
   ensureNativePlayer() {
     if (customElements.get("hik-assistant-realtime") || customElements.get("ha-camera-stream")) return Promise.resolve();
@@ -4775,6 +4818,7 @@ class HikAssistantPanel extends HTMLElement {
     if (kind === "playback" && this.stagePreview) this.stagePreview.hidden = true;
     this.showViewer(kind);
     this.viewCamera = {entry: this.entry.value, channel: Number(this.channel.value)};
+    if (kind === "live") this.viewCamera.quality = this.liveQuality;
     this.liveAfterPlayback.hidden = kind !== "playback";
     this.token = token;
     this.updatePlaybackControls();
@@ -4833,6 +4877,10 @@ class HikAssistantPanel extends HTMLElement {
       }
     } : null;
     this.badge.textContent = kind === "live" ? "Connecting" : "Playback";
+    if (kind === "live" && this.liveQuality === "main") {
+      this.badge.textContent = "Opening HD relay";
+      this.armHdFallback(this.viewCamera, this.liveAttempt);
+    }
     if (eventTime) {
       this.eventOpening = true;
       this.badge.textContent = "Opening recording · " + eventTime.toLocaleTimeString();
@@ -4860,12 +4908,24 @@ class HikAssistantPanel extends HTMLElement {
       await this.endWatch();
       throw new Error("This browser does not support authenticated HLS playback.");
     }
-    if (kind === "playback" && earlyParts && (window.MediaSource || window.ManagedMediaSource) && this.liveMedia?.playParts) {
+    if (earlyParts && (window.MediaSource || window.ManagedMediaSource) && this.liveMedia?.playParts) {
+      if (kind === "live") {
+        this.video.onwaiting = () => { if (!this.video.paused) this.stopPtz?.(); };
+        this.video.onplaying = () => {
+          if (this.token !== token || !this.video.videoWidth) return;
+          clearTimeout(this.liveTimeout);
+          if (this.stagePreview) this.stagePreview.hidden = true;
+          this.hdDeadline = null;
+          this.badge.textContent = this.liveQuality === "main" ? "Live HD" : "Live SD";
+          this.startViewerHistory?.();
+          this.reportPlayback(token, true);
+        };
+      }
       this.hls = this.liveMedia.playParts(this._hass, this.video, url, offset, position => {
         if (this.token !== token) return;
         this.hls.destroy();
         this.startHls(url, token, kind, position);
-      });
+      }, kind === "live");
     } else this.startHls(url, token, kind, offset);
     if (kind === "playback" && playbackStart) this.loadTimeline().catch(() => {});
   }
@@ -4913,16 +4973,19 @@ class HikAssistantPanel extends HTMLElement {
       this.liveEdgeTimer = setInterval(() => this.checkLiveEdge(token), 1000);
       let playing = false;
       this.video.onplaying = () => {
+        if (this.token !== token || !this.video.videoWidth) return;
         playing = true;
+        this.hdDeadline = null;
         if (this.stagePreview) this.stagePreview.hidden = true;
         this.startViewerHistory?.();
         this.badge.textContent = "● Live";
         clearTimeout(this.liveTimeout);
         this.reportPlayback(token, true);
       };
-      this.liveTimeout = setTimeout(() => {
+      if (this.liveQuality === "main") this.armHdFallback(this.viewCamera, this.liveAttempt);
+      else this.liveTimeout = setTimeout(() => {
         if (this.token === token && !playing) this.recoverLive(token);
-      }, 120000);
+      }, 12000);
     }
     const camera = this.devices?.find(d => d.id === this.entry.value)?.cameras
       .find(c => String(c.id) === this.channel.value);
@@ -4937,13 +5000,21 @@ class HikAssistantPanel extends HTMLElement {
       try {
         this.liveCompatible = true;
         this.status.textContent = "Retrying with browser-compatible video.";
-        await this.watch(await this.api("live", {...this.viewCamera, compatible:true}));
+        if (this.liveQuality === "main") this.armHdFallback(this.viewCamera, this.liveAttempt);
+        const stream = await this.api("live", {...this.viewCamera, compatible:true, earlyParts:this.liveQuality === "main"});
+        if (this.token !== token) {
+          await this.api("watch_end", {token:stream.token}).catch(() => {});
+          return;
+        }
+        this.applyStreamQuality(stream);
+        await this.watch(stream);
         return;
       } catch (error) {
         this.status.textContent = "Compatible stream failed. " + error.message;
       }
     }
     if (this.token !== token) return;
+    if (this.liveQuality === "main") return this.restoreSubstream(this.viewCamera);
     this.badge.textContent = "Video unavailable";
     this.status.textContent = "Live video could not start. Select Live view to retry.";
     await this.endWatch();

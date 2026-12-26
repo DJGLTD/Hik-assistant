@@ -2408,7 +2408,15 @@ class ExplorerView(HomeAssistantView):
                                  address=policy_address(request))
                 ex.audit(user, action, entry.entry_id, channel)
                 ex.active[token]["low_latency"] = body.get("lowLatency") is True
-                return web.json_response({"url": ex.stream_url(token), "token": token,
+                # Only start at part zero for a fresh producer. A shared worker
+                # may already have minutes of footage behind its current edge.
+                early = False
+                if (body.get("earlyParts") is True and ex.active[token]["low_latency"]
+                        and getattr(getattr(worker, "_stream_settings", None), "ll_hls", False)):
+                    with suppress(AttributeError, TypeError):
+                        early = not worker.add_provider("hls").sequences
+                ex.active[token]["early_parts"] = early
+                return web.json_response({"url": ex.stream_url(token), "token": token, "earlyParts": early,
                                           "quality": stream_quality(stream), "audio": getattr(stream, "audio", None),
                                           "hasSub": any(getattr(s, "type_id", None) == 2 and s.enabled for s in camera.streams)})
             if action == "viewer_events":
@@ -2934,7 +2942,7 @@ class ExplorerStreamView(HomeAssistantView):
             raise web.HTTPNotFound()
         session["seen"] = monotonic()
         await session["worker"].start()
-        # Let interactive recordings consume the same authenticated fMP4 parts
+        # Let interactive recordings and fresh live streams consume the same authenticated fMP4 parts
         # before the master playlist has a complete keyframe interval.
         track = None
         if session.get("early_parts") and (resource == "init.mp4" or part):

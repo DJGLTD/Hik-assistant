@@ -1,5 +1,11 @@
 # Hik Assist interface
 
+## HD startup recovery - 3.3.6
+
+The viewer allows 2.5 seconds for an HD WebRTC picture, including signalling. Audio alone does not count. The authenticated relay can use fragmented MP4 immediately on fresh LL-HLS workers. Existing workers and incompatible browsers keep the playlist route. HD relay attempts share a nine-second startup budget before the viewer requests SD where available. These are recovery thresholds, not guaranteed camera response times.
+
+Run the isolated Home Assistant suite with CAPTURE_HD=1 to reproduce [desktop](screenshots/hd-desktop.png), [tablet](screenshots/hd-tablet.png) and [mobile](screenshots/hd-mobile.png) captures. The test deliberately stalls WebRTC and serves synthetic fragments. Validate physical iOS, recorder keyframe intervals, sustained HD decoding, CPU usage and remote network delay separately.
+
 ## Interactive recording startup - 3.3.5
 
 Timeline release and event selection start immediately. Repeated keyboard and skip actions still coalesce for 250 ms. Interactive recording requests start at the selected whole second and seek to the fractional offset. Browsers with compatible Media Source support append authenticated fragmented MP4 parts as they arrive. The player falls back to the existing HLS URL on missing codec information, part errors or timeouts. Playback speed and the recording clock stay independent of live catch-up.

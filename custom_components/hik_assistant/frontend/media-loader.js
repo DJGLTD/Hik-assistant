@@ -71,7 +71,7 @@ export function followLiveEdge(hls, video, onStall) {
 
 // Consume the recorder's fMP4 parts in order without waiting for the next keyframe.
 // The regular HLS player can take over the same authorised session on incompatibility.
-export function playParts(hass, video, url, offset, fallback) {
+export function playParts(hass, video, url, offset, fallback, live = false) {
   const controller = new AbortController();
   const {signal} = controller;
   const Source = window.MediaSource || window.ManagedMediaSource;
@@ -132,6 +132,12 @@ export function playParts(hass, video, url, offset, fallback) {
         video.currentTime = Math.max(offset, buffer.buffered.start(0));
         video.play().catch(() => {});
       }
+      if (live && started && !video.paused && !video.seeking && video.buffered.length) {
+        const edge = video.buffered.end(video.buffered.length - 1);
+        const gap = edge - video.currentTime;
+        if (gap > 1) video.currentTime = edge - .32;
+        video.playbackRate = gap > .48 && gap <= 1 ? 1.08 : 1;
+      }
       if (started && buffer.buffered.length && video.currentTime - buffer.buffered.start(0) > 40)
         await update(() => buffer.remove(0, video.currentTime - 30));
       if (signal.aborted) return;
@@ -149,6 +155,7 @@ export function playParts(hass, video, url, offset, fallback) {
   video.src = objectUrl;
   return {destroy() {
     controller.abort();
+    if (live) video.playbackRate = 1;
     clearTimeout(timer);
     video.removeAttribute("src");
     video.load();

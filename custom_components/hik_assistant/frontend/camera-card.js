@@ -393,7 +393,7 @@ class HikAssistantCameraCard extends HTMLElement {
           fallback();
         }
       });
-      this.nativeTimeout = setTimeout(fallback, 20000);
+      this.nativeTimeout = setTimeout(fallback, session.quality === "main" ? 2500 : 5000);
       this.shadowRoot.querySelector(".frame").append(player);
       if (realtime) player.start(this._hass, session.entity_id);
       return true;
@@ -474,7 +474,7 @@ class HikAssistantCameraCard extends HTMLElement {
       this.hls.loadSource(stream.url);
       this.hls.attachMedia(this.video);
       this.video.play().catch(() => {});
-      this.liveRetry = setTimeout(() => { if (this.video.paused || !this.video.videoWidth) fail(); }, 120000);
+      this.liveRetry = setTimeout(() => { if (this.video.paused || !this.video.videoWidth) fail(); }, 12000);
     } catch (_) {
       if (this.liveRequest !== request) return;
       this.stopLive();

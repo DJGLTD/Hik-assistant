@@ -139,6 +139,47 @@ test("built-in WebRTC starts without waiting for generic camera capabilities", a
   expect(result).toEqual({started:true, checked:false});
 });
 
+test("stalled HD WebRTC opens authenticated HD parts promptly", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  const bytes = require("node:fs").readFileSync(path.join(__dirname,"generated/parts.mp4"));
+  const split = bytes.indexOf("moof") - 4;
+  let authenticated = false;
+  await page.route("**/api/hik_assistant/stream/hd/**", async route => {
+    const name = route.request().url().split("/").pop();
+    if (name === "init.mp4") return route.fulfill({body:bytes.subarray(0,split),
+      headers:{"Content-Type":'video/mp4; codecs="avc1.42c01e"', Link:'<segment/0.0.m4s>; rel="next"'}});
+    if (name === "0.0.m4s") {
+      authenticated = !!(await route.request().headerValue("authorization"));
+      return route.fulfill({body:bytes.subarray(split),headers:{Link:'<0.1.m4s>; rel="next"'}});
+    }
+    if (name !== "0.1.m4s") return route.abort();
+  });
+  await panel.evaluate(async p => {
+    await import("/hik-assistant-static/realtime.js");
+    customElements.get("hik-assistant-realtime").prototype.start = () => {};
+    const api = p.api.bind(p);
+    p._hass = {...p._hass, states:{...p._hass.states, "camera.fixture":{state:"idle"}}};
+    p.api = async (action, data, signal) => {
+      if (action === "native_live") return {token:"native",entity_id:"camera.fixture",quality:"main"};
+      if (action === "live" && data.quality === "main" && data.earlyParts) {
+        p.relayDelay = performance.now() - p.hdStart;
+        return {token:"hd",quality:"main",earlyParts:true,url:"/api/hik_assistant/stream/hd/master_playlist.m3u8"};
+      }
+      return api(action,data,signal);
+    };
+    p.selectCamera(p.tiles[0].entry,p.tiles[0].channel);
+    p.liveQuality = "main";
+    p.hdStart = performance.now();
+    await p.liveView();
+  });
+  await expect.poll(()=>panel.evaluate(p=>p.token==="hd" && p.video.currentTime>.15),{timeout:7000}).toBe(true);
+  expect(await panel.evaluate(p=>p.relayDelay)).toBeLessThan(4000);
+  expect(authenticated).toBe(true);
+  if (process.env.CAPTURE_HD) await panel.locator(".stage").screenshot({path:"docs/ui/screenshots/hd-"+info.project.name+".png"});
+  await panel.evaluate(p=>p.endWatch());
+});
+
 test("stale camera previews recheck promptly after background refresh", async ({page}) => {
   await configureFixture(page);
   let requests = 0;

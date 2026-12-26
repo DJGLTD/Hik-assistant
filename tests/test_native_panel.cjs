@@ -112,12 +112,12 @@ test("older event pages retain their window until the recorder cursor is exhaust
   assert.equal(history.cursor, 0);
 });
 
-function setup() {
+function setup(timers = {}) {
   let Panel;
   const context = {
     HTMLElement:class {}, AbortController, document:{hidden:false, addEventListener() {}, removeEventListener() {}}, screen:{orientation:{unlock() {}}}, window:{loadCardHelpers:async () => ({}), RTCPeerConnection:class {}},
     customElements:{define:(_, cls) => { Panel = cls; }, get:name => name === "ha-camera-stream" ? class {} : undefined},
-    setTimeout:() => 1, clearTimeout() {}, setInterval:() => 2, clearInterval() {}
+    setTimeout:() => 1, clearTimeout() {}, setInterval:() => 2, clearInterval() {}, ...timers
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,
     "../custom_components/hik_assistant/frontend/panel.js"), "utf8"), context);
@@ -248,6 +248,29 @@ test("opening a camera starts video before deferred event history", async () => 
   assert.equal(events, false);
   panel.startViewerHistory();
   assert.equal(events, true);
+});
+
+test("a late HD relay cannot replace SD after timeout", async () => {
+  let expire, resolveHD;
+  const {panel} = setup({setTimeout(fn) { expire = fn; return 1; }});
+  const ended = [], played = [];
+  panel.liveQuality = "main";
+  panel.api = async (action, data) => {
+    if (action === "live" && data.quality === "main") return new Promise(resolve => { resolveHD = resolve; });
+    if (action === "watch_end") ended.push(data.token);
+    return {token:"sd", quality:"sub", entity_id:"camera.test"};
+  };
+  panel.watch = async stream => played.push(stream.token);
+  const opening = panel.liveView({}, true);
+  await new Promise(resolve => setImmediate(resolve));
+  expire();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(panel.liveQuality, "sub");
+  assert.equal(panel.token, "sd");
+  resolveHD({token:"late",quality:"main"});
+  await opening;
+  assert.deepEqual(ended, ["late"]);
+  assert.deepEqual(played, []);
 });
 
 test("panel starts and reports native WebRTC playback", async () => {

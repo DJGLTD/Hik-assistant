@@ -51,9 +51,17 @@ class HikAssistantRealtime extends HTMLElement {
       pc.onconnectionstatechange = () => {
         if (current() && ["failed", "closed"].includes(pc.connectionState)) this.fail(generation);
       };
-      this.videoElement.onplaying = () => {
-        if (current()) this.status({type:"web_rtc", connecting:false});
+      // Audio can start before the first decodable video frame.
+      const ready = () => {
+        if (!current() || !this.videoElement.videoWidth || this.videoElement.paused) return;
+        this.videoElement.onplaying = this.videoElement.onresize = null;
+        this.status({type:"web_rtc", connecting:false});
       };
+      if (this.videoElement.requestVideoFrameCallback) {
+        this.frame = this.videoElement.requestVideoFrameCallback(ready);
+      } else {
+        this.videoElement.onplaying = this.videoElement.onresize = ready;
+      }
       pc.addTransceiver("video", {direction:"recvonly"});
       pc.addTransceiver("audio", {direction:"recvonly"});
       await pc.setLocalDescription(await pc.createOffer());
@@ -124,7 +132,9 @@ class HikAssistantRealtime extends HTMLElement {
     this.badSamples = 0;
     if (this.unsubscribe) { this.unsubscribe(); this.unsubscribe = null; }
     if (this.pc) { this.pc.onconnectionstatechange = null; this.pc.close(); this.pc = null; }
-    this.videoElement.onplaying = null;
+    if (this.frame != null) this.videoElement.cancelVideoFrameCallback?.(this.frame);
+    this.frame = null;
+    this.videoElement.onplaying = this.videoElement.onresize = null;
     this.videoElement.srcObject = null;
   }
   disconnectedCallback() { this.close(); }
