@@ -98,7 +98,9 @@ export function playParts(hass, video, url, offset, fallback, live = false) {
   };
   const read = async path => {
     clearTimeout(timer);
-    timer = setTimeout(fail, started ? 5000 : 2300);
+    // A cold recorder can take a full keyframe interval to send init.
+    // Switching to the master playlist then waits for yet another keyframe.
+    timer = setTimeout(fail, started ? 5000 : live ? 7500 : 2300);
     const response = await hass.fetchWithAuth(path, {signal});
     if (!response.ok) throw new Error("Recording part unavailable");
     return response;

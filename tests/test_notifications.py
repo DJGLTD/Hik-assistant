@@ -318,3 +318,31 @@ async def test_nvr_and_cam_notification_alert(
     assert sensor_cam_2.state == STATE_OFF
     assert sensor_cam_3.state == STATE_ON
     assert sensor_nvr_1.state == STATE_ON
+
+
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+@pytest.mark.parametrize(("raw", "kind"), [
+    ("fielddetection", "intrusion_detection"), ("intrusionDetection", "intrusion_detection"),
+    ("linedetection", "line_crossing"), ("lineCrossingDetection", "line_crossing"),
+])
+async def test_camera_detections(hass, init_integration, raw, kind):
+    """Real notification parsing, channel isolation and repeated detections."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    view = EventNotificationsView(hass)
+    request = mock_event_notification("nvr_2_fielddetection")
+    xml = (await request.read()).decode().replace("fielddetection", raw)
+    request.read = AsyncMock(return_value=xml.encode())
+    before = {s.entity_id: s.state for s in hass.states.async_all("event")}
+    for _ in range(2):
+        await asyncio.sleep(0.005)
+        assert (await view.post(request)).status == HTTPStatus.OK
+        await hass.async_block_till_done()
+        changed = [s for s in hass.states.async_all("event") if before[s.entity_id] != s.state]
+        assert len(changed) == 1
+        state = changed[0]
+        assert state.attributes["channel_id"] == 2
+        assert state.attributes["event_type"] == kind
+        assert "snapshot" not in state.attributes
+        before[state.entity_id] = state.state

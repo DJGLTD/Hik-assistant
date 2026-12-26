@@ -317,3 +317,14 @@ Stream settings can also test audio by decoding up to three seconds through the 
 Digital zoom uses a video transform and local pointer handling. While zoom is enabled, dragging pans the image and camera swipe is suspended. Close zoom to resume switching. A red REC badge indicates local capture. In narrow playback layouts the two review actions retain their accessible names and use icons to keep the timeline in place.
 
 Synthetic captures show [desktop zoom](screenshots/video-zoom-desktop.png), [mobile zoom](screenshots/video-zoom-mobile.png), [desktop filters](screenshots/connect-notifications-desktop.png) and [mobile filters](screenshots/connect-notifications-mobile.png). See the [function review](../hik-connect-function-review.md) for coverage and hardware limits.
+
+
+### 3.3.8 live startup
+
+Allow 1.3 seconds for initial WebRTC negotiation before the authenticated relay.
+Let cold live streams wait up to 7.5 seconds for the first fragment before
+falling back to a playlist. The HD relay deadline remains nine seconds.
+Defer history until the first frame or 3.5 seconds and limit viewer thumbnail
+requests to two at a time. The HD browser regression holds init for 2.7 seconds.
+The HD and SD screenshots use synthetic video. Measure elapsed time to moving
+video separately from steady-state camera latency.

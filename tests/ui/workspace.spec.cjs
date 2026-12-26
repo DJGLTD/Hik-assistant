@@ -147,6 +147,8 @@ test("stalled HD WebRTC opens authenticated HD parts promptly", async ({page}, i
   let authenticated = false;
   await page.route("**/api/hik_assistant/stream/hd/**", async route => {
     const name = route.request().url().split("/").pop();
+    // Simulate a cold camera whose first keyframe misses the old 2.3 s cutoff.
+    if (name === "init.mp4") await new Promise(resolve => setTimeout(resolve, 2700));
     if (name === "init.mp4") return route.fulfill({body:bytes.subarray(0,split),
       headers:{"Content-Type":'video/mp4; codecs="avc1.42c01e"', Link:'<segment/0.0.m4s>; rel="next"'}});
     if (name === "0.0.m4s") {

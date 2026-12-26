@@ -159,10 +159,11 @@ class TranscodeRelay:
         """Convert camera audio to AAC while optionally preserving the video stream."""
         video = (("-c:v", "copy") if self.copy_video else
                  ("-vf", "scale=w='min(1280,iw)':h=-2", "-c:v", "libx264", "-threads", "2",
-                  "-preset", "superfast", "-tune", "zerolatency", "-bf", "0",
+                  "-preset", "superfast" if self.recording else "ultrafast", "-tune", "zerolatency", "-bf", "0",
                   "-pix_fmt", "yuv420p", "-g", "12"))
         return ("-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "96k",
-                *video, "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1",
+                *video, *(("-max_interleave_delta", "150000") if not self.recording else ()),
+                "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1",
                 "-f", "mpegts", "pipe:1")
 
     @staticmethod

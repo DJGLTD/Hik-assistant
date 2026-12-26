@@ -252,3 +252,32 @@ Install `requirements.test.txt` in a compatible Python environment and run `pyte
 For a browser-only panel preview, run `python -m http.server --bind 127.0.0.1 8765` from the repository root and open `http://127.0.0.1:8765/tests/panel_harness.html`. The harness uses synthetic data and does not connect to a recorder or Home Assistant.
 
 See [notification access](docs/notification-access.md) for push permission rules.
+
+
+### Line crossing and intrusion automations
+
+In Settings > Devices & services > Hik Assistant, open a camera and look for
+**Line crossing** and **Intrusion detection** in the event domain. These record
+the last alert received, even with the corresponding binary sensor disabled.
+The detection switches control recorder settings. Leave them alone when
+choosing an automation trigger.
+
+Select the event entity as a state trigger. For example, replace the example
+entity ID with the one shown on the camera. Exclude unavailable and missing
+states to avoid firing on startup or a reload.
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: event.driveway_line_crossing
+    not_from: ["unavailable", null]
+    not_to: ["unavailable", "unknown", null]
+```
+
+The event type is `line_crossing` or `intrusion_detection`. Attributes include
+`channel_id` plus region and target when supplied. Each active notification
+updates the timestamp. Repeated notifications can belong to one incident.
+An entity may remain unknown until its first alert. The recorder must support
+and enable the rule and deliver alerts. Check Notify Surveillance Center and
+the alarm destination if alerts are missing. This feature does not enable rules
+or move the alarm destination.

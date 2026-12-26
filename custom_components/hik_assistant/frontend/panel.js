@@ -1725,7 +1725,7 @@ class HikAssistantPanel extends HTMLElement {
         });
       };
       this.startViewerHistory = startHistory;
-      this.viewerHistoryStartTimer = setTimeout(startHistory, 250);
+      this.viewerHistoryStartTimer = setTimeout(startHistory, 3500);
       if (!camera.permissions.includes("live")) this.startViewerHistory();
     } else this.el("p", "Event history requires playback access.", this.eventList);
     if (camera.permissions.includes("playback")) {
@@ -4419,7 +4419,7 @@ class HikAssistantPanel extends HTMLElement {
     return img.hikImageRequest;
   }
   drainImageQueue() {
-    while ((this.imageActive || 0) < 4 && this.imageQueue?.length) {
+    while ((this.imageActive || 0) < (this.viewer && !this.viewer.hidden ? 2 : 4) && this.imageQueue?.length) {
       const {img, token, kind, resolve} = this.imageQueue.shift();
       if (!this.isConnected || !img.isConnected || img.hikSignal?.aborted) { resolve(); continue; }
       this.imageActive = (this.imageActive || 0) + 1;
@@ -4527,6 +4527,7 @@ class HikAssistantPanel extends HTMLElement {
     this.warmHls().catch(() => {});
     this.hdDeadline = null;
     this.subUnavailable = false;
+    if (this.status.textContent === "HD unavailable. Trying SD." && !restoringSd) this.status.textContent = "";
     this.badge.textContent = hd ? (forceHls ? "Opening HD relay" : "Connecting HD") : "Connecting";
     let token;
     if (!forceHls && (customElements.get("hik-assistant-realtime") || window.loadCardHelpers) &&
@@ -4543,7 +4544,7 @@ class HikAssistantPanel extends HTMLElement {
           }
         };
         // Include signalling and the session request in the first-frame budget.
-        this.liveTimeout = setTimeout(fallback, 2500);
+        this.liveTimeout = setTimeout(fallback, 1300);
         const opening = this.api("native_live", selection);
         // The built-in player negotiates WebRTC directly and handles signalling
         // failures itself. Only Home Assistant's generic player needs this check.
