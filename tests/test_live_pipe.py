@@ -58,6 +58,24 @@ async def test_fragmented_video_with_optional_audio(convert):
     assert (await reader.read()).count(b"moof") >= 4
 
 
+async def test_native_hevc_fragments_keep_resolution():
+    ffmpeg = pytest.importorskip("imageio_ffmpeg").get_ffmpeg_exe()
+    relay = TranscodeRelay(ffmpeg, "", copy_video=True)
+    source = subprocess.check_output([ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+        "color=size=1920x1080:rate=15", "-t", "1", "-c:v", "libx265", "-preset", "ultrafast",
+        "-x265-params", "pools=2:log-level=error", "-f", "matroska", "-"])
+    args = relay.output_arguments(fragmented=True, native_hevc=True)
+    assert "copy" in args and "-vf" not in args
+    data = subprocess.check_output([ffmpeg, "-v", "error", "-i", "-", *args], input=source)
+    reader = asyncio.StreamReader()
+    reader.feed_data(data)
+    reader.feed_eof()
+    assert "hvc1." in live_pipe.get_codec_string(await live_pipe.read_init(reader))
+    assert (await reader.read()).count(b"moof") >= 4
+    subprocess.run([ffmpeg, "-v", "error", "-xerror", "-i", "-", "-f", "null", "-"],
+                   input=data, check=True)
+
+
 async def test_continuous_stream_revocation(monkeypatch):
     owner = SimpleNamespace(id="alice", is_admin=True, is_active=True)
     device = SimpleNamespace(async_stream_source=AsyncMock(return_value="rtsp://127.0.0.1/local"))

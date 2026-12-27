@@ -4625,8 +4625,11 @@ class HikAssistantPanel extends HTMLElement {
       let stream;
       try {
         if (hd) this.armHdFallback(selection, attempt);
+        const source = window.MediaSource || window.ManagedMediaSource;
+        const nativeHevc = hd && !playlistOnly && compatible === "auto" &&
+          !!source?.isTypeSupported?.('video/mp4; codecs="hvc1.1.6.L153.B0"');
         stream = await this.api("live", {...selection, compatible, earlyParts:true,
-          continuous:!playlistOnly && !!(window.MediaSource || window.ManagedMediaSource)});
+          continuous:!playlistOnly && !!source, nativeHevc});
         if (attempt !== this.liveAttempt) {
           await this.api("watch_end", {token:stream.token}).catch(() => {});
           return;

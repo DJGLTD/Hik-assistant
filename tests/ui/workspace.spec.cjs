@@ -160,12 +160,15 @@ test("stalled HD WebRTC opens authenticated HD parts promptly", async ({page}, i
   await panel.evaluate(async p => {
     await import("/hik-assistant-static/realtime.js");
     customElements.get("hik-assistant-realtime").prototype.start = () => {};
+    const supports = MediaSource.isTypeSupported.bind(MediaSource);
+    MediaSource.isTypeSupported = mime => mime.includes("hvc1") || supports(mime);
     const api = p.api.bind(p);
     p._hass = {...p._hass, states:{...p._hass.states, "camera.fixture":{state:"idle"}}};
     p.api = async (action, data, signal) => {
       if (action === "native_live") return {token:"native",entity_id:"camera.fixture",quality:"main"};
       if (action === "live" && data.quality === "main" && data.earlyParts) {
         p.relayDelay = performance.now() - p.hdStart;
+        p.requestedNative = data.nativeHevc;
         return {token:"hd",quality:"main",earlyParts:true,url:"/api/hik_assistant/stream/hd/master_playlist.m3u8"};
       }
       return api(action,data,signal);
@@ -177,6 +180,7 @@ test("stalled HD WebRTC opens authenticated HD parts promptly", async ({page}, i
   });
   await expect.poll(()=>panel.evaluate(p=>p.token==="hd" && p.video.currentTime>.15),{timeout:7000}).toBe(true);
   expect(await panel.evaluate(p=>p.relayDelay)).toBeLessThan(4000);
+  expect(await panel.evaluate(p=>p.requestedNative)).toBe(true);
   expect(authenticated).toBe(true);
   if (process.env.CAPTURE_HD) await panel.locator(".stage").screenshot({path:"docs/ui/screenshots/hd-"+info.project.name+".png"});
   await panel.evaluate(p=>p.endWatch());

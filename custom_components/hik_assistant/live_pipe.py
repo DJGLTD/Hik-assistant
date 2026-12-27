@@ -35,17 +35,18 @@ async def serve(request, hass, session, allowed):
             from homeassistant.components.ffmpeg import get_ffmpeg_manager
 
             source = await device.async_stream_source(stream, session["channel"])
-            relay = TranscodeRelay(get_ffmpeg_manager(hass).binary, source, copy_video=not convert)
+            native = session.get("native_hevc", False)
+            relay = TranscodeRelay(get_ffmpeg_manager(hass).binary, source, copy_video=native or not convert)
             if not allowed():
                 raise web.HTTPForbidden()
             process = await asyncio.create_subprocess_exec(
                 relay.binary, "-nostdin", "-loglevel", "error", "-threads", "2",
                 "-filter_threads", "2", "-rtsp_transport", "tcp", "-analyzeduration", "350000",
-                "-i", source, *relay.output_arguments(fragmented=True),
+                "-i", source, *relay.output_arguments(fragmented=True, native_hevc=native),
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
             init = await read_init(process.stdout)
             codecs = get_codec_string(init)
-            if "avc1" not in codecs:
+            if ("hvc1" if native else "avc1") not in codecs:
                 raise ValueError("Unsupported video")
             if not allowed():
                 raise web.HTTPForbidden()

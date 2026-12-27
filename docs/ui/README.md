@@ -1,5 +1,22 @@
 # Hik Assist interface
 
+## HD relay on the test branch – 3.4.2
+
+In single-camera HD, the panel advertises browser support for H.265 in MP4.
+When both the camera and browser support it, the authenticated continuous
+relay copies the video at source resolution and retains AAC audio conversion.
+The player checks the actual codec string before appending data. A failed
+continuous stream uses the existing compatibility playlist. SD, grids and
+recording playback keep their existing paths.
+
+Run the Home Assistant fixture with CAPTURE_HD=1 and the Playwright filter
+`stalled HD|continuous live|SD panel`. The HD test simulates browser capability
+and uses synthetic H.264 for playback. The Python live pipe test separately
+remuxes and decodes synthetic H.265. Neither verifies hardware decoding.
+Compare video time against elapsed time for at least 30 seconds on real HD
+cameras and check source resolution, bandwidth, fallback and physical iOS.
+Version 3.4.1 remains available for rollback.
+
 ## SD and dashboard startup - 3.3.7
 
 The panel and dashboard cards now request early fragments on fresh low-latency streams for both qualities. The live relay limits FFmpeg analysis to 500 ms and its MPEG-TS reader to 350 ms unless overridden. Direct RTSP reader settings remain unchanged. Interactive recording fragments target 200 ms. Check audio on cameras with slow track discovery and monitor request volume with multiple viewers.
