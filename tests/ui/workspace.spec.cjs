@@ -2276,3 +2276,41 @@ test("capture original interface", async ({page}, info) => {
   await openPanel(page, true);
   await capture(page, "ha-before", info.project.name);
 });
+
+
+test("continuous live opens fragmented video and falls back once on disconnect", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  const bytes = require("node:fs").readFileSync(path.join(__dirname,"generated/parts.mp4"));
+  await panel.evaluate(async (p, encoded) => {
+    const api = p.api.bind(p), hass = p._hass;
+    p.pipeAttempts = [];
+    p.api = async (action, data, signal) => {
+      if (action === "native_live") throw Error("No WebRTC");
+      if (action === "live") {
+        p.pipeAttempts.push(data.continuous);
+        if (data.continuous) return {token:"pipe",quality:"sub",continuous:true,
+          url:"/api/hik_assistant/stream/pipe/master_playlist.m3u8"};
+      }
+      return api(action, data, signal);
+    };
+    const original = hass.fetchWithAuth.bind(hass);
+    hass.fetchWithAuth = (url, options) => {
+      if (url !== "/api/hik_assistant/stream/pipe/live.mp4") return original(url, options);
+      p.pipeSignal = options.signal;
+      const data = Uint8Array.from(atob(encoded), c=>c.charCodeAt(0));
+      return Promise.resolve(new Response(new ReadableStream({start(controller) {
+        p.pipeController = controller;
+        for (let i=0; i<data.length; i+=8192) controller.enqueue(data.slice(i,i+8192));
+      }}), {headers:{"Content-Type":'video/mp4; codecs="avc1.42c01e"'}}));
+    };
+    p.selectCamera(p.tiles[0].entry,p.tiles[0].channel);
+    await p.liveView();
+  }, bytes.toString("base64"));
+  await expect.poll(()=>panel.evaluate(p=>p.video.currentTime>.1 && p.token==="pipe")).toBe(true);
+  if (process.env.CAPTURE_PIPE) await panel.locator(".stage").screenshot({path:"docs/ui/screenshots/pipe-"+info.project.name+".png"});
+  await panel.evaluate(p=>p.pipeController.close());
+  await expect.poll(()=>panel.evaluate(p=>p.pipeAttempts)).toEqual([true,false]);
+  await expect.poll(()=>panel.evaluate(p=>p.pipeSignal.aborted && p.token==="synthetic-live" && p.video.currentTime>.1)).toBe(true);
+  await panel.evaluate(p=>p.endWatch());
+});

@@ -17,12 +17,16 @@ DETECTIONS = {
 
 async def async_setup_entry(hass, entry, async_add_entities):
     """Expose incoming notifications independently of optional rule switches."""
+    from .discovery import listen_for_cameras
+    listen_for_cameras(hass, entry, async_add_entities, lambda cameras: (
+        CameraDetection(entry, c.id, kind) for c in cameras for kind in DETECTIONS
+    ))
     async_add_entities(
         CameraDetection(entry, camera.id, kind)
         for camera in entry.runtime_data.cameras
         for kind in DETECTIONS
     )
-    if entry.runtime_data.cameras:
+    if entry.runtime_data.cameras or entry.runtime_data.device_info.is_nvr:
         entry.async_create_background_task(hass, listen(hass, entry.runtime_data), "Hik smart alerts")
 
 

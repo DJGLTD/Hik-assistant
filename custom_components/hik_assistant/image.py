@@ -35,6 +35,11 @@ async def async_setup_entry(
             if stream.type_id == 1:
                 entities.append(SnapshotFile(hass, device, camera, stream))
 
+    from .discovery import listen_for_cameras
+    if not entry.options.get(CONF_PANEL_ONLY, False):
+        listen_for_cameras(hass, entry, async_add_entities, lambda cameras: (
+            SnapshotFile(hass, device, c, stream) for c in cameras for stream in c.streams if stream.type_id == 1
+        ), profiles=True)
     async_add_entities(entities)
 
     platform = entity_platform.async_get_current_platform()

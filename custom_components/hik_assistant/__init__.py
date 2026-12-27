@@ -132,6 +132,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) ->
     if get_first_instance_unique_id(hass) == entry.unique_id:
         hass.http.register_view(EventNotificationsView(hass))
 
+    from .discovery import schedule_discovery
+    schedule_discovery(hass, entry)
     refresh_disabled_entities_in_registry(hass, device)
 
     return True

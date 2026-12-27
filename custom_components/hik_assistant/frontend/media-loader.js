@@ -71,7 +71,7 @@ export function followLiveEdge(hls, video, onStall) {
 
 // Consume the recorder's fMP4 parts in order without waiting for the next keyframe.
 // The regular HLS player can take over the same authorised session on incompatibility.
-export function playParts(hass, video, url, offset, fallback, live = false) {
+export function playParts(hass, video, url, offset, fallback, live = false, continuous = false) {
   const controller = new AbortController();
   const {signal} = controller;
   const Source = window.MediaSource || window.ManagedMediaSource;
@@ -110,7 +110,8 @@ export function playParts(hass, video, url, offset, fallback, live = false) {
     if (base.origin !== location.origin || !/^\/api\/hik_assistant\/stream\/[\w-]+\/master_playlist\.m3u8$/.test(base.pathname))
       throw new Error("Unexpected recording URL");
     const root = new URL(".", base).pathname;
-    const init = await read(root + "init.mp4");
+    const init = await read(root + (continuous ? "live.mp4" : "init.mp4"));
+    const reader = continuous ? init.body.getReader() : null;
     const mime = init.headers.get("Content-Type");
     if (!mime?.includes("codecs=") || !Source.isTypeSupported(mime)) throw new Error("Unsupported recording");
     const buffer = source.addSourceBuffer(mime);
@@ -125,7 +126,9 @@ export function playParts(hass, video, url, offset, fallback, live = false) {
     });
     let response = init;
     while (!signal.aborted) {
-      const bytes = await response.arrayBuffer();
+      if (reader && started) timer = setTimeout(fail, 5000);
+      const bytes = reader ? (await reader.read()).value : await response.arrayBuffer();
+      if (!bytes) throw new Error("Live stream ended");
       if (signal.aborted) return;
       await update(() => buffer.appendBuffer(bytes));
       if (signal.aborted) return;
@@ -143,9 +146,10 @@ export function playParts(hass, video, url, offset, fallback, live = false) {
       if (started && buffer.buffered.length && video.currentTime - buffer.buffered.start(0) > 40)
         await update(() => buffer.remove(0, video.currentTime - 30));
       if (signal.aborted) return;
-      clearTimeout(timer);
+      if (!reader || started) clearTimeout(timer);
       if (video.buffered.length && video.buffered.end(video.buffered.length-1) - video.currentTime > 30) await space();
       if (signal.aborted) return;
+      if (reader) continue;
       const link = /^<(?:segment\/)?(\d+\.\d+\.m4s)>; rel="next"$/.exec(response.headers.get("Link"));
       if (!link) throw new Error("Missing next recording part");
       response = await read(root + "segment/" + link[1]);

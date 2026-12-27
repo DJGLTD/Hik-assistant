@@ -25,7 +25,7 @@ async def async_setup_entry(
 
     device = entry.runtime_data
 
-    entities = [AlertFeedStatus(device)] if device.cameras else []
+    entities = [AlertFeedStatus(device)] if device.cameras or device.device_info.is_nvr else []
 
     # Video Events
     for camera in device.cameras:
@@ -36,6 +36,10 @@ async def async_setup_entry(
     for event in device.events_info:
         entities.append(EventBinarySensor(device, 0, event))
 
+    from .discovery import listen_for_cameras
+    listen_for_cameras(hass, entry, async_add_entities, lambda cameras: (
+        EventBinarySensor(device, c.id, event) for c in cameras for event in c.events_info
+    ))
     async_add_entities(entities)
 
 

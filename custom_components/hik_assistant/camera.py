@@ -35,6 +35,10 @@ async def async_setup_entry(
         for stream in camera.streams:
             entities.append(HikvisionCamera(device, camera, stream))
 
+    from .discovery import listen_for_cameras
+    listen_for_cameras(hass, entry, async_add_entities, lambda cameras: (
+        HikvisionCamera(device, c, stream) for c in cameras for stream in c.streams
+    ), profiles=True)
     async_add_entities(entities)
 
 

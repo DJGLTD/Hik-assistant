@@ -155,17 +155,22 @@ class TranscodeRelay:
                 await writer.wait_closed()
             self.tasks.discard(task)
 
-    def output_arguments(self):
+    def output_arguments(self, *, fragmented=False):
         """Convert camera audio to AAC while optionally preserving the video stream."""
         video = (("-c:v", "copy") if self.copy_video else
                  ("-vf", "scale=w='min(1280,iw)':h=-2", "-c:v", "libx264", "-threads", "2",
                   "-preset", "superfast" if self.recording else "ultrafast", "-tune", "zerolatency", "-bf", "0",
                   "-pix_fmt", "yuv420p", "-g", "12"))
-        return ("-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "96k",
+        tracks = ("-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "96k", *video)
+        if fragmented:
+            return (*tracks, "-ar", "48000", "-max_interleave_delta", "150000",
+                    "-movflags", "empty_moov+default_base_moof+frag_keyframe+delay_moov",
+                    "-frag_duration", "125000", "-flush_packets", "1", "-f", "mp4", "pipe:1")
+        return (*tracks,
                 # 8 kHz AAC priming starts 128 ms before zero. With low mux
                 # delay it can arrive after video and wrap to 2**33 - 11520.
                 # Shift both clocks equally without buffering extra packets.
-                *video, *(("-max_interleave_delta", "150000", "-output_ts_offset", "0.2")
+                *(("-max_interleave_delta", "150000", "-output_ts_offset", "0.2")
                           if not self.recording else ()),
                 "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1",
                 "-f", "mpegts", "pipe:1")

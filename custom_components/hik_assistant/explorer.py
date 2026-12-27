@@ -2403,16 +2403,23 @@ class ExplorerView(HomeAssistantView):
                     convert = needs_h264(stream.codec)
                 else:
                     convert = bool(compatibility)
-                worker = await ex.live_worker(entry, device, channel, stream, convert)
+                # Keep shared HLS for grids and extra viewers of the same stream.
+                pipe = (body.get("continuous") is True and
+                        not any(s.get("pipe_key") == (entry.entry_id, stream.id) for s in ex.active.values())
+                        and sum("pipe_key" in s for s in ex.active.values()) < 4)
+                worker = None if pipe else await ex.live_worker(entry, device, channel, stream, convert)
                 token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"),
                                  address=policy_address(request))
                 ex.audit(user, action, entry.entry_id, channel)
                 ex.active[token]["low_latency"] = body.get("lowLatency") is True
+                if pipe:
+                    ex.active[token]["pipe"] = (device, stream, convert)
+                    ex.active[token]["pipe_key"] = (entry.entry_id, stream.id)
                 # Shared viewers join at the newest independent live fragment.
                 early = (body.get("earlyParts") is True and ex.active[token]["low_latency"]
                          and getattr(getattr(worker, "_stream_settings", None), "ll_hls", False))
                 ex.active[token]["early_parts"] = early
-                return web.json_response({"url": ex.stream_url(token), "token": token, "earlyParts": early,
+                return web.json_response({"url": ex.stream_url(token), "token": token, "earlyParts": early, "continuous": pipe,
                                           "quality": stream_quality(stream), "audio": getattr(stream, "audio", None),
                                           "hasSub": any(getattr(s, "type_id", None) == 2 and s.enabled for s in camera.streams)})
             if action == "viewer_events":
@@ -2956,6 +2963,17 @@ class ExplorerStreamView(HomeAssistantView):
         permission = "live" if session["kind"] == "live" else "playback"
         if not permitted(ex.data["policy"], user, session["channel"], permission, policy_address(request), session["entry"]):
             raise web.HTTPForbidden()
+        if resource == "live.mp4" and session["kind"] == "live" and "pipe" in session:
+            from .live_pipe import serve
+
+            address = policy_address(request)
+
+            def allowed():
+                return (ex.active.get(token) is session and monotonic() - session["seen"] <= 30
+                        and user.is_active and permitted(ex.data["policy"], user, session["channel"],
+                                                         "live", address, session["entry"]))
+
+            return await serve(request, ex.hass, session, allowed)
         if session.get("worker") is None:
             raise web.HTTPNotFound()
         sequence = part = ""

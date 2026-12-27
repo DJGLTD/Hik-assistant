@@ -4509,7 +4509,7 @@ class HikAssistantPanel extends HTMLElement {
     if (this.audioButton && this.streamAudio === false) this.setButtonIcon(this.audioButton, "No audio");
     else if (this.audioButton) this.setButtonIcon(this.audioButton, this.video.muted ? "Unmute" : "Mute");
   }
-  async liveView(extra = {}, forceHls = false, restoringSd = false) {
+  async liveView(extra = {}, forceHls = false, restoringSd = false, playlistOnly = false) {
     this.cancelTimelineSeek();
     this.playbackMoment = undefined;
     if (this.timelineDate) {
@@ -4625,7 +4625,8 @@ class HikAssistantPanel extends HTMLElement {
       let stream;
       try {
         if (hd) this.armHdFallback(selection, attempt);
-        stream = await this.api("live", {...selection, compatible, earlyParts:true});
+        stream = await this.api("live", {...selection, compatible, earlyParts:true,
+          continuous:!playlistOnly && !!(window.MediaSource || window.ManagedMediaSource)});
         if (attempt !== this.liveAttempt) {
           await this.api("watch_end", {token:stream.token}).catch(() => {});
           return;
@@ -4815,7 +4816,7 @@ class HikAssistantPanel extends HTMLElement {
       if (this.continuingPlayback === token) this.continuingPlayback = null;
     }
   }
-  async watch({url, token, playbackStart, playbackEnd, offset = 0, earlyParts = false}, kind = "live", {preview, eventTime} = {}) {
+  async watch({url, token, playbackStart, playbackEnd, offset = 0, earlyParts = false, continuous = false}, kind = "live", {preview, eventTime} = {}) {
     await this.endWatch();
     if (kind === "playback" && this.stagePreview) this.stagePreview.hidden = true;
     this.showViewer(kind);
@@ -4910,7 +4911,7 @@ class HikAssistantPanel extends HTMLElement {
       await this.endWatch();
       throw new Error("This browser does not support authenticated HLS playback.");
     }
-    if (earlyParts && (window.MediaSource || window.ManagedMediaSource) && this.liveMedia?.playParts) {
+    if ((earlyParts || continuous) && (window.MediaSource || window.ManagedMediaSource) && this.liveMedia?.playParts) {
       if (kind === "live") {
         this.video.onwaiting = () => { if (!this.video.paused) this.stopPtz?.(); };
         this.video.onplaying = () => {
@@ -4925,9 +4926,15 @@ class HikAssistantPanel extends HTMLElement {
       }
       this.hls = this.liveMedia.playParts(this._hass, this.video, url, offset, position => {
         if (this.token !== token) return;
+        if (continuous) {
+          this.liveView(this.viewCamera, true, false, true).catch(() => {
+            if (!this.token) this.badge.textContent = "Live video unavailable";
+          });
+          return;
+        }
         this.hls.destroy();
         this.startHls(url, token, kind, position);
-      }, kind === "live");
+      }, kind === "live", continuous);
     } else this.startHls(url, token, kind, offset);
     if (kind === "playback" && playbackStart) this.loadTimeline().catch(() => {});
   }

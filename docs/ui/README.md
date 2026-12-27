@@ -338,3 +338,15 @@ per response. Do not wait to fill a batch. Recordings retain their original
 start point and one-part responses. Both live MPEG-TS tracks use a common
 200 ms timestamp offset to keep initial AAC packets above zero. This is a
 clock adjustment and adds no sleep or buffering.
+
+
+### 3.4.1 continuous video
+
+The single-camera panel requests a continuous live stream when supported.
+The browser reads fragments from one same-origin authenticated response.
+On a disconnect it opens a separate HLS session for the same camera and quality.
+The browser test injects a synthetic readable stream in the Home Assistant
+fixture and checks playback, disconnect and fallback. CAPTURE_PIPE=1 captures
+the desktop, tablet and mobile stage. See screenshots/pipe-desktop.png and
+screenshots/pipe-mobile.png. Hardware startup and companion app latency must
+be measured separately.

@@ -287,3 +287,23 @@ only update event entities. Existing alarm pushes still drive the original
 event bus, snapshots and notifications. Matching feed and push occurrences
 are paired by camera, rule type, region and timestamp. This feature does not
 enable rules or move the alarm destination.
+
+
+### Automatic camera discovery
+
+Hik Assistant reads the NVR inventory on startup and checks again every 24
+hours while loaded. It adds new channels with stream profiles and their
+Home Assistant entities without restarting Core. It also retries channels
+that initially lacked profiles. Reopen the panel to refresh a camera list
+that was already open. Existing per-channel permissions and panel-only
+settings apply. A missing channel in one scan never deletes a camera.
+Replacing a camera in an occupied channel still requires an integration reload.
+
+### Single-camera live video
+
+When WebRTC is unavailable, supported browsers can read continuous fragmented
+MP4 through Home Assistant. The authenticated route uses one viewing session,
+checks the active user and camera permission during delivery and stops when
+the session ends or its heartbeat expires. H.264 video is copied and H.265
+is converted to H.264 at up to 1280 pixels wide. Audio, when present, is
+converted to AAC. Grids and additional viewers retain shared HLS fallback.
