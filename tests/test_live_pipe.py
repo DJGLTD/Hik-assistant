@@ -77,7 +77,7 @@ async def test_continuous_stream_revocation(monkeypatch):
     proc.stdout.read = revoke
     output = Mock(prepare=AsyncMock(), write=AsyncMock())
     monkeypatch.setattr(live_pipe, "async_setup_component", AsyncMock(return_value=True))
-    monkeypatch.setattr(live_pipe, "get_ffmpeg_manager", lambda _: SimpleNamespace(binary="ffmpeg"))
+    monkeypatch.setattr("homeassistant.components.ffmpeg.get_ffmpeg_manager", lambda _: SimpleNamespace(binary="ffmpeg"))
     monkeypatch.setattr(live_pipe, "read_init", AsyncMock(return_value=b"init"))
     monkeypatch.setattr(live_pipe, "get_codec_string", lambda _: "avc1.42c01e")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))

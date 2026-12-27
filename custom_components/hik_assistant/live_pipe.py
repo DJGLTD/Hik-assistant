@@ -4,7 +4,6 @@ import asyncio
 from contextlib import suppress
 
 from aiohttp import web
-from homeassistant.components.ffmpeg import get_ffmpeg_manager
 from homeassistant.components.stream.hls import get_codec_string
 from homeassistant.setup import async_setup_component
 
@@ -33,6 +32,8 @@ async def serve(request, hass, session, allowed):
         async with asyncio.timeout(7):
             if not await async_setup_component(hass, "ffmpeg", {}):
                 raise ValueError("No FFmpeg")
+            from homeassistant.components.ffmpeg import get_ffmpeg_manager
+
             source = await device.async_stream_source(stream, session["channel"])
             relay = TranscodeRelay(get_ffmpeg_manager(hass).binary, source, copy_video=not convert)
             if not allowed():
