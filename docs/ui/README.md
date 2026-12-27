@@ -410,3 +410,16 @@ start, 92 ms for a ten-second skip and 59 ms for the longer jump. These tests
 measure the player with local media and simulated recorder responses. Verify
 cold recorder startup, requested footage timestamps, repeated seeks, actual
 camera-to-display delay and companion app behaviour separately on hardware.
+
+## 3.4.5 direct recordings
+
+Panel-only recorders skip the unavailable native camera route. Interactive playback
+can use a single authenticated fragmented MP4 response. Playback permission is
+rechecked during delivery. HLS remains available on the same session and starts
+only on demand. The recording timeline provides a 60-second server-side index
+for repeated seeks on the same channel. No camera credentials are sent to the UI.
+
+Test the restricted camera, continuous live, recording fallback, recent event
+previews and frame checks in the isolated fixture. Validate cold starts and jumps
+against hardware separately. Revert via the previous v3.4.4 prerelease and a Core
+restart if needed.

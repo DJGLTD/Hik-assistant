@@ -40,6 +40,8 @@ class HikAssistantPanel extends HTMLElement {
       method: "POST", signal, priority:prefetch ? "low" : "auto",
       headers: {"Content-Type": "application/json", ...(prefetch ? {"X-Hik-Prefetch":"1"} : {})},
       body: JSON.stringify({
+      ...(action === "play" && extra.eventTime && (window.MediaSource || window.ManagedMediaSource)
+        ? {continuous:true} : {}),
       action, entry: this.entry?.value, channel: Number(this.channel?.value), purpose: this.purpose?.value || "",
       compatible: action === "live" ? (this.compatible?.checked ? true : "auto") :
         (this.compatible?.checked || this.playbackNeedsCompatibility || false),
@@ -4671,7 +4673,8 @@ class HikAssistantPanel extends HTMLElement {
     if (this.status.textContent === "HD unavailable. Trying SD." && !restoringSd) this.status.textContent = "";
     this.badge.textContent = hd ? (forceHls ? "Opening HD relay" : "Connecting HD") : "Connecting";
     let token;
-    if (!forceHls && (customElements.get("hik-assistant-realtime") || window.loadCardHelpers) &&
+    if (!forceHls && !this.devices?.find(d=>d.id===selection.entry)?.panelOnly &&
+        (customElements.get("hik-assistant-realtime") || window.loadCardHelpers) &&
         this._hass?.connection && window.RTCPeerConnection) {
       try {
         // Initialize the frontend player while the recorder opens the session.
@@ -5047,7 +5050,7 @@ class HikAssistantPanel extends HTMLElement {
     this.video.onended = kind === "playback" && playbackEnd
       ? () => this.continuePlayback(token, playbackEnd) : () => this.endWatch();
     if (this.hls) this.hls.destroy();
-    if (!window.Hls || ((kind === "live" || earlyParts) && !this.liveMedia)) {
+    if (!window.Hls || ((kind === "live" || earlyParts || continuous) && !this.liveMedia)) {
       try {
         await this.warmHls();
       } catch (error) { if (this.token === token) await this.endWatch(); throw error; }
@@ -5083,7 +5086,7 @@ class HikAssistantPanel extends HTMLElement {
       }
       this.hls = this.liveMedia.playParts(this._hass, this.video, url, offset, position => {
         if (this.token !== token) return;
-        if (continuous) {
+        if (continuous && kind === "live") {
           this.liveView(this.viewCamera, true, false, true).catch(() => {
             if (!this.token) this.badge.textContent = "Live video unavailable";
           });

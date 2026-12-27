@@ -100,7 +100,7 @@ export function playParts(hass, video, url, offset, fallback, live = false, cont
     clearTimeout(timer);
     // A cold recorder can take a full keyframe interval to send init.
     // Switching to the master playlist then waits for yet another keyframe.
-    timer = setTimeout(fail, started ? 5000 : live ? 7500 : 2300);
+    timer = setTimeout(fail, started ? 5000 : live ? 7500 : continuous ? 6500 : 2300);
     const response = await hass.fetchWithAuth(path, {signal});
     if (!response.ok) throw new Error("Recording part unavailable");
     return response;
@@ -128,6 +128,11 @@ export function playParts(hass, video, url, offset, fallback, live = false, cont
     while (!signal.aborted) {
       if (reader && started) timer = setTimeout(fail, 5000);
       const bytes = reader ? (await reader.read()).value : await response.arrayBuffer();
+      if (!bytes && started && !live && reader && !signal.aborted) {
+        clearTimeout(timer);
+        if (source.readyState === "open") source.endOfStream();
+        return;
+      }
       if (!bytes) throw new Error("Live stream ended");
       if (signal.aborted) return;
       await update(() => buffer.appendBuffer(bytes));

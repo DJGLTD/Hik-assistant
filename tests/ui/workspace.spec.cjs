@@ -2402,3 +2402,38 @@ test("continuous live opens fragmented video and falls back once on disconnect",
   await expect.poll(()=>panel.evaluate(p=>p.pipeSignal.aborted && p.token==="synthetic-live" && p.video.currentTime>.1)).toBe(true);
   await panel.evaluate(p=>p.endWatch());
 });
+
+test("restricted cameras skip native live and recordings use authenticated continuous MP4", async ({page}) => {
+  await configureFixture(page);
+  let native = 0, direct = false, auth = false;
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body.action === "devices") {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.devices[0].panelOnly = true;
+      return route.fulfill({response,json:data});
+    }
+    if (body.action === "native_live") native++;
+    if (body.action === "play") {
+      direct = body.continuous;
+      return route.fulfill({json:{url:"/api/hik_assistant/stream/direct/master_playlist.m3u8",
+        token:"direct",continuous:true,playbackStart:body.eventTime}});
+    }
+    return route.continue();
+  });
+  await page.route("**/api/hik_assistant/stream/direct/live.mp4",async route=>{
+    auth = !!(await route.request().headerValue("authorization"));
+    await route.fulfill({body:require("node:fs").readFileSync(path.join(__dirname,"generated/parts.mp4")),
+      headers:{"Content-Type":'video/mp4; codecs="avc1.42c01e"'}});
+  });
+  await page.goto("/hik-assistant");
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  await expect.poll(()=>panel.evaluate(p=>p.video.currentTime)).toBeGreaterThan(0);
+  expect(native).toBe(0);
+  await panel.locator(".viewer-event button").first().click();
+  await expect.poll(()=>panel.evaluate(p=>p.playbackBufferToken==="direct" && p.video.currentTime>0)).toBe(true);
+  expect(direct).toBe(true);
+  expect(auth).toBe(true);
+});

@@ -1185,6 +1185,7 @@ class Explorer:
         self.streams = set()
         self.stream_relays = {}
         self.live_workers = {}
+        self.recording_index = {}
         self.live_worker_locks = {}
         self.entry_generations = {}
         self.active = {}
@@ -1597,6 +1598,9 @@ class Explorer:
     async def close_entry(self, entry):
         """Revoke viewing sessions for an unloaded recorder."""
         self.entry_generations[entry] = self.entry_generations.get(entry, 0) + 1
+        for key in list(self.recording_index):
+            if key[0] == entry:
+                del self.recording_index[key]
         report = self.seek_channel_cache.pop(entry, None)
         if report and not report[1].done():
             report[1].cancel()
@@ -1714,7 +1718,7 @@ class Explorer:
                 "expires": monotonic() + 300}
             event["image"] = {"previewToken": token}
 
-    async def play(self, source, relay=None, transcode=False, audio=False, *, recording=False, short_lead=False):
+    async def play(self, source, relay=None, transcode=False, audio=False, *, recording=False, short_lead=False, defer=False):
         from homeassistant.components import stream
         from homeassistant.components.camera import get_dynamic_camera_stream_settings
         from homeassistant.setup import async_setup_component
@@ -1747,6 +1751,9 @@ class Explorer:
         self.stream_relays[worker] = resources
         worker.add_provider("hls")
         self.streams.add(worker)
+        if defer:
+            # The MP4 reader owns the RTSP connection until an HLS fallback.
+            return worker
         try:
             await worker.start()
         except BaseException:
@@ -2054,7 +2061,8 @@ class ExplorerView(HomeAssistantView):
                                             "linkedEvents": (entry.entry_id, camera.id) in linked_channels,
                                             "permissions": sorted(permissions)})
                     if cameras:
-                        devices.append({"id": entry.entry_id, "name": entry.title, "cameras": cameras})
+                        devices.append({"id": entry.entry_id, "name": entry.title, "cameras": cameras,
+                                        "panelOnly": bool(getattr(entry, "options", {}).get("panel_only"))})
                 return web.json_response({"devices": devices, "user_id": user.id})
             if action == "resolve_camera":
                 entity_id = body.get("entity_id", "")
@@ -2517,7 +2525,21 @@ class ExplorerView(HomeAssistantView):
                 return web.json_response({"result": result, "accessSignature": access_signature(linked),
                                           "nextPage": next_page})
             elif action in ("recordings", "play"):
-                result, recording_next = await recording_page(device, channel, start, end, body.get("page"))
+                key = (entry.entry_id, channel)
+                cached = None
+                if action == "play" and body.get("eventTime") and not body.get("page"):
+                    until, rows = ex.recording_index.get(key, (0, []))
+                    if until > monotonic():
+                        cached = select_recording_row(rows, body["eventTime"])
+                if cached:
+                    result, recording_next = [cached], None
+                else:
+                    result, recording_next = await recording_page(device, channel, start, end, body.get("page"))
+                    if action == "recordings" and result and not (body.get("page") or {}).get("offset"):
+                        # Copy before removing private playback URIs from the response.
+                        if len(ex.recording_index) >= 64 and key not in ex.recording_index:
+                            ex.recording_index.pop(next(iter(ex.recording_index)))
+                        ex.recording_index[key] = monotonic() + 60, [dict(row) for row in result[:100]]
                 if action == "play":
                     uri = select_recording(result, body.get("eventTime"))
                     seen = set()
@@ -2545,16 +2567,22 @@ class ExplorerView(HomeAssistantView):
                     # Recorded audio can differ from the current live stream settings.
                     # The relay maps audio optionally, so silent recordings still work.
                     offset = (parse_time(body["eventTime"]) - playback_from).total_seconds() if body.get("eventTime") else 0
+                    direct = interactive and body.get("continuous") is True
                     worker = await ex.play(source, relay, transcode=convert, audio=True,
-                                           recording=True, short_lead=interactive or 0 < offset <= 1)
+                                           recording=True, short_lead=interactive or 0 < offset <= 1,
+                                           defer=direct)
                     media = f"{playback_from.isoformat()} – {end.isoformat()}"
                     token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"),
                                      media, playback_range=(playback_from, end), address=policy_address(request),
                                      position=parse_time(body["eventTime"]) if body.get("eventTime") else playback_from)
+                    if direct:
+                        ex.active[token]["pipe"] = (None, source, convert)
+                        ex.active[token]["native_hevc"] = not convert
                     if interactive and getattr(getattr(worker, "_stream_settings", None), "ll_hls", False):
                         ex.active[token]["early_parts"] = True
                     return web.json_response({"url": ex.stream_url(token), "token": token,
                                               "earlyParts": ex.active[token].get("early_parts", False),
+                                              "continuous": direct,
                                               "playbackStart": playback_from.isoformat(),
                                               "playbackEnd": end.isoformat(),
                                               "offset": max(0, offset)})
@@ -2967,7 +2995,8 @@ class ExplorerStreamView(HomeAssistantView):
         permission = "live" if session["kind"] == "live" else "playback"
         if not permitted(ex.data["policy"], user, session["channel"], permission, policy_address(request), session["entry"]):
             raise web.HTTPForbidden()
-        if resource == "live.mp4" and session["kind"] == "live" and "pipe" in session:
+        if (resource == "live.mp4" and session["kind"] in ("live", "playback")
+                and "pipe" in session):
             from .live_pipe import serve
 
             address = policy_address(request)
@@ -2975,7 +3004,7 @@ class ExplorerStreamView(HomeAssistantView):
             def allowed():
                 return (ex.active.get(token) is session and monotonic() - session["seen"] <= 30
                         and user.is_active and permitted(ex.data["policy"], user, session["channel"],
-                                                         "live", address, session["entry"]))
+                                                         permission, address, session["entry"]))
 
             return await serve(request, ex.hass, session, allowed)
         if session.get("worker") is None:

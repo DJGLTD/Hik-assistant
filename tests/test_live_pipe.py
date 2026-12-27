@@ -76,11 +76,12 @@ async def test_native_hevc_fragments_keep_resolution():
                    input=data, check=True)
 
 
-async def test_continuous_stream_revocation(monkeypatch):
+@pytest.mark.parametrize("kind", ["live", "playback"])
+async def test_continuous_stream_revocation(monkeypatch, kind):
     owner = SimpleNamespace(id="alice", is_admin=True, is_active=True)
     device = SimpleNamespace(async_stream_source=AsyncMock(return_value="rtsp://127.0.0.1/local"))
-    session = dict(user=owner, entry="rec", channel=1, kind="live", worker=None,
-                   pipe=(device, object(), False), seen=monotonic())
+    session = dict(user=owner, entry="rec", channel=1, kind=kind, worker=None,
+                   pipe=(device, "rtsp://127.0.0.1/recording", False), seen=monotonic())
     ex = SimpleNamespace(prune=lambda: None, hass=Mock(), active={"token": session}, data={"policy": {}})
     view = explorer.ExplorerStreamView(ex)
 
@@ -103,6 +104,9 @@ async def test_continuous_stream_revocation(monkeypatch):
     with pytest.raises(web.HTTPNotFound):
         await view.get(Request({explorer.KEY_HASS_USER: SimpleNamespace(id="bob")}), "token", "live.mp4")
     assert await view.get(Request({explorer.KEY_HASS_USER: owner}), "token", "live.mp4") is output
+    if kind == "playback":
+        device.async_stream_source.assert_not_awaited()
+        assert "rtsp://127.0.0.1/recording" in asyncio.create_subprocess_exec.call_args.args
     output.write.assert_awaited_once_with(b"init")
     proc.kill.assert_called_once()
     proc.communicate.assert_awaited_once()
