@@ -427,3 +427,51 @@ test("a denied buffered seek stops the current playback session", async () => {
   assert.equal(stopped, true);
   assert.equal(panel.video.currentTime, 5);
 });
+
+test("first displayed frame must meet the maximum at the requested quality", () => {
+  const {panel} = setup({performance:{now:()=>0}});
+  let callback;
+  panel.video.requestVideoFrameCallback = fn=>{callback=fn;};
+  panel.token = "session";
+  panel.liveQuality = "sub";
+  for (const [action,ms,pass] of [["seek",500,true],["playback",500.1,false],["liveHD",99,false]]) {
+    const sample = panel.beginFrameCheck(action);
+    panel.checkPresentedFrame(sample,panel.video,panel.token);
+    callback(95,{mediaTime:1,expectedDisplayTime:ms});
+    assert.equal(sample.passed,pass);
+    assert.equal(sample.elapsed,action==="liveHD" ? null : ms);
+  }
+});
+
+test("warm previews are bounded and scoped to user and camera", () => {
+  const {panel} = setup();
+  const key = channel=>panel.eventImageKey("entry",channel,{time:"now",type:"motion"});
+  panel._hass.user = {id:"one"};
+  const image = {size:1024*1024};
+  for (let i=0;i<13;i++) panel.rememberEventImage(key(i),image);
+  assert.equal(panel.warmImages.size,12);
+  assert.equal(panel.cachedEventImage(key(0)),undefined);
+  assert.equal(panel.cachedEventImage(key(12)),image);
+  panel._hass.user.id = "two";
+  assert.equal(panel.cachedEventImage(key(12)),undefined);
+  panel.clearEventWarmup();
+  assert.equal(panel.warmBytes,0);
+  assert.equal(panel.warmImages.size,0);
+});
+
+test("one slow camera does not block other preview downloads", async () => {
+  const {panel} = setup();
+  let release;
+  const slow = new Promise(resolve=>{release=resolve;});
+  panel.api = async (_,data)=>data.channel===1 ? slow : {result:[
+    {time:"now",type:"motion",image:{previewToken:"test"}}
+  ]};
+  panel._hass.fetchWithAuth = async ()=>({ok:true,blob:async()=>({size:42})});
+  const pending = panel.prepareEventImages([1,2].map(channel=>({
+    channel,entry:"nvr",tile:{isConnected:true}
+  })),new AbortController().signal);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(panel.warmImages?.size,1);
+  release({result:[]});
+  await pending;
+});

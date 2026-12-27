@@ -382,3 +382,31 @@ fixture and checks playback, disconnect and fallback. CAPTURE_PIPE=1 captures
 the desktop, tablet and mobile stage. See screenshots/pipe-desktop.png and
 screenshots/pipe-mobile.png. Hardware startup and companion app latency must
 be measured separately.
+
+## 3.4.4 event previews and latency checks
+
+While the camera grid is visible, two workers prepare up to 12 recent previews
+per eligible nearby camera (eight per batch, last hour). Data Saver skips
+background work. Opening a camera stops the workers and loads fresh event
+metadata without waiting for live video. Matching images can display immediately
+after that permission check. Access events use already extracted frames only
+during preloading. Missing or older images still load on demand.
+
+The panel holds at most 96 images or 12 MiB in memory. Entries are keyed by user,
+recorder, channel, event and image revision and expire for reuse after two minutes.
+Hiding the page, switching account or disconnecting clears the cache.
+
+Run the isolated Home Assistant fixture and Playwright tests matching
+"recent event previews|frame checks". Set CAPTURE_WARM=1 to regenerate
+[desktop](screenshots/warm-desktop.png), [tablet](screenshots/warm-tablet.png)
+and [mobile](screenshots/warm-mobile.png) synthetic captures.
+
+The 500 ms maximum applies to each action individually. The panel keeps the
+latest 100 frame checks in memory on browsers with video frame callbacks.
+An incomplete or superseded sample is unverified. Tests require the requested
+quality, including a distinct 1080p playlist, and a new playback request on a
+two-minute jump. Local synthetic maxima were 125 ms SD, 76 ms HD, 61 ms event
+start, 92 ms for a ten-second skip and 59 ms for the longer jump. These tests
+measure the player with local media and simulated recorder responses. Verify
+cold recorder startup, requested footage timestamps, repeated seeks, actual
+camera-to-display delay and companion app behaviour separately on hardware.

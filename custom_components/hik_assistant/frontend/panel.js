@@ -7,7 +7,10 @@ class HikAssistantPanel extends HTMLElement {
   }
   set hass(value) {
     const previousUser = this._hass?.user?.id;
-    if (previousUser && previousUser !== value?.user?.id) this.mediaDialog?.close();
+    if (previousUser && previousUser !== value?.user?.id) {
+      this.mediaDialog?.close();
+      this.clearEventWarmup();
+    }
     this._hass = value;
     const state = value?.states[this.nativeEntity];
     if (this.nativePlayer && this.nativePlayer.stateObj !== state) this.nativePlayer.stateObj = state;
@@ -1028,7 +1031,10 @@ class HikAssistantPanel extends HTMLElement {
       for (const d of this.devices) this.el("option", d.name, this.entry).value = d.id;
       this.channels();
       this.renderGrid();
-      this.onPreviewVisibility = () => { if (!document.hidden) this.refreshTiles(); };
+      this.onPreviewVisibility = () => {
+        if (document.hidden) this.clearEventWarmup();
+        else this.refreshTiles();
+      };
       document.addEventListener("visibilitychange", this.onPreviewVisibility);
       this.panelPath = location.pathname;
       this.onLocationChanged = () => this.run(() => this.handleNotificationLink());
@@ -1327,6 +1333,7 @@ class HikAssistantPanel extends HTMLElement {
     return () => { toolbar.hidden = !this.tiles.length; update(-1); };
   }
   renderGrid() {
+    this.clearEventWarmup();
     this.cancelTileLoads();
     this.tileObserver?.disconnect();
     for (const tile of this.tiles || []) if (tile.url) URL.revokeObjectURL(tile.url);
@@ -1372,7 +1379,8 @@ class HikAssistantPanel extends HTMLElement {
         tile.addEventListener("focus", preparePlayer, {once:true});
         tile.addEventListener("touchstart", preparePlayer, {once:true, passive:true});
         tile.onclick = () => this.run(() => this.openCamera(device.id, camera.id));
-        this.tiles.push({entry:device.id, channel:camera.id, img, time, tile});
+        this.tiles.push({entry:device.id, channel:camera.id, img, time, tile,
+          canReview:camera.permissions.includes("playback")});
       }
     }
     syncGroups();
@@ -1399,6 +1407,7 @@ class HikAssistantPanel extends HTMLElement {
     else requestAnimationFrame(() => this.refreshTiles());
   }
   cancelTileLoads() {
+    this.stopEventWarmup();
     clearTimeout(this.previewTimer);
     // Requests may outlive a grid rebuild. Track them independently of the
     // current tile list so hiding the grid cancels every in-flight download.
@@ -1422,6 +1431,7 @@ class HikAssistantPanel extends HTMLElement {
   scheduleTileRefresh() {
     clearTimeout(this.previewTimer);
     if (document.hidden || this.grid?.hidden || !this.isConnected) return;
+    this.scheduleEventWarmup();
     const now = Date.now();
     let next = Infinity;
     for (const tile of this.tiles || []) {
@@ -1712,8 +1722,7 @@ class HikAssistantPanel extends HTMLElement {
     if (camera.permissions.includes("playback"))
       this.el("p", "Loading event history…", this.eventList);
     if (camera.permissions.includes("playback")) {
-      // Give the live stream priority over recorder history requests. Start
-      // history on the first frame, or promptly if video cannot connect.
+      // Give video the first turn, but never wait for a keyframe to load history.
       let started = false;
       const startHistory = () => {
         if (started || this.startViewerHistory !== startHistory || this.viewer.hidden || this.entry.value !== entry || Number(this.channel.value) !== Number(channel)) return;
@@ -1725,7 +1734,7 @@ class HikAssistantPanel extends HTMLElement {
         });
       };
       this.startViewerHistory = startHistory;
-      this.viewerHistoryStartTimer = setTimeout(startHistory, 3500);
+      this.viewerHistoryStartTimer = setTimeout(startHistory, 0);
       if (!camera.permissions.includes("live")) this.startViewerHistory();
     } else this.el("p", "Event history requires playback access.", this.eventList);
     if (camera.permissions.includes("playback")) {
@@ -1946,6 +1955,8 @@ class HikAssistantPanel extends HTMLElement {
     const img = this.el("img", undefined, frameElement);
     img.alt = "Recorded access event";
     img.onclick = () => row.querySelector("button")?.click();
+    const cached = this.cachedEventImage(this.eventImageKey(entry,channel,event));
+    if (cached) { this.showEventBlob(img,cached); return; }
     img.hidden = true;
     const status = this.el("small", "Preparing image…", frameElement);
     const load = async (attempt = 0) => {
@@ -2079,7 +2090,7 @@ class HikAssistantPanel extends HTMLElement {
     }
     this.updateTimelineLabel();
   }
-  shiftTimeline(delta, delay = 250) {
+  shiftTimeline(delta, delay = 65) {
     this.timelineSlider.value = Math.max(0, Math.min(86399, Number(this.timelineSlider.value) + delta));
     this.renderTimeline();
     this.scheduleTimelineSeek(delay);
@@ -2109,13 +2120,14 @@ class HikAssistantPanel extends HTMLElement {
     }
     this.updatePlaybackControls();
   }
-  scheduleTimelineSeek(delay = 250) {
+  scheduleTimelineSeek(delay = 65) {
+    const timing = this.beginFrameCheck("seek");
     clearTimeout(this.timelineSeekTimer);
     const generation = this.timelineSeekGeneration = (this.timelineSeekGeneration || 0) + 1;
     this.timelineSeeking = true;
     this.timelineSeekTimer = setTimeout(() => {
       if (!this.timelinePanel.hidden && this.isConnected)
-        this.run(() => this.playTimeline(generation)).finally(() => {
+        this.run(() => this.playTimeline(generation,timing)).finally(() => {
           if (generation === this.timelineSeekGeneration) this.timelineSeeking = false;
         });
       else this.timelineSeeking = false;
@@ -2209,12 +2221,12 @@ class HikAssistantPanel extends HTMLElement {
       }
     };
   }
-  async playTimeline(generation = this.timelineSeekGeneration) {
+  async playTimeline(generation = this.timelineSeekGeneration, timing = this.beginFrameCheck("playback")) {
     const entry = this.entry.value, channel = Number(this.channel.value);
     const time = this.timelineStart + Number(this.timelineSlider.value)*1000;
     const item = this.timelineItems?.find(r => Date.parse(r.startTime) <= time && Date.parse(r.endTime) > time);
     if (!item && !this.timelineRecordingsLoading) throw new Error("No recording at the selected time.");
-    if (await this.seekBuffered(time, entry, channel, generation)) return;
+    if (await this.seekBuffered(time, entry, channel, generation, timing)) return;
     if (generation !== this.timelineSeekGeneration) return;
     const end = Math.min(item ? Date.parse(item.endTime) : this.timelineStart + 86400000, time + 3600000);
     const stream = await this.api("play", {start:new Date(time).toISOString(), end:new Date(end).toISOString(),
@@ -2224,9 +2236,9 @@ class HikAssistantPanel extends HTMLElement {
       if (stream.token) await this.api("watch_end", {token:stream.token}).catch(() => {});
       return;
     }
-    await this.watch(stream, "playback");
+    await this.watch(stream, "playback", {timing});
   }
-  async seekBuffered(time, entry, channel, generation) {
+  async seekBuffered(time, entry, channel, generation, timing) {
     const relative = (time - this.playbackOrigin) / 1000;
     if (generation === this.timelineSeekGeneration && this.token && this.playbackBufferToken === this.token &&
         this.viewerKind === "playback" &&
@@ -2244,6 +2256,7 @@ class HikAssistantPanel extends HTMLElement {
           }
           if (generation !== this.timelineSeekGeneration || this.token !== token || this.timelinePanel.hidden) return true;
           this.video.currentTime = relative;
+          this.checkPresentedFrame(timing,this.video,token,relative);
           if (this.video.paused) await this.video.play().catch(() => {});
           return true;
         }
@@ -2392,6 +2405,99 @@ class HikAssistantPanel extends HTMLElement {
       this.button(tools, "Go to preset", () => allowed() && !pending && !driving &&
         this.api("ptz_preset", {entry, channel, preset:Number(select.value)})).className = "ptz-go";
     }
+  }
+  stopEventWarmup() {
+    clearTimeout(this.warmTimer);
+    this.warmTimer = null;
+    this.warmController?.abort();
+    this.warmController = null;
+  }
+  clearEventWarmup() {
+    this.stopEventWarmup();
+    this.warmImages?.clear();
+    for (const tile of this.tiles || []) tile.warmAfter = 0;
+    this.warmBytes = 0;
+  }
+  eventImageKey(entry, channel, event) {
+    return JSON.stringify([this._hass?.user?.id,entry,channel,this.viewerEventKey(event),event.image?.revision]);
+  }
+  cachedEventImage(key) {
+    const item = this.warmImages?.get(key);
+    if (item && item.until > Date.now()) return item.blob;
+    if (item) {
+      this.warmBytes -= item.blob.size;
+      this.warmImages.delete(key);
+    }
+  }
+  rememberEventImage(key, blob) {
+    if (!key || !blob.size || blob.size > 1024*1024 || this.cachedEventImage(key)) return;
+    this.warmImages ||= new Map();
+    this.warmBytes = (this.warmBytes || 0) + blob.size;
+    this.warmImages.set(key,{blob,until:Date.now()+120000});
+    while (this.warmImages.size > 96 || this.warmBytes > 12*1024*1024) {
+      const oldest = this.warmImages.keys().next().value;
+      this.warmBytes -= this.warmImages.get(oldest).blob.size;
+      this.warmImages.delete(oldest);
+    }
+  }
+  scheduleEventWarmup() {
+    if (this.warmTimer || this.warmController || !this._hass?.user?.id ||
+        navigator.connection?.saveData || document.hidden || this.grid.hidden) return;
+    this.warmTimer = setTimeout(() => {
+      this.warmTimer = null;
+      if (!this.isConnected || document.hidden || this.grid.hidden) return;
+      const tiles = this.tiles.filter(t => t.canReview && t.url && !t.denied &&
+        t.nearViewport !== false && t.tile.isConnected && !(t.warmAfter > Date.now())).slice(0,8);
+      if (!tiles.length) return;
+      const controller = this.warmController = new AbortController();
+      this.prepareEventImages(tiles, controller.signal).catch(() => {}).finally(() => {
+        if (this.warmController === controller) this.warmController = null;
+      });
+    }, 250);
+  }
+  async prepareEventImages(tiles, signal) {
+    // Round-robin recent images so one busy camera cannot monopolise extraction.
+    const jobs = [];
+    const end = Math.ceil(Date.now()/60000)*60000;
+    const load = async tile => {
+      const {entry,channel} = tile;
+      try {
+        const data = await this.api("events",{entry,channel,page:{offset:0},
+          start:new Date(end-3600000).toISOString(),end:new Date(end).toISOString()},signal);
+        if (signal.aborted) return;
+        const recent = (data.result || []).filter(e=>e.image?.previewToken || e.accessEventId)
+          .sort((a,b)=>Date.parse(b.time)-Date.parse(a.time)).slice(0,12);
+        recent.forEach((event,index)=>jobs.push({tile,event,index}));
+        jobs.sort((a,b)=>a.index-b.index);
+        tile.warmAfter = Date.now()+45000;
+      } catch (_) { /* Foreground history always retries with fresh permissions. */ }
+    };
+    const worker = async () => {
+      while (!signal.aborted) {
+        if (tiles.length) { await load(tiles.shift()); continue; }
+        if (!jobs.length) return;
+        const {tile,event} = jobs.shift();
+        if (tile.nearViewport === false || !tile.tile.isConnected) continue;
+        const {entry,channel} = tile;
+        const key = this.eventImageKey(entry,channel,event);
+        if (this.cachedEventImage(key)) continue;
+        try {
+          let blob;
+          if (event.accessEventId) {
+            const frame = await this.api("access_frame",{entry,channel,eventId:event.accessEventId,cachedOnly:true},signal);
+            if (!frame.image) continue;
+            blob = new Blob([Uint8Array.from(atob(frame.image),c=>c.charCodeAt(0))],{type:"image/jpeg"});
+          } else {
+            const res = await this._hass.fetchWithAuth("/api/hik_assistant/explorer/image/"+event.image.previewToken,
+              {signal,priority:"low"});
+            if (!res.ok) continue;
+            blob = await res.blob();
+          }
+          if (!signal.aborted) this.rememberEventImage(key,blob);
+        } catch (_) { /* Missing previews retain normal on-demand recovery. */ }
+      }
+    };
+    await Promise.all([worker(),worker()]);
   }
   cancelViewerHistoryRequest() {
     this.viewerHistoryRequest?.controller.abort();
@@ -2633,6 +2739,9 @@ class HikAssistantPanel extends HTMLElement {
         const img = this.el("img", undefined, row); img.alt = "Event preview";
         img.onclick = () => review.click();
         img.hikSignal = this.thumbnailController?.signal;
+        img.hikKey = this.eventImageKey(entry,channel,event);
+        const cached = this.cachedEventImage(img.hikKey);
+        if (cached) { this.showEventBlob(img,cached); continue; }
         this.observeEventImage(img, event.image.previewToken);
       }
     }
@@ -3767,6 +3876,7 @@ class HikAssistantPanel extends HTMLElement {
     });
   }
   async reviewPlate(time, entry, channel, {current:active = () => true, retryRecent = false, preview, access = false} = {}) {
+    const timing = this.beginFrameCheck("playback");
     const moment = new Date(time);
     if (isNaN(moment)) throw new Error("The detection has no valid timestamp.");
     this.selectCamera(entry, channel);
@@ -3775,7 +3885,7 @@ class HikAssistantPanel extends HTMLElement {
     const current = () => active() && this.isConnected && generation === this.timelineSeekGeneration &&
       this.entry.value === entry && Number(this.channel.value) === Number(channel);
     if (!current()) return;
-    if (!this.timelinePanel.hidden && await this.seekBuffered(moment.getTime(), entry, Number(channel), generation)) return;
+    if (!this.timelinePanel.hidden && await this.seekBuffered(moment.getTime(), entry, Number(channel), generation,timing)) return;
     // Include one second in the search window for recordings straddling the event.
     const range = {start:new Date(moment.getTime() - 1000).toISOString(),
       end:new Date(moment.getTime() + 45000).toISOString()};
@@ -3793,7 +3903,7 @@ class HikAssistantPanel extends HTMLElement {
         continue;
       }
       if (!current()) { await this.api("watch_end", {token:stream.token}).catch(() => {}); return; }
-      return this.watch(stream, "playback", {preview, eventTime:moment});
+      return this.watch(stream, "playback", {preview, eventTime:moment,timing});
     }
   }
   recordingRange(item, range) {
@@ -4434,12 +4544,16 @@ class HikAssistantPanel extends HTMLElement {
         {signal:img.hikSignal});
       if (!response.ok) { img.remove(); return; }
       const blob = await response.blob();
-      if (!img.isConnected) return;
-      const url = URL.createObjectURL(blob);
-      img.onload = () => { URL.revokeObjectURL(url); img.style.visibility = ""; };
-      img.onerror = () => { URL.revokeObjectURL(url); img.remove(); };
-      img.src = url;
+      if (!img.isConnected || img.hikSignal?.aborted) return;
+      this.rememberEventImage(img.hikKey,blob);
+      this.showEventBlob(img,blob);
     } catch (_) { img.remove(); }
+  }
+  showEventBlob(img,blob) {
+    const url = URL.createObjectURL(blob);
+    img.onload = () => { URL.revokeObjectURL(url); img.style.visibility = ""; };
+    img.onerror = () => { URL.revokeObjectURL(url); img.remove(); };
+    img.src = url;
   }
   plateScope(parent) {
     const label = this.el("label", "Plate list scope", parent);
@@ -4509,7 +4623,31 @@ class HikAssistantPanel extends HTMLElement {
     if (this.audioButton && this.streamAudio === false) this.setButtonIcon(this.audioButton, "No audio");
     else if (this.audioButton) this.setButtonIcon(this.audioButton, this.video.muted ? "Unmute" : "Mute");
   }
+  beginFrameCheck(action) {
+    if (!this.video?.requestVideoFrameCallback) return;
+    const sample = {action, start:performance.now(), elapsed:null, passed:false};
+    this.frameChecks ||= [];
+    this.frameChecks.push(sample);
+    if (this.frameChecks.length > 100) this.frameChecks.shift();
+    return sample;
+  }
+  checkPresentedFrame(sample, video, token, offset = 0) {
+    if (!sample || !video?.requestVideoFrameCallback || sample.elapsed !== null) return;
+    const check = (now, frame) => {
+      if (this.token !== token || sample !== this.frameChecks.at(-1) || sample.elapsed !== null) return;
+      if (sample.action.startsWith("live") && sample.action !== (this.liveQuality === "main" ? "liveHD" : "liveSD")) return;
+      if (video.seeking || frame.mediaTime + .1 < offset) {
+        if (now - sample.start < 30000) video.requestVideoFrameCallback(check);
+        return;
+      }
+      sample.elapsed = Math.max(now,frame.expectedDisplayTime) - sample.start;
+      sample.passed = sample.elapsed <= 500;
+    };
+    video.requestVideoFrameCallback(check);
+  }
   async liveView(extra = {}, forceHls = false, restoringSd = false, playlistOnly = false) {
+    if (!forceHls && !restoringSd)
+      this.liveTiming = this.beginFrameCheck((extra.quality || this.liveQuality) === "main" ? "liveHD" : "liveSD");
     this.cancelTimelineSeek();
     this.playbackMoment = undefined;
     if (this.timelineDate) {
@@ -4607,6 +4745,7 @@ class HikAssistantPanel extends HTMLElement {
           this.setButtonIcon(this.audioButton, this.video.muted ? "Unmute" : "Mute");
         });
         if (realtime) player.start(this._hass, session.entity_id);
+        this.checkPresentedFrame(this.liveTiming,player.videoElement,token);
         this.heartbeat = setInterval(() => this.reportPlayback(token, !!this.activeVideo() && !this.activeVideo().paused), 10000);
         const camera = this.devices?.find(d => d.id === selection.entry)?.cameras
           .find(c => c.id === Number(selection.channel));
@@ -4820,7 +4959,7 @@ class HikAssistantPanel extends HTMLElement {
       if (this.continuingPlayback === token) this.continuingPlayback = null;
     }
   }
-  async watch({url, token, playbackStart, playbackEnd, offset = 0, earlyParts = false, continuous = false}, kind = "live", {preview, eventTime} = {}) {
+  async watch({url, token, playbackStart, playbackEnd, offset = 0, earlyParts = false, continuous = false}, kind = "live", {preview, eventTime, timing} = {}) {
     await this.endWatch();
     if (kind === "playback" && this.stagePreview) this.stagePreview.hidden = true;
     this.showViewer(kind);
@@ -4951,6 +5090,7 @@ class HikAssistantPanel extends HTMLElement {
         this.startHls(url, token, kind, position);
       }, kind === "live", continuous);
     } else this.startHls(url, token, kind, offset);
+    this.checkPresentedFrame(kind === "live" ? this.liveTiming : timing,this.video,token,offset);
     if (kind === "playback" && playbackStart) this.loadTimeline().catch(() => {});
   }
   monitorHdProgress(token) {
@@ -5475,6 +5615,7 @@ class HikAssistantPanel extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this.clearEventWarmup();
     this.disposePtz?.();
     this.mediaDialog?.close();
     this.zoomResize?.disconnect();

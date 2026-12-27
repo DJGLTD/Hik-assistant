@@ -2,6 +2,76 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("recent event previews load on the grid and reuse authorised images on open", async ({page}, info) => {
+  await configureFixture(page);
+  const stamp = Date.now();
+  const images = [];
+  let revision = 0;
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const data = route.request().postDataJSON();
+    if (data.action !== "events" || data.channel !== 1) return route.continue();
+    revision++;
+    return route.fulfill({json:{result:Array.from({length:12},(_,i)=>({
+      time:new Date(stamp-i*10000).toISOString(),type:"peopleDetection",
+      image:{previewToken:revision+"-"+i}
+    }))}});
+  });
+  await page.route("**/api/hik_assistant/explorer/image/*", async route => {
+    images.push(!!(await route.request().headerValue("authorization")));
+    return route.fulfill({path:path.join(__dirname,"generated/scene.jpg"),contentType:"image/jpeg"});
+  });
+  await page.goto("/hik-assistant");
+  const panel = page.locator("hik-assistant-panel");
+  await expect.poll(()=>panel.evaluate(p=>p.warmImages?.size),{timeout:15000}).toBe(12);
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  const rows = panel.locator(".viewer-event img");
+  await expect.poll(()=>rows.evaluateAll(imgs=>imgs.filter(i=>i.naturalWidth).length)).toBe(12);
+  expect(revision).toBeGreaterThan(1);
+  expect(images).toEqual(Array(12).fill(true));
+  if (process.env.CAPTURE_WARM) {
+    await rows.first().evaluate(img=>img.scrollIntoView({block:"start"}));
+    await page.screenshot({path:"docs/ui/screenshots/warm-"+info.project.name+".png"});
+  }
+});
+
+test("frame checks measure live, recording and seek through displayed video", async ({page}) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  let plays = 0;
+  const check = async (action,count=1) => {
+    await expect.poll(()=>panel.evaluate((p,name)=>p.frameChecks?.filter(
+      s=>s.action===name && s.elapsed!==null).length,action)).toBe(count);
+    const sample = await panel.evaluate(p=>p.frameChecks.at(-1));
+    expect(sample.action).toBe(action);
+    expect(sample.elapsed).toBeGreaterThan(0);
+    expect(sample.passed).toBe(sample.elapsed<=500);
+    console.log(action,Math.round(sample.elapsed),"ms",sample.passed?"PASS":"FAIL");
+    expect.soft(sample.elapsed).toBeLessThanOrEqual(500);
+  };
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const body = route.request().postDataJSON();
+    if (body.action === "play") return route.fulfill({json:{
+      url:"/api/hik_assistant/stream/play.m3u8",token:"fixture-play-"+(++plays),playbackStart:body.eventTime
+    }});
+    if (body.action !== "live" || body.quality !== "main") return route.continue();
+    return route.fulfill({json:{url:"/api/hik_assistant/stream/hd.m3u8",token:"fixture-hd",quality:"main"}});
+  });
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  await check("liveSD");
+  await panel.getByRole("button",{name:"Stream format: Sub stream"}).click();
+  await check("liveHD");
+  expect(await panel.locator(".stage video").evaluate(v=>v.videoWidth)).toBe(1920);
+  await panel.locator(".viewer-event button").first().click();
+  await check("playback");
+  await expect(panel.locator(".timeline")).toBeVisible();
+  await panel.getByRole("button",{name:"Forward 10 seconds",exact:true}).click();
+  await check("seek");
+  const before = plays;
+  await panel.evaluate(p=>p.shiftTimeline(120,0));
+  await check("seek",2);
+  expect(plays).toBe(before+1);
+});
+
 test("AcuSeek model failure offers recorded event browsing", async ({page}, info) => {
   await configureFixture(page);
   let browsed;
