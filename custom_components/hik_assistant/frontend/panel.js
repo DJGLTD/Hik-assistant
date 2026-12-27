@@ -35,8 +35,11 @@ class HikAssistantPanel extends HTMLElement {
   async api(action, extra = {}, signal) {
     // Fetch the player library while the recorder is preparing the stream.
     if (action === "live" || action === "play") this.warmHls().catch(() => {});
+    const prefetch = signal && signal === this.warmController?.signal;
     const response = await this._hass.fetchWithAuth("/api/hik_assistant/explorer", {
-      method: "POST", signal, headers: {"Content-Type": "application/json"}, body: JSON.stringify({
+      method: "POST", signal, priority:prefetch ? "low" : "auto",
+      headers: {"Content-Type": "application/json", ...(prefetch ? {"X-Hik-Prefetch":"1"} : {})},
+      body: JSON.stringify({
       action, entry: this.entry?.value, channel: Number(this.channel?.value), purpose: this.purpose?.value || "",
       compatible: action === "live" ? (this.compatible?.checked ? true : "auto") :
         (this.compatible?.checked || this.playbackNeedsCompatibility || false),

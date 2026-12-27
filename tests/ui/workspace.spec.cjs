@@ -11,6 +11,7 @@ test("recent event previews load on the grid and reuse authorised images on open
     const data = route.request().postDataJSON();
     if (data.action !== "events" || data.channel !== 1) return route.continue();
     revision++;
+    if (revision === 1) expect(route.request().headers()["x-hik-prefetch"]).toBe("1");
     return route.fulfill({json:{result:Array.from({length:12},(_,i)=>({
       time:new Date(stamp-i*10000).toISOString(),type:"peopleDetection",
       image:{previewToken:revision+"-"+i}
@@ -173,6 +174,7 @@ test("indexed event browsing filters labels and continues to the next page", asy
   await page.route("**/api/hik_assistant/explorer", async route => {
     const body = route.request().postDataJSON();
     if (body?.action !== "events") return route.continue();
+    if (route.request().headers()["x-hik-prefetch"]) return route.continue();
     requests.push(body);
     await route.fulfill({json:body.page?.offset ? {result:[{time:"2026-01-01T12:00:00Z", type:"motionDetection"}]} :
       {result:[], nextPage:{id:"00000000-0000-0000-0000-000000000001", offset:100}}});
@@ -1514,6 +1516,8 @@ test("notification filters isolate playback cameras and query the selected day",
       return route.fulfill({response, json:data});
     }
     if (request.action === "events") {
+      expect(request.channel).not.toBe(1);
+      if (route.request().headers()["x-hik-prefetch"]) return route.continue();
       queries.push(request);
       if (request.channel === 2) {
         const response = await route.fetch();
