@@ -2416,7 +2416,7 @@ class ExplorerView(HomeAssistantView):
                     ex.active[token]["pipe"] = (device, stream, convert)
                     ex.active[token]["native_hevc"] = (
                         body.get("nativeHevc") is True and compatibility == "auto"
-                        and stream_quality(stream) == "main" and needs_h264(stream.codec)
+                        and needs_h264(stream.codec)
                     )
                     ex.active[token]["pipe_key"] = (entry.entry_id, stream.id)
                 # Shared viewers join at the newest independent live fragment.

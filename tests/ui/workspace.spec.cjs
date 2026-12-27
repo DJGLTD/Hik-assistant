@@ -2289,7 +2289,9 @@ test("continuous live opens fragmented video and falls back once on disconnect",
   await panel.evaluate(async (p, encoded) => {
     const api = p.api.bind(p), hass = p._hass;
     p.pipeAttempts = [];
+    p.pipeMoves = [];
     p.api = async (action, data, signal) => {
+      if (action === "ptz") { p.pipeMoves.push([data.token,data.pan,data.tilt]); return {}; }
       if (action === "native_live") throw Error("No WebRTC");
       if (action === "live") {
         p.pipeAttempts.push(data.continuous);
@@ -2312,6 +2314,14 @@ test("continuous live opens fragmented video and falls back once on disconnect",
     await p.liveView();
   }, bytes.toString("base64"));
   await expect.poll(()=>panel.evaluate(p=>p.video.currentTime>.1 && p.token==="pipe")).toBe(true);
+  await expect.poll(()=>panel.evaluate(p=>p.video.buffered.end(0)-p.video.currentTime)).toBeLessThan(.5);
+  await panel.locator(".toolbar").getByRole("button",{name:"PTZ",exact:true}).click();
+  const pad = panel.locator(".ptz-pad");
+  await pad.press("ArrowRight");
+  const moves = await panel.evaluate(p=>p.pipeMoves);
+  expect(moves[0]).toEqual(["pipe",expect.any(Number),0]);
+  expect(moves[0][1]).toBeGreaterThan(0);
+  expect(moves.at(-1)).toEqual(["pipe",0,0]);
   if (process.env.CAPTURE_PIPE) await panel.locator(".stage").screenshot({path:"docs/ui/screenshots/pipe-"+info.project.name+".png"});
   await panel.evaluate(p=>p.pipeController.close());
   await expect.poll(()=>panel.evaluate(p=>p.pipeAttempts)).toEqual([true,false]);

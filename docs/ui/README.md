@@ -1,5 +1,20 @@
 # Hik Assist interface
 
+## Continuous live PTZ – 3.4.3
+
+All panel video paths initialise PTZ for an authorised camera. Movement stops
+on release, loss of focus, waiting for media or a stream change. The continuous
+player now targets 80 ms fragments and skips a buffered backlog over 450 ms
+to about 200 ms behind the newest buffered frame. These are local buffer
+targets. They exclude capture, keyframe wait, network and decoding time.
+Compatible SD viewers can also receive H.265 without re-encoding.
+
+When continuous HD loses 800 ms or more over a 2.5 second sample, the panel
+stops movement and requests SD if available. Paused and hidden intervals
+are excluded. Test with the isolated fixture using the Playwright filter
+`PTZ joystick|continuous live|stalled HD|SD panel`. Verify physical motor
+response separately with permission. The prior installed build was 3.4.1.
+
 ## HD relay on the test branch – 3.4.2
 
 In single-camera HD, the panel advertises browser support for H.265 in MP4.

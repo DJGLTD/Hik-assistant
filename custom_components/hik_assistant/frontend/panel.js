@@ -4626,8 +4626,8 @@ class HikAssistantPanel extends HTMLElement {
       try {
         if (hd) this.armHdFallback(selection, attempt);
         const source = window.MediaSource || window.ManagedMediaSource;
-        const nativeHevc = hd && !playlistOnly && compatible === "auto" &&
-          !!source?.isTypeSupported?.('video/mp4; codecs="hvc1.1.6.L153.B0"');
+        const nativeHevc = !this.compatible?.checked && !playlistOnly && compatible === "auto" &&
+          !!source?.isTypeSupported?.('video/mp4; codecs="hvc1.1.6.L93.B0"');
         stream = await this.api("live", {...selection, compatible, earlyParts:true,
           continuous:!playlistOnly && !!source, nativeHevc});
         if (attempt !== this.liveAttempt) {
@@ -4710,6 +4710,7 @@ class HikAssistantPanel extends HTMLElement {
     return item.promise;
   }
   async endWatch() {
+    clearInterval(this.liveProgressTimer);
     this.disposePtz?.();
     if (this.eventOpening) {
       this.eventStill?.remove();
@@ -4914,11 +4915,22 @@ class HikAssistantPanel extends HTMLElement {
       await this.endWatch();
       throw new Error("This browser does not support authenticated HLS playback.");
     }
+    // Set up controls once for this session, including continuous video and
+    // early parts. A transition to HLS must not replace an active joystick.
+    const camera = this.devices?.find(d => d.id === this.entry.value)?.cameras
+      .find(c => String(c.id) === this.channel.value);
+    if (kind === "live" && camera?.permissions.includes("ptz"))
+      this.setupPtz(this.entry.value, Number(this.channel.value)).catch(() => {});
     if ((earlyParts || continuous) && (window.MediaSource || window.ManagedMediaSource) && this.liveMedia?.playParts) {
       if (kind === "live") {
+        let monitoring = false;
         this.video.onwaiting = () => { if (!this.video.paused) this.stopPtz?.(); };
         this.video.onplaying = () => {
           if (this.token !== token || !this.video.videoWidth) return;
+          if (!monitoring && continuous && this.liveQuality === "main" && !this.qualityButton.disabled && !this.subUnavailable) {
+            monitoring = true;
+            this.monitorHdProgress(token);
+          }
           clearTimeout(this.liveTimeout);
           if (this.stagePreview) this.stagePreview.hidden = true;
           this.hdDeadline = null;
@@ -4940,6 +4952,32 @@ class HikAssistantPanel extends HTMLElement {
       }, kind === "live", continuous);
     } else this.startHls(url, token, kind, offset);
     if (kind === "playback" && playbackStart) this.loadTimeline().catch(() => {});
+  }
+  monitorHdProgress(token) {
+    // A saturated converter can fall behind even with an empty browser buffer.
+    // Measure lost playback time, not camera-to-screen latency.
+    clearInterval(this.liveProgressTimer);
+    let start, media;
+    this.liveProgressTimer = setInterval(() => {
+      if (this.token !== token) return;
+      const now = performance.now();
+      if (document.hidden || this.video.paused || this.video.seeking) {
+        start = undefined;
+        return;
+      }
+      if (start === undefined) { start = now; media = this.video.currentTime; return; }
+      const elapsed = (now - start) / 1000;
+      if (elapsed < 2.5) return;
+      const lost = elapsed - (this.video.currentTime - media);
+      start = now;
+      media = this.video.currentTime;
+      if (lost < .8 || elapsed > 4) return;
+      clearInterval(this.liveProgressTimer);
+      this.stopPtz?.();
+      this.restoreSubstream(this.viewCamera).catch(() => {
+        if (!this.token) this.badge.textContent = "Live video unavailable";
+      });
+    }, 250);
   }
   startHls(url, token, kind, offset) {
     this.hls = new window.Hls({
@@ -4999,10 +5037,6 @@ class HikAssistantPanel extends HTMLElement {
         if (this.token === token && !playing) this.recoverLive(token);
       }, 12000);
     }
-    const camera = this.devices?.find(d => d.id === this.entry.value)?.cameras
-      .find(c => String(c.id) === this.channel.value);
-    if (kind === "live" && camera?.permissions.includes("ptz"))
-      this.setupPtz(this.entry.value, Number(this.channel.value)).catch(() => {});
   }
   async recoverLive(token) {
     if (this.token !== token || this.fallbackToken === token) return;

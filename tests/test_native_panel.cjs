@@ -4,6 +4,29 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 
+test("slow HD stops PTZ and restores SD only for an active, advancing session", () => {
+  let tick, now = 0;
+  const {panel} = setup({setInterval:fn=>{tick=fn;return 1;}, performance:{now:()=>now}});
+  const actions = [];
+  panel.token = "hd";
+  panel.stopPtz = () => actions.push("stop");
+  panel.restoreSubstream = async () => actions.push("SD");
+  panel.monitorHdProgress("hd");
+  const sample = (t,pos,paused=false) => {
+    now=t;
+    Object.assign(panel.video,{currentTime:pos,paused});
+    tick();
+  };
+  sample(0,0);
+  sample(2600,2.5);
+  sample(3000,2.5,true);
+  sample(8000,2.5);
+  sample(10600,5);
+  assert.deepEqual(actions,[]);
+  sample(13200,6);
+  assert.deepEqual(actions,["stop","SD"]);
+});
+
 test("preview retries respect backoff and denied access", () => {
   const {panel} = setup();
   assert.equal(panel.tileRefreshDue({}), true);

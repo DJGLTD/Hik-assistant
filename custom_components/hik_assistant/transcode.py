@@ -167,7 +167,7 @@ class TranscodeRelay:
         if fragmented:
             return (*tracks, "-ar", "48000", "-max_interleave_delta", "150000",
                     "-movflags", "empty_moov+default_base_moof+frag_keyframe+delay_moov",
-                    "-frag_duration", "125000", "-flush_packets", "1", "-f", "mp4", "pipe:1")
+                    "-frag_duration", "80000", "-flush_packets", "1", "-f", "mp4", "pipe:1")
         return (*tracks,
                 # 8 kHz AAC priming starts 128 ms before zero. With low mux
                 # delay it can arrive after video and wrap to 2**33 - 11520.
