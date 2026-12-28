@@ -1710,7 +1710,7 @@ test("onsite policy saves proxy exclusions", async ({page}, info) => {
   expect(saved.local_networks).toEqual(["192.168.1.0/24"]);
 });
 
-test("bottom navigation stays visible and resolves the user's default dashboard", async ({page}, info) => {
+test("bottom navigation stays visible and opens Overview in viewing mode", async ({page}, info) => {
   await openPanel(page);
   await capture(page, "ha-bottom-nav", info.project.name);
   const nav = page.getByRole("navigation", {name:"Hik Assistant navigation"});
@@ -1720,19 +1720,13 @@ test("bottom navigation stays visible and resolves the user's default dashboard"
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   const after = await nav.boundingBox();
   expect(Math.abs(after.y - bounds.y)).toBeLessThanOrEqual(2);
-  await expect(nav.getByRole("button", {name:"Edit dashboard"})).toBeVisible();
-  const paths = await page.locator("hik-assistant-panel").evaluate(panel => {
-    const original = panel._hass;
-    panel._hass = {...original, user:{...original.user, is_admin:true},
-      userData:{default_panel:"my-dashboard"}, systemData:{default_panel:"other"},
-      panels:{"my-dashboard":{component_name:"lovelace"}, other:{component_name:"lovelace"}, home:{}}};
-    const user = panel.defaultDashboardPath();
-    panel._hass.userData = {};
-    const system = panel.defaultDashboardPath();
-    panel._hass = original;
-    return {user, system};
-  });
-  expect(paths).toEqual({user:"/my-dashboard?edit=1", system:"/other?edit=1"});
+  await expect(nav.getByRole("button")).toHaveText(["Cameras","Smart Search","Settings","Home"]);
+  const overview = await page.locator("hik-assistant-panel").evaluate(panel =>
+    panel._hass.panels.lovelace ? "/lovelace" : "/home");
+  await nav.getByRole("button",{name:"Home",exact:true}).click();
+  await expect(page.locator("hik-assistant-panel")).toBeHidden();
+  await expect.poll(() => new URL(page.url()).pathname.split("/")[1]).toBe(overview.slice(1));
+  expect(new URL(page.url()).searchParams.has("edit")).toBe(false);
 });
 
 test("camera workspace and navigation", async ({page}, info) => {

@@ -92,7 +92,7 @@ class HikAssistantPanel extends HTMLElement {
       Shield:"M12 3 4 6v6c0 5 5 8 8 10 3-2 8-5 8-10V6z M9 12l2 2 4-4",
       Gallery:"M3 4h18v16H3z M3 16l6-6 5 5 3-3 4 4 M16 8h.01",
       Talk:"M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0z M5 10v1a7 7 0 0 0 14 0v-1 M12 18v4",
-      "Edit dashboard":"M4 20l4-1 12-12-3-3L5 16z M14 7l3 3",
+      "Home":"M3 10.5 12 3l9 7.5 M5 9v12h5v-7h4v7h5V9",
       Play:"M8 5l11 7-11 7z", Pause:"M8 5v14M16 5v14",
       "Back 10 seconds":"M4 9a9 9 0 1 1 1 9 M4 3v6h6",
       "Forward 10 seconds":"M20 9a9 9 0 1 0-1 9 M20 3v6h-6",
@@ -966,17 +966,14 @@ class HikAssistantPanel extends HTMLElement {
     nav.setAttribute("aria-label", "Hik Assistant navigation");
     main.insertBefore(nav, this.grid);
     this.toolTabs = new Map();
-    for (const title of ["Cameras", "Playback", "Smart Search", "Settings"]) {
+    for (const title of ["Cameras", "Smart Search", "Settings"]) {
       if (title === "Settings" && !this._hass.user?.is_admin) continue;
       const b = this.button(nav, title, () => this.openTool(title === "Cameras" ? null : title, true));
       this.setButtonIcon(b, title);
       this.toolTabs.set(title === "Cameras" ? null : title, b);
     }
-    if (this._hass.user?.is_admin) {
-      const edit = this.button(nav, "Edit dashboard", () => this.editDefaultDashboard());
-      this.setButtonIcon(edit, "Edit dashboard");
-      edit.querySelector("span").textContent = "Edit";
-    }
+    const home = this.button(nav, "Home", () => this.openOverview());
+    this.setButtonIcon(home, "Home");
     this.updateNavBounds = () => {
       const bounds = this.getBoundingClientRect();
       this.style.setProperty("--hik-nav-left", `${Math.max(0, bounds.left)}px`);
@@ -3346,19 +3343,8 @@ class HikAssistantPanel extends HTMLElement {
     if (this.activeTool === "Smart Search") this.searchCameraOptions();
     if (this.searchMode === "AcuSeek" && this.seekExamplesStatus) this.loadSeekExamples();
   }
-  defaultDashboardPath() {
-    const hass = this._hass;
-    let legacy;
-    try { legacy = JSON.parse(window.localStorage.getItem("defaultPanel") || "null"); } catch (_) {}
-    let panel = hass.userData?.default_panel || hass.systemData?.default_panel || legacy || "home";
-    if (panel === "lovelace" && !hass.panels?.lovelace?.config) panel = "home";
-    if (typeof panel !== "string" || !/^[a-zA-Z0-9_-]+$/.test(panel) || !hass.panels?.[panel]) panel = "home";
-    const info = hass.panels?.[panel];
-    const edit = hass.user?.is_admin && info?.component_name === "lovelace";
-    return `/${panel}${edit ? "?edit=1" : ""}`;
-  }
-  editDefaultDashboard() {
-    const path = this.defaultDashboardPath();
+  openOverview() {
+    const path = this._hass.panels?.lovelace ? "/lovelace" : "/home";
     window.history.pushState(null, "", path);
     window.dispatchEvent(new CustomEvent("location-changed", {detail:{}}));
   }

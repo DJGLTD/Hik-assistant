@@ -1,5 +1,11 @@
 # Hik Assist interface
 
+## Bottom navigation – 3.5.1
+
+Home opens Home Assistant Overview in viewing mode for all users. The bar
+also contains Cameras, Smart Search and, for administrators, Settings.
+Open a camera and select Playback to review recordings.
+
 ## Settings – 3.5.0
 
 Camera preferences stay at the top. Use **Jump to** to move keyboard focus to
