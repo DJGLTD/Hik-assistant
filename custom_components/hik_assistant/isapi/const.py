@@ -80,6 +80,10 @@ STREAM_TYPE = {
 
 
 EVENTS_ALTERNATE_ID = {
+    "linecrossing": "linedetection",
+    "linecrossingdetection": "linedetection",
+    "intrusion": "fielddetection",
+    "intrusiondetection": "fielddetection",
     "vmd": "motiondetection",
     "thermometry": "motiondetection",
     "shelteralarm": "tamperdetection",

@@ -129,7 +129,7 @@ class ISAPIClient:
         with suppress(Exception):
             self.storage = await self.get_storage_devices()
 
-    async def get_cameras(self):
+    async def get_cameras(self, *, known_channels=()):
         """Get camera objects for all connected cameras."""
 
         if not self.device_info.is_nvr:
@@ -225,7 +225,7 @@ class ISAPIClient:
             async with semaphore:
                 camera.streams = await self.get_camera_streams(camera.id)
 
-        await asyncio.gather(*(load_streams(camera) for camera in self.cameras))
+        await asyncio.gather(*(load_streams(camera) for camera in self.cameras if camera.id not in known_channels))
 
     async def get_protocols(self):
         """Get protocols and ports."""

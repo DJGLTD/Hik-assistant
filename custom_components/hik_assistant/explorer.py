@@ -41,7 +41,7 @@ ACTION_PERMISSIONS = {
     "search": "acusearch", "search_status": "acusearch", "capture": "acusearch",
     "events": "playback", "viewer_events": "playback", "access_revision": "playback",
     "access_events": "playback", "access_frame": "playback", "recordings": "playback", "play": "playback",
-    "stream_status": "live", "stream_test": "live", "live": "live", "native_live": "live",
+    "prepare_live": "live", "stream_status": "live", "stream_test": "live", "live": "live", "native_live": "live",
     "plates": "anpr", "marks": "anpr", "mark": "mark", "nvr_mark": "plate_list", "mark_and_nvr": "plate_list",
     "nvr_plate_list": "plate_list",
     "ptz": "ptz", "ptz_status": "ptz", "ptz_preset": "ptz",
@@ -93,6 +93,97 @@ async def ptz_request(device, method, path, data=None):
         if code != "1":
             raise ValueError("Recorder rejected PTZ command")
     return raw
+
+
+class PtzDrive:
+    """Serialize continuous moves, stopping on release or missing renewals."""
+
+    def __init__(self, device, channel, lock, session):
+        self.device = device
+        self.path = f"PTZCtrl/channels/{channel}/continuous"
+        self.lock = lock
+        self.session = session
+        self.changed = asyncio.Event()
+        self.velocity = None
+        self.deadline = 0
+        self.task = None
+
+    def update(self, velocity):
+        self.deadline = monotonic() + 0.4
+        if self.velocity != velocity:
+            self.velocity = velocity
+            self.changed.set()
+
+    async def run(self):
+        async with self.lock:
+            try:
+                while self.velocity and monotonic() < self.deadline:
+                    if self.changed.is_set():
+                        self.changed.clear()
+                        async with asyncio.timeout(1):
+                            await ptz_request(self.device, "PUT", self.path, ptz_payload(*self.velocity))
+                    try:
+                        async with asyncio.timeout(max(0, self.deadline - monotonic())):
+                            await self.changed.wait()
+                    except TimeoutError:
+                        pass  # Unchanged heartbeats may have extended the deadline.
+            except Exception as err:
+                _LOGGER.warning("PTZ movement failed (%s)", type(err).__name__)
+            finally:
+                self.velocity = None
+                for attempt in range(2):
+                    try:
+                        async with asyncio.timeout(1):
+                            await ptz_request(self.device, "PUT", self.path, ptz_payload())
+                        break
+                    except Exception as err:
+                        if attempt:
+                            _LOGGER.error("Could not confirm PTZ stop (%s)", type(err).__name__)
+                            raise ValueError("PTZ stop not confirmed") from err
+
+
+async def drive_ptz(ex, device, entry, channel, user, body, lock):
+    """Accept ordered vectors only for the current authorized live session."""
+    session = ex.active.get(body.get("token"))
+    if (not session or session["kind"] != "live" or session["user"].id != user.id
+            or session["entry"] != entry or session["channel"] != channel):
+        raise web.HTTPForbidden()
+    sequence, pan, tilt = body.get("sequence"), body.get("pan"), body.get("tilt")
+    if (type(sequence) is not int or sequence <= 0 or type(pan) is not int or type(tilt) is not int
+            or abs(pan) > 40 or abs(tilt) > 40):
+        raise ValueError("Invalid PTZ vector")
+    if sequence <= session.get("ptz_seq", 0):
+        return
+    session["ptz_seq"] = sequence
+    key = (entry, channel)
+    drive = ex.ptz_drives.get(key)
+    if drive and drive.task.done():
+        drive = None
+    if not (pan or tilt):
+        if drive and drive.session is session:
+            drive.update(None)
+            await asyncio.shield(drive.task)
+        return
+    if drive and (drive.session is not session or not drive.velocity or drive.deadline <= monotonic()):
+        raise web.HTTPConflict()
+    if not drive:
+        if lock.locked() or body.get("begin") is not True:
+            raise web.HTTPConflict()
+        drive = PtzDrive(device, channel, lock, session)
+        ex.ptz_drives[key] = drive
+        drive.update((pan, tilt))
+        drive.task = ex.hass.async_create_task(drive.run())
+
+        def finished(task):
+            if ex.ptz_drives.get(key) is drive:
+                ex.ptz_drives.pop(key, None)
+            if not task.cancelled():
+                task.exception()
+
+        drive.task.add_done_callback(finished)
+        ex.audit(user, "ptz", entry, channel, "Joystick")
+    else:
+        drive.update((pan, tilt))
 
 
 async def move_ptz(device, channel, direction, lock):
@@ -1068,6 +1159,18 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
         await release(task_id)
 
 
+def nvr_track_request(device, channel, uri, start, end):
+    """Use only a verified NVR main track and a bounded UTC recording interval."""
+    if not getattr(device.device_info, "is_nvr", False) or channel <= 0:
+        return None
+    path = f"/Streaming/tracks/{channel * 100 + 1}"
+    if urlsplit(uri).path.rstrip("/").lower() != path.lower():
+        return None
+    if start.replace(microsecond=0) >= end.replace(microsecond=0):
+        return None
+    return f"{path}?starttime={start:%Y%m%dt%H%M%Sz}&endtime={end:%Y%m%dt%H%M%Sz}"
+
+
 def safe_rtsp(device, uri, start=None, end=None):
     """Restrict the RTSP destination to the configured recorder."""
     parsed = urlsplit(uri)
@@ -1093,7 +1196,11 @@ class Explorer:
         self.data = {}
         self.streams = set()
         self.stream_relays = {}
+        from .shared_video import Pool
+        self.video_pool = Pool(hass)
+        self.ptz_channels = set()
         self.live_workers = {}
+        self.recording_index = {}
         self.live_worker_locks = {}
         self.entry_generations = {}
         self.active = {}
@@ -1124,6 +1231,7 @@ class Explorer:
         self.talk_sessions = {}
         self.downloads = asyncio.Semaphore(1)
         self.ptz_locks = {}
+        self.ptz_drives = {}
         self.event_cache = {}
 
     async def tracked_text_search(self, user, entry, channels, device, payload, similarity):
@@ -1505,12 +1613,21 @@ class Explorer:
     async def close_entry(self, entry):
         """Revoke viewing sessions for an unloaded recorder."""
         self.entry_generations[entry] = self.entry_generations.get(entry, 0) + 1
+        await self.video_pool.close_entry(entry)
+        self.ptz_channels = {key for key in self.ptz_channels if key[0] != entry}
+        for key in list(self.recording_index):
+            if key[0] == entry:
+                del self.recording_index[key]
         report = self.seek_channel_cache.pop(entry, None)
         if report and not report[1].done():
             report[1].cancel()
         engines = self.engine_status_cache.pop(entry, None)
         if engines and not engines[1].done():
             engines[1].cancel()
+        for key, drive in list(self.ptz_drives.items()):
+            if key[0] == entry:
+                drive.update(None)
+                await asyncio.gather(drive.task, return_exceptions=True)
         self.recorded_previews.close_entry(entry)
         self.clips.close_entry(entry)
         for session in list(self.talk_sessions.values()):
@@ -1618,7 +1735,7 @@ class Explorer:
                 "expires": monotonic() + 300}
             event["image"] = {"previewToken": token}
 
-    async def play(self, source, relay=None, transcode=False, audio=False):
+    async def play(self, source, relay=None, transcode=False, audio=False, *, recording=False, short_lead=False, defer=False):
         from homeassistant.components import stream
         from homeassistant.components.camera import get_dynamic_camera_stream_settings
         from homeassistant.setup import async_setup_component
@@ -1627,16 +1744,23 @@ class Explorer:
             if not await async_setup_component(self.hass, "stream", {}):
                 raise ValueError("Stream integration unavailable")
             if transcode or audio:
-                from .transcode import TranscodeRelay
+                from .transcode import TranscodeRelay, tune_recording_worker
 
                 if not await async_setup_component(self.hass, "ffmpeg", {}):
                     raise ValueError("FFmpeg integration unavailable")
                 from homeassistant.components.ffmpeg import get_ffmpeg_manager
-                converter = TranscodeRelay(get_ffmpeg_manager(self.hass).binary, source, copy_video=not transcode)
+                converter = TranscodeRelay(get_ffmpeg_manager(self.hass).binary, source,
+                                           copy_video=not transcode, recording=recording)
                 resources.append(converter)
                 source = await converter.start()
             settings = await get_dynamic_camera_stream_settings(self.hass, "camera.hik_assistant")
             worker = stream.create_stream(self.hass, source, options={}, dynamic_stream_settings=settings)
+            if recording and (transcode or audio):
+                tune_recording_worker(worker, short_lead=short_lead)
+            elif not recording:
+                from .transcode import tune_live_worker
+
+                tune_live_worker(worker, relayed=bool(transcode or audio))
         except BaseException:
             for resource in reversed(resources):
                 await resource.close()
@@ -1644,6 +1768,9 @@ class Explorer:
         self.stream_relays[worker] = resources
         worker.add_provider("hls")
         self.streams.add(worker)
+        if defer:
+            # The MP4 reader owns the RTSP connection until an HLS fallback.
+            return worker
         try:
             await worker.start()
         except BaseException:
@@ -1951,7 +2078,8 @@ class ExplorerView(HomeAssistantView):
                                             "linkedEvents": (entry.entry_id, camera.id) in linked_channels,
                                             "permissions": sorted(permissions)})
                     if cameras:
-                        devices.append({"id": entry.entry_id, "name": entry.title, "cameras": cameras})
+                        devices.append({"id": entry.entry_id, "name": entry.title, "cameras": cameras,
+                                        "sharedVideo": True, "panelOnly": bool(getattr(entry, "options", {}).get("panel_only"))})
                 return web.json_response({"devices": devices, "user_id": user.id})
             if action == "resolve_camera":
                 entity_id = body.get("entity_id", "")
@@ -2090,6 +2218,7 @@ class ExplorerView(HomeAssistantView):
                         await ptz_request(device, "GET", f"PTZCtrl/channels/{channel}/capabilities")
                     except Exception:
                         return web.json_response({"supported": False, "presets": []})
+                    ex.ptz_channels.add((entry.entry_id, channel))
                     presets = []
                     try:
                         raw = await device.request("GET", f"PTZCtrl/channels/{channel}/presets", present="xml")
@@ -2100,6 +2229,11 @@ class ExplorerView(HomeAssistantView):
                         pass
                     return web.json_response({"supported": True, "presets": presets})
                 lock = ex.ptz_locks.setdefault((entry.entry_id, channel), asyncio.Lock())
+                if action == "ptz" and body.get("direction") == "joystick":
+                    await drive_ptz(ex, device, entry.entry_id, channel, user, body, lock)
+                    return web.json_response({"ok": True})
+                if (entry.entry_id, channel) in ex.ptz_drives:
+                    raise web.HTTPConflict()
                 if action == "ptz":
                     await move_ptz(device, channel, body.get("direction"), lock)
                 else:
@@ -2284,7 +2418,7 @@ class ExplorerView(HomeAssistantView):
                                           "quality": stream_quality(selected_stream),
                                           "audio": getattr(selected_stream, "audio", None),
                                           "hasSub": any(getattr(s, "type_id", None) == 2 and s.enabled for s in camera.streams)})
-            if action == "live":
+            if action in ("live", "prepare_live"):
                 if not camera.streams:
                     raise ValueError("No stream")
                 from .transcode import needs_h264, quality_stream, stream_quality
@@ -2295,12 +2429,32 @@ class ExplorerView(HomeAssistantView):
                     convert = needs_h264(stream.codec)
                 else:
                     convert = bool(compatibility)
-                worker = await ex.live_worker(entry, device, channel, stream, convert)
+                native = body.get("nativeHevc") is True and compatibility == "auto" and needs_h264(stream.codec)
+                warm = action == "prepare_live"
+                # Never start a software encoder for speculation.
+                if warm and convert and not native:
+                    return web.json_response({"prepared": False})
+                key = (entry.entry_id, channel, stream.id, convert, native)
+                feed = None
+                if warm or body.get("continuous") is True:
+                    ptz = (entry.entry_id, channel) in ex.ptz_channels or "ptz" in (camera.name or "").lower()
+                    feed = ex.video_pool.acquire(key, device, channel, stream, convert, native, ptz,
+                                                 warm=warm, priority=body.get("priority") is True)
+                if warm:
+                    return web.json_response({"prepared": feed is not None})
+                pipe = feed is not None
+                worker = None if pipe else await ex.live_worker(entry, device, channel, stream, convert)
                 token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"),
                                  address=policy_address(request))
                 ex.audit(user, action, entry.entry_id, channel)
                 ex.active[token]["low_latency"] = body.get("lowLatency") is True
-                return web.json_response({"url": ex.stream_url(token), "token": token,
+                if pipe:
+                    ex.active[token]["feed"] = feed
+                # Shared viewers join at the newest independent live fragment.
+                early = (body.get("earlyParts") is True and ex.active[token]["low_latency"]
+                         and getattr(getattr(worker, "_stream_settings", None), "ll_hls", False))
+                ex.active[token]["early_parts"] = early
+                return web.json_response({"url": ex.stream_url(token), "token": token, "earlyParts": early, "continuous": pipe,
                                           "quality": stream_quality(stream), "audio": getattr(stream, "audio", None),
                                           "hasSub": any(getattr(s, "type_id", None) == 2 and s.enabled for s in camera.streams)})
             if action == "viewer_events":
@@ -2387,13 +2541,28 @@ class ExplorerView(HomeAssistantView):
                 for event in linked if not (body.get("page") or {}).get("offset") else []:
                     label = event["type"] + (" · " + event["outcome"] if event.get("outcome", "unknown") != "unknown" else "")
                     result.append({"time": event["time"], "type": label, "accessEventId": event["id"],
-                                   "source": "AK Access Control", "deviceName": event["device_name"]})
+                                   "source": "AK Access Control", "deviceName": event["device_name"],
+                                   **({"actor": event["actor"]} if event.get("actor") else {})})
                 if action == "events":
                     result = filter_indexed_events(result, body.get("eventTypeFilter", ""))
                 return web.json_response({"result": result, "accessSignature": access_signature(linked),
                                           "nextPage": next_page})
             elif action in ("recordings", "play"):
-                result, recording_next = await recording_page(device, channel, start, end, body.get("page"))
+                key = (entry.entry_id, channel)
+                cached = None
+                if action == "play" and body.get("eventTime") and not body.get("page"):
+                    until, rows = ex.recording_index.get(key, (0, []))
+                    if until > monotonic():
+                        cached = select_recording_row(rows, body["eventTime"])
+                if cached:
+                    result, recording_next = [cached], None
+                else:
+                    result, recording_next = await recording_page(device, channel, start, end, body.get("page"))
+                    if action == "recordings" and result and not (body.get("page") or {}).get("offset"):
+                        # Copy before removing private playback URIs from the response.
+                        if len(ex.recording_index) >= 64 and key not in ex.recording_index:
+                            ex.recording_index.pop(next(iter(ex.recording_index)))
+                        ex.recording_index[key] = monotonic() + 60, [dict(row) for row in result[:100]]
                 if action == "play":
                     uri = select_recording(result, body.get("eventTime"))
                     seen = set()
@@ -2410,22 +2579,39 @@ class ExplorerView(HomeAssistantView):
                     start = max(start, parse_time(segment["startTime"]))
                     end = min(end, parse_time(segment["endTime"]))
                     playback_from = playback_start(start, end, body.get("eventTime"))
+                    # The recorder accepts whole seconds. Avoid waiting for a second of
+                    # pre-roll before decoding the selected instant on interactive seeks.
+                    interactive = body.get("lowLatency") is True and bool(body.get("eventTime"))
+                    if interactive:
+                        playback_from = max(start, parse_time(body["eventTime"]).replace(microsecond=0))
                     source, relay = await device.async_playback_source(safe_rtsp(device, uri, playback_from, end), channel)
                     # Recorder search metadata can report a different codec from the RTSP track.
                     convert = bool(body.get("compatible"))
                     # Recorded audio can differ from the current live stream settings.
                     # The relay maps audio optionally, so silent recordings still work.
-                    worker = await ex.play(source, relay, transcode=convert,
-                                           audio=True)
+                    offset = (parse_time(body["eventTime"]) - playback_from).total_seconds() if body.get("eventTime") else 0
+                    direct = interactive and body.get("continuous") is True
+                    worker = await ex.play(source, relay, transcode=convert, audio=True,
+                                           recording=True, short_lead=interactive or 0 < offset <= 1,
+                                           defer=direct)
                     media = f"{playback_from.isoformat()} – {end.isoformat()}"
                     token = ex.watch(user, entry.entry_id, channel, "playback", worker, body.get("purpose"),
                                      media, playback_range=(playback_from, end), address=policy_address(request),
                                      position=parse_time(body["eventTime"]) if body.get("eventTime") else playback_from)
+                    if direct:
+                        ex.active[token]["pipe"] = (None, source, convert)
+                        track = nvr_track_request(device, channel, uri, playback_from, end)
+                        if track and body.get("indexedOnly") is not True:
+                            ex.active[token]["nvr_track"] = (device, track)
+                        ex.active[token]["native_hevc"] = not convert
+                    if interactive and getattr(getattr(worker, "_stream_settings", None), "ll_hls", False):
+                        ex.active[token]["early_parts"] = True
                     return web.json_response({"url": ex.stream_url(token), "token": token,
+                                              "earlyParts": ex.active[token].get("early_parts", False),
+                                              "continuous": direct,
                                               "playbackStart": playback_from.isoformat(),
                                               "playbackEnd": end.isoformat(),
-                                              "offset": max(0, (parse_time(body["eventTime"]) - playback_from).total_seconds())
-                                              if body.get("eventTime") else 0})
+                                              "offset": max(0, offset)})
                 for item in result:
                     item.pop("playbackURI", None)
                 return web.json_response({"result": result, "nextPage": recording_next})
@@ -2776,6 +2962,43 @@ def native_playlist(text, token, sign):
     return "\n".join(lines) + "\n"
 
 
+def live_start(track):
+    """Join an existing producer at a recent keyframe without crossing discontinuities."""
+    segments = track.get_segments()
+    if not segments or segments[0].stream_id != segments[-1].stream_id:
+        return None
+    age = 0
+    for segment in reversed(segments):
+        for index in reversed(range(len(segment.parts))):
+            part = segment.parts[index]
+            if part.has_keyframe:
+                return segment.sequence, index
+            age += part.duration
+            if age > 3:
+                return None
+    if len(segments) == 1 and not segments[0].parts:
+        return segments[0].sequence, 0
+    return None
+
+
+def append_live_parts(response, segment, index):
+    """Send ready fragments together, limiting copying and never waiting to fill a batch."""
+    chunks = [response.body]
+    size = len(response.body)
+    while index < len(segment.parts) and len(chunks) < 9:
+        data = segment.parts[index].data
+        if size + len(data) > 1024 * 1024:
+            break
+        chunks.append(data)
+        size += len(data)
+        index += 1
+    if len(chunks) > 1:
+        response.body = b"".join(chunks)
+    if segment.complete and index == len(segment.parts):
+        return segment.sequence + 1, 0
+    return segment.sequence, index
+
+
 class ExplorerStreamView(HomeAssistantView):
     """Serve HLS only to the authenticated user who opened the session."""
 
@@ -2798,10 +3021,27 @@ class ExplorerStreamView(HomeAssistantView):
         permission = "live" if session["kind"] == "live" else "playback"
         if not permitted(ex.data["policy"], user, session["channel"], permission, policy_address(request), session["entry"]):
             raise web.HTTPForbidden()
+        if (resource == "live.mp4" and session["kind"] in ("live", "playback")
+                and ("pipe" in session or "feed" in session)):
+            from .live_pipe import serve
+
+            address = policy_address(request)
+
+            def allowed():
+                return (ex.active.get(token) is session and monotonic() - session["seen"] <= 30
+                        and user.is_active and permitted(ex.data["policy"], user, session["channel"],
+                                                         permission, address, session["entry"]))
+
+            if "feed" in session:
+                return await session.pop("feed").serve(request, allowed)
+            return await serve(request, ex.hass, session, allowed)
         if session.get("worker") is None:
             raise web.HTTPNotFound()
         sequence = part = ""
         if resource == "master_playlist.m3u8":
+            # The standard player addresses every fragment by index. Never
+            # return bundled fragments after switching back to HLS.
+            session["early_parts"] = False
             view = hls.HlsMasterPlaylistView()
         elif resource == "playlist.m3u8":
             view = hls.HlsPlaylistView()
@@ -2817,7 +3057,34 @@ class ExplorerStreamView(HomeAssistantView):
             raise web.HTTPNotFound()
         session["seen"] = monotonic()
         await session["worker"].start()
+        # Let interactive recordings and fresh live streams consume the same authenticated fMP4 parts
+        # before the master playlist has a complete keyframe interval.
+        track = None
+        if session.get("early_parts") and (resource == "init.mp4" or part):
+            track = session["worker"].add_provider("hls")
+            if resource == "init.mp4" and not track.sequences:
+                await track.recv()
         response = await view.handle(request, session["worker"], sequence, part)
+        if track is not None and response.status == 200:
+            if resource == "init.mp4":
+                first = next(iter(track.get_segments()), None)
+                if first:
+                    with suppress(Exception):
+                        start = live_start(track) if session["kind"] == "live" else (0, 0)
+                        if start and (session["kind"] == "live" or first.sequence == 0):
+                            codecs = hls.get_codec_string(first.init)
+                            response.headers["Content-Type"] = f'video/mp4; codecs="{codecs}"'
+                            if session["kind"] == "live":
+                                start = append_live_parts(response, track.get_segment(start[0]), start[1])
+                            response.headers["Link"] = f'<segment/{start[0]}.{start[1]}.m4s>; rel="next"'
+            elif segment := track.get_segment(int(sequence)):
+                index = int(part) + 1
+                number = segment.sequence
+                if session["kind"] == "live":
+                    number, index = append_live_parts(response, segment, index)
+                elif segment.complete and index == len(segment.parts):
+                    number, index = number + 1, 0
+                response.headers["Link"] = f'<{number}.{index}.m4s>; rel="next"'
         if (session["kind"] == "live" and resource == "playlist.m3u8"
                 and response.status == 200 and not session.get("native")):
             response = web.Response(

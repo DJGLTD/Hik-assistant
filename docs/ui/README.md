@@ -1,5 +1,134 @@
 # Hik Assist interface
 
+## Recorder-wide Smart Search – 3.5.2
+
+ANPR, AcuSeek and AcuSearch start with all permitted cameras on the selected
+recorder, regardless of the last live view. **Filter cameras** narrows a
+search. The separate live view and plate-list camera never defines the search.
+AcuSeek and AcuSearch run sequential batches within recorder and API limits.
+ANPR and indexed events run up to four channel requests at a time with
+per-camera paging and retry. Check the [desktop](../../tests/ui/visual/desktop/search.png)
+and [mobile](../../tests/ui/visual/mobile/search.png) fixture views. Recorder
+capacity and model availability require real equipment to verify.
+
+## Bottom navigation – 3.5.1
+
+Home opens Home Assistant Overview in viewing mode for all users. The bar
+also contains Cameras, Smart Search and, for administrators, Settings.
+Open a camera and select Playback to review recordings.
+
+## Settings – 3.5.0
+
+Camera preferences stay at the top. Use **Jump to** to move keyboard focus to
+diagnostics, AK Access Control links, access and activity, live activity or
+activity history. Diagnostics and pairing share a row on wide screens. On
+phones, sections stack and keep the same reading order.
+
+**Load settings and activity** opens network exclusions, retention, camera
+permissions and recorder restrictions. Onsite and remote grants are independent
+for live video, playback, talk, PTZ, ANPR, review labels, plate lists, AcuSearch
+and AcuSeek. The advanced JSON editor updates the form and blocks saving
+malformed JSON. Home Assistant still governs standard camera entities.
+Live activity refreshes while Settings is visible. History can be loaded,
+filtered, paged and exported without opening the policy editor.
+
+Compare the [desktop](../../tests/ui/visual/desktop/settings.png) and
+[mobile](../../tests/ui/visual/mobile/settings.png) fixture views with the
+same files at v3.4.9. Run the workspace and visual Playwright specs against
+the isolated Home Assistant fixture. The permission test uses a synthetic
+operator and intercepts saves. Physical companion app checks and camera
+latency measurements are separate from these layout tests.
+
+## Continuous live PTZ – 3.4.3
+
+All panel video paths initialise PTZ for an authorised camera. Movement stops
+on release, loss of focus, waiting for media or a stream change. The continuous
+player now targets 80 ms fragments and skips a buffered backlog over 450 ms
+to about 200 ms behind the newest buffered frame. These are local buffer
+targets. They exclude capture, keyframe wait, network and decoding time.
+Compatible SD viewers can also receive H.265 without re-encoding.
+
+When continuous HD loses 800 ms or more over a 2.5 second sample, the panel
+stops movement and requests SD if available. Paused and hidden intervals
+are excluded. Test with the isolated fixture using the Playwright filter
+`PTZ joystick|continuous live|stalled HD|SD panel`. Verify physical motor
+response separately with permission. The prior installed build was 3.4.1.
+
+## HD relay on the test branch – 3.4.2
+
+In single-camera HD, the panel advertises browser support for H.265 in MP4.
+When both the camera and browser support it, the authenticated continuous
+relay copies the video at source resolution and retains AAC audio conversion.
+The player checks the actual codec string before appending data. A failed
+continuous stream uses the existing compatibility playlist. SD, grids and
+recording playback keep their existing paths.
+
+Run the Home Assistant fixture with CAPTURE_HD=1 and the Playwright filter
+`stalled HD|continuous live|SD panel`. The HD test simulates browser capability
+and uses synthetic H.264 for playback. The Python live pipe test separately
+remuxes and decodes synthetic H.265. Neither verifies hardware decoding.
+Compare video time against elapsed time for at least 30 seconds on real HD
+cameras and check source resolution, bandwidth, fallback and physical iOS.
+Version 3.4.1 remains available for rollback.
+
+## SD and dashboard startup - 3.3.7
+
+The panel and dashboard cards now request early fragments on fresh low-latency streams for both qualities. The live relay limits FFmpeg analysis to 500 ms and its MPEG-TS reader to 350 ms unless overridden. Direct RTSP reader settings remain unchanged. Interactive recording fragments target 200 ms. Check audio on cameras with slow track discovery and monitor request volume with multiple viewers.
+
+Run the Home Assistant browser suite with CAPTURE_SD=1 for [desktop](screenshots/sd-desktop.png), [tablet](screenshots/sd-tablet.png) and [mobile](screenshots/sd-mobile.png) examples. The synthetic SD test checks both the panel and camera card using authenticated requests. Verify actual startup, lag and recorder load separately.
+
+## HD startup recovery - 3.3.6
+
+The viewer allows 2.5 seconds for an HD WebRTC picture, including signalling. Audio alone does not count. The authenticated relay can use fragmented MP4 immediately on fresh LL-HLS workers. Existing workers and incompatible browsers keep the playlist route. HD relay attempts share a nine-second startup budget before the viewer requests SD where available. These are recovery thresholds, not guaranteed camera response times.
+
+Run the isolated Home Assistant suite with CAPTURE_HD=1 to reproduce [desktop](screenshots/hd-desktop.png), [tablet](screenshots/hd-tablet.png) and [mobile](screenshots/hd-mobile.png) captures. The test deliberately stalls WebRTC and serves synthetic fragments. Validate physical iOS, recorder keyframe intervals, sustained HD decoding, CPU usage and remote network delay separately.
+
+## Interactive recording startup - 3.3.5
+
+Timeline release and event selection start immediately. Repeated keyboard and skip actions still coalesce for 250 ms. Interactive recording requests start at the selected whole second and seek to the fractional offset. Browsers with compatible Media Source support append authenticated fragmented MP4 parts as they arrive. The player falls back to the existing HLS URL on missing codec information, part errors or timeouts. Playback speed and the recording clock stay independent of live catch-up.
+
+Supported LL-HLS live workers request ~133 ms parts. The shared target is 1.65 parts with a 300 ms floor and extra headroom after stalls. This increases HTTP requests per stream. Compare camera clocks on the actual network and check CPU load and stalls with the full grid open. No guaranteed maximum latency.
+
+The isolated Home Assistant test checks authenticated part delivery, advancing playback and HLS fallback. Set `CAPTURE_EARLY=1` for [desktop](screenshots/early-desktop.png), [tablet](screenshots/early-tablet.png) and [mobile](screenshots/early-mobile.png) captures. Recorder search, RTSP negotiation, physical iOS and remote access need hardware validation.
+
+In an isolated local run two Chromium viewers used synthetic 640x360 H.264/AAC feeds at 15 and 25 fps through Home Assistant stream workers. Sampling twice per second for 60 seconds after playback began gave 240 stream-edge readings ranging from 238 to 478 ms (median 359 ms) and no non-seeking waits. From event click or pointer release to the second presented recording frame, four measurements ranged from 590 to 710 ms using a 650 ms start offset. The test used synthetic search responses and MPEG-TS input. It excluded camera capture, recorder searches, RTSP and physical mobile networks. These are sample results, not latency guarantees.
+
+## Pan after pinch - 3.3.4
+
+After pinching, drag with one finger to reposition the video. Lift and drag again to continue. A mouse or pen drag also pans zoomed footage. Dragging stays inside the frame and does not send any physical PTZ commands. Pinch back to 1x for camera swipes, tap a zoomed card to reset, or use the viewer reset button.
+
+The Playwright tests check the rendered video position in both axes, stream continuity, grid isolation and normal swipes after reset. Set `CAPTURE_PAN=1` for synthetic [desktop](screenshots/pan-desktop.png), [tablet](screenshots/pan-tablet.png) and [mobile](screenshots/pan-mobile.png) captures. Physical companion app validation remains outstanding.
+
+## Live latency - 3.3.3
+
+WebRTC remains the first choice. Local ICE candidates no longer block processing of the answer. The receiver checks for persistent stalls or excessive jitter buffer delay every two seconds.
+
+The viewer, live grid and dashboard cards share one LL-HLS policy. Each stream aims for 1.5 parts with a 450 ms floor. Supported live workers request 200 ms parts, which increases playlist and part requests per camera. Check recorder and HA load with multiple feeds. On incoming media, buffered corrections are limited to one every three seconds and leave at least 300 ms available. A stall adds headroom that shrinks after ten stable seconds. Standard HLS retains a larger safety buffer. Recording playback is unchanged.
+
+The HLS badge reports estimated stream edge distance, bounded below by the buffered video ahead. Compare the camera clock with a synchronised local clock for end-to-end timing. Validate each transport on LAN and mobile data with physical cameras.
+
+## PTZ joystick · 3.3.2
+
+Drag from the centre or hold an arrow key. Drag distance sets speed and both axes can move together. Release, cancellation, focus loss and leaving the viewer request a stop immediately. Ordered commands belong to one live session. The server expires movement after 400 ms without a renewal. A stop waits behind any in-flight recorder command (one second timeout) and retries once on failure. A disconnected recorder cannot be guaranteed to stop. The central dead zone prevents accidental taps. Optical zoom and presets remain separate.
+
+The fixture intercepts PTZ actions. Physical motion and companion app validation remain outstanding.
+
+Set `CAPTURE_PTZ=1` to regenerate the [desktop](screenshots/joystick-desktop.png), [tablet](screenshots/joystick-tablet.png) and [phone](screenshots/joystick-mobile.png) previews.
+
+## Direct video zoom · 3.3.0
+
+Spread two fingers over the detail you want to inspect. Drag to pan up to 8× digital magnification. Pinch back to 1× to resume camera swipes. In the viewer, the × button resets magnification. On dashboard and grid cards, tap the zoomed image to reset it. Each tile has its own zoom. This does not move the physical camera or reopen its stream.
+
+Synthetic fixture examples show [desktop](screenshots/pinch-desktop.png), [tablet](screenshots/pinch-tablet.png) and [mobile](screenshots/pinch-mobile.png). The Chromium tests use touch input on the live viewer, immersive viewer, grid and dashboard. Native companion app gestures still require physical-device validation.
+
+## Event review and live video · 3.2.8
+
+Timeline marker requests carry the current viewing token during playback. Before a session starts, the timeline uses the authorised event search. Event rows start loading after 250 ms or as soon as video starts. Viewer thumbnails prefetch within 400 pixels of the viewport and pending viewer image requests are cancelled on camera changes.
+
+The optional actor label appears only when supplied by the event source. Synthetic examples show [desktop](screenshots/actor-desktop.png), [tablet](screenshots/actor-tablet.png) and [mobile](screenshots/actor-mobile.png). The fixture supplies the display name. A DTMF event alone does not identify an operator.
+
+Run the Playwright workspace tests with the isolated Home Assistant fixture. Set `CAPTURE_ACTOR=1` to refresh the examples. Run `python -m scripts.benchmark_playback` for time to master playlist. This excludes recorder search and browser decoding. Validate cold start, sustained delay and stalls against hardware separately.
+
 ## Personal camera groups and activity · 3.2.4
 
 Personal groups filter existing tiles and reuse their previews. Live tiles are keyed by recorder and channel so identical channel numbers stay distinct. A two-way split stacks in portrait on small phones. The notifications chart bins loaded events by local hour and recalculates for the selected event type. The hour selector provides keyboard access to the chart values.
@@ -237,7 +366,7 @@ Search activity includes the target type and similarity threshold. Image searche
 
 ## Indexed event browsing
 
-Smart Search offers indexed event browsing in AcuSeek mode when description search is unavailable. The event-type filter matches recorder event labels, such as motion or vehicle, for the first selected camera and date range. Browsing requires playback permission and supports subsequent result pages. Description search continues to use the recorder's AcuSeek model.
+Smart Search offers indexed event browsing in AcuSeek mode when description search is unavailable. The event-type filter matches recorder event labels, such as motion or vehicle, across the selected cameras and date range. Browsing requires playback permission and supports subsequent result pages. Description search continues to use the recorder's AcuSeek model.
 
 Synthetic interface renders are available for [desktop](screenshots/indexed-events-desktop.png) and [mobile](screenshots/indexed-events-mobile.png).
 
@@ -248,7 +377,7 @@ Plate-review updates are grouped by camera for 500 ms to reduce repeated request
 
 When a background event screenshot becomes available, the camera viewer refreshes its history. A retained image revision replaces a previously failed thumbnail row without rebuilding unchanged rows.
 
-When the recorder cannot load its AcuSeek model, the search result area offers indexed event browsing for the first selected camera if playback is permitted. Synthetic failure-state renders are available for [desktop](screenshots/acuseek-failure-desktop.png) and [mobile](screenshots/acuseek-failure-mobile.png).
+When the recorder cannot load its AcuSeek model, the search result area offers indexed event browsing across selected cameras with playback access. Synthetic failure-state renders are available for [desktop](screenshots/acuseek-failure-desktop.png) and [mobile](screenshots/acuseek-failure-mobile.png).
 
 Camera viewers without linked access-control events skip the ten-second access revision check. They refresh recorder history once per minute and still respond to incoming event alerts and returning to the app. Linked cameras retain the ten-second check. This reduces routine viewer requests from six revision checks and one history refresh per minute to one history refresh per minute on unlinked cameras, excluding incoming alerts.
 
@@ -259,3 +388,144 @@ Stream settings can also test audio by decoding up to three seconds through the 
 Digital zoom uses a video transform and local pointer handling. While zoom is enabled, dragging pans the image and camera swipe is suspended. Close zoom to resume switching. A red REC badge indicates local capture. In narrow playback layouts the two review actions retain their accessible names and use icons to keep the timeline in place.
 
 Synthetic captures show [desktop zoom](screenshots/video-zoom-desktop.png), [mobile zoom](screenshots/video-zoom-mobile.png), [desktop filters](screenshots/connect-notifications-desktop.png) and [mobile filters](screenshots/connect-notifications-mobile.png). See the [function review](../hik-connect-function-review.md) for coverage and hardware limits.
+
+
+### 3.3.8 live startup
+
+Allow 1.3 seconds for initial WebRTC negotiation before the authenticated relay.
+Let cold live streams wait up to 7.5 seconds for the first fragment before
+falling back to a playlist. The HD relay deadline remains nine seconds.
+Defer history until the first frame or 3.5 seconds and limit viewer thumbnail
+requests to two at a time. The HD browser regression holds init for 2.7 seconds.
+The HD and SD screenshots use synthetic video. Measure elapsed time to moving
+video separately from steady-state camera latency.
+
+
+### 3.4.0 live relay
+
+For shared live workers, join at the newest independent part within the
+last three seconds. Send up to eight additional ready parts within 1 MiB
+per response. Do not wait to fill a batch. Recordings retain their original
+start point and one-part responses. Both live MPEG-TS tracks use a common
+200 ms timestamp offset to keep initial AAC packets above zero. This is a
+clock adjustment and adds no sleep or buffering.
+
+
+### 3.4.1 continuous video
+
+The single-camera panel requests a continuous live stream when supported.
+The browser reads fragments from one same-origin authenticated response.
+On a disconnect it opens a separate HLS session for the same camera and quality.
+The browser test injects a synthetic readable stream in the Home Assistant
+fixture and checks playback, disconnect and fallback. CAPTURE_PIPE=1 captures
+the desktop, tablet and mobile stage. See screenshots/pipe-desktop.png and
+screenshots/pipe-mobile.png. Hardware startup and companion app latency must
+be measured separately.
+
+## 3.4.4 event previews and latency checks
+
+While the camera grid is visible, two workers prepare up to 12 recent previews
+per eligible nearby camera (eight per batch, last hour). Data Saver skips
+background work. Opening a camera stops the workers and loads fresh event
+metadata without waiting for live video. Matching images can display immediately
+after that permission check. Access events use already extracted frames only
+during preloading. Missing or older images still load on demand.
+
+The panel holds at most 96 images or 12 MiB in memory. Entries are keyed by user,
+recorder, channel, event and image revision and expire for reuse after two minutes.
+Hiding the page, switching account or disconnecting clears the cache.
+
+Run the isolated Home Assistant fixture and Playwright tests matching
+"recent event previews|frame checks". Set CAPTURE_WARM=1 to regenerate
+[desktop](screenshots/warm-desktop.png), [tablet](screenshots/warm-tablet.png)
+and [mobile](screenshots/warm-mobile.png) synthetic captures.
+
+The 500 ms maximum applies to each action individually. The panel keeps the
+latest 100 frame checks in memory on browsers with video frame callbacks.
+An incomplete or superseded sample is unverified. Tests require the requested
+quality, including a distinct 1080p playlist, and a new playback request on a
+two-minute jump. Local synthetic maxima were 125 ms SD, 76 ms HD, 61 ms event
+start, 92 ms for a ten-second skip and 59 ms for the longer jump. These tests
+measure the player with local media and simulated recorder responses. Verify
+cold recorder startup, requested footage timestamps, repeated seeks, actual
+camera-to-display delay and companion app behaviour separately on hardware.
+
+## 3.4.5 direct recordings
+
+Panel-only recorders skip the unavailable native camera route. Interactive playback
+can use a single authenticated fragmented MP4 response. Playback permission is
+rechecked during delivery. HLS remains available on the same session and starts
+only on demand. The recording timeline provides a 60-second server-side index
+for repeated seeks on the same channel. No camera credentials are sent to the UI.
+
+Test the restricted camera, continuous live, recording fallback, recent event
+previews and frame checks in the isolated fixture. Validate cold starts and jumps
+against hardware separately. Revert via the previous v3.4.4 prerelease and a Core
+restart if needed.
+
+## 3.4.6 shared live video
+
+The visible grid requests up to three nearby SD feeds and HD for its highest
+priority tile. PTZ names and linked access cameras take priority. Hover, focus
+and touch signal camera selection. During continuous live viewing the panel also
+prepares the other quality. Background leases renew every 16 seconds, expire
+after 25 seconds without renewal and skip speculative software encoding.
+There are at most four idle feeds and eight total producers across recorders.
+Existing viewers keep separate authorisation and audit sessions.
+
+The server retains up to 8 MiB or 100 fragments per feed since the last sync
+sample. A joining viewer receives the complete startup group before the player
+seeks to its live edge. PTZ feeds use shorter fragments. A stale or incomplete
+group waits for a keyframe. The authenticated playlist remains the fallback.
+Recent events also trigger an index lookup for the last hour. Media for an
+arbitrary historic seek still requires a recorder connection.
+
+Use tests/test_live_pipe.py for H.264 and HEVC late joins and shutdown tests.
+Use the visible camera grid and continuous live tests for lease requests and
+player fallback. [Desktop](screenshots/pipe-desktop.png) and
+[mobile](screenshots/pipe-mobile.png) use synthetic video. Verify cold and
+warm startup, ongoing delay and resource use on hardware separately. Restore
+v3.4.5 and restart Core to roll back.
+
+## NVR live startup - 3.4.8
+
+The visible grid prepares up to seven SD profiles, ordered by PTZ and linked
+events. Starts are staggered by 240 ms. Smaller grids can use a spare slot for
+the first HD profile. Opening a continuous stream prioritises the alternate
+quality while the selected player connects. The pool permits seven idle feeds
+and eight total. Preparation skips software video conversion. Idle leases expire
+after 25 seconds without renewal. A five-second reservation protects an issued
+ticket until the browser attaches.
+
+The live muxer requests 40 ms fragments. The continuous viewer seeks to 120 ms
+behind the local media edge and corrects a backlog above 340 ms. These settings
+do not measure sensor latency. Keep first presented frame, buffered duration
+and end-to-end delay separate. Check for stalls and quality fallback during
+sustained viewing. The last 16 fragments before a keyframe can be retained
+for existing readers within the shared 8 MiB cap.
+
+Run tests/test_live_pipe.py and the Home Assistant Playwright filters
+`visible camera grid|continuous live|stalled HD|SD panel`. Check the actual
+NVR under load, companion apps and remote networks separately. Restore
+3.4.7 and restart Core to roll back.
+
+## Fast HD - 3.4.9
+
+Settings > Camera > Fast HD on this device is off by default. Its preference
+is scoped to the signed-in Home Assistant user and the current browser.
+On a continuous SD view, the panel can open one additional authenticated,
+muted HD viewer for that channel after SD plays. This uses extra bandwidth,
+decoder resources and battery. Data Saver and forced compatibility skip it.
+
+HD selection reuses that player only for the same session and channel with a
+recently presented frame and limited local buffering. Otherwise the ordinary
+quality switch takes over. Closing, pausing or hiding the viewer releases the
+standby stream. Heartbeats maintain its own permission-checked session.
+The panel does not retain video after closing the player.
+
+Check the Playwright filters `Fast HD|continuous live|workspace visual layout`.
+[Desktop settings](../../tests/ui/visual/desktop/settings.png) and
+[mobile settings](../../tests/ui/visual/mobile/settings.png) use synthetic data.
+Measure cold open and prepared switches separately. A recent browser frame
+does not prove capture-to-display latency. Test native companion apps and
+metered networks separately. Disable Fast HD to return to normal switching.

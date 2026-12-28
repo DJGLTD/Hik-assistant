@@ -2,6 +2,77 @@ const {test, expect} = require("@playwright/test");
 const {configureFixture} = require("./fixture-browser.cjs");
 const path = require("node:path");
 
+test("recent event previews load on the grid and reuse authorised images on open", async ({page}, info) => {
+  await configureFixture(page);
+  const stamp = Date.now();
+  const images = [];
+  let revision = 0;
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const data = route.request().postDataJSON();
+    if (data.action !== "events" || data.channel !== 1) return route.continue();
+    revision++;
+    if (revision === 1) expect(route.request().headers()["x-hik-prefetch"]).toBe("1");
+    return route.fulfill({json:{result:Array.from({length:12},(_,i)=>({
+      time:new Date(stamp-i*10000).toISOString(),type:"peopleDetection",
+      image:{previewToken:revision+"-"+i}
+    }))}});
+  });
+  await page.route("**/api/hik_assistant/explorer/image/*", async route => {
+    images.push(!!(await route.request().headerValue("authorization")));
+    return route.fulfill({path:path.join(__dirname,"generated/scene.jpg"),contentType:"image/jpeg"});
+  });
+  await page.goto("/hik-assistant");
+  const panel = page.locator("hik-assistant-panel");
+  await expect.poll(()=>panel.evaluate(p=>p.warmImages?.size),{timeout:15000}).toBe(12);
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  const rows = panel.locator(".viewer-event img");
+  await expect.poll(()=>rows.evaluateAll(imgs=>imgs.filter(i=>i.naturalWidth).length)).toBe(12);
+  expect(revision).toBeGreaterThan(1);
+  expect(images).toEqual(Array(12).fill(true));
+  if (process.env.CAPTURE_WARM) {
+    await rows.first().evaluate(img=>img.scrollIntoView({block:"start"}));
+    await page.screenshot({path:"docs/ui/screenshots/warm-"+info.project.name+".png"});
+  }
+});
+
+test("frame checks measure live, recording and seek through displayed video", async ({page}) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  let plays = 0;
+  const check = async (action,count=1) => {
+    await expect.poll(()=>panel.evaluate((p,name)=>p.frameChecks?.filter(
+      s=>s.action===name && s.elapsed!==null).length,action)).toBe(count);
+    const sample = await panel.evaluate(p=>p.frameChecks.at(-1));
+    expect(sample.action).toBe(action);
+    expect(sample.elapsed).toBeGreaterThan(0);
+    expect(sample.passed).toBe(sample.elapsed<=500);
+    console.log(action,Math.round(sample.elapsed),"ms",sample.passed?"PASS":"FAIL");
+    expect.soft(sample.elapsed).toBeLessThanOrEqual(500);
+  };
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const body = route.request().postDataJSON();
+    if (body.action === "play") return route.fulfill({json:{
+      url:"/api/hik_assistant/stream/play.m3u8",token:"fixture-play-"+(++plays),playbackStart:body.eventTime
+    }});
+    if (body.action !== "live" || body.quality !== "main") return route.continue();
+    return route.fulfill({json:{url:"/api/hik_assistant/stream/hd.m3u8",token:"fixture-hd",quality:"main"}});
+  });
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  await check("liveSD");
+  await panel.getByRole("button",{name:"Stream format: Sub stream"}).click();
+  await check("liveHD");
+  expect(await panel.locator(".stage video").evaluate(v=>v.videoWidth)).toBe(1920);
+  await panel.locator(".viewer-event button").first().click();
+  await check("playback");
+  await expect(panel.locator(".timeline")).toBeVisible();
+  await panel.getByRole("button",{name:"Forward 10 seconds",exact:true}).click();
+  await check("seek");
+  const before = plays;
+  await panel.evaluate(p=>p.shiftTimeline(120,0));
+  await check("seek",2);
+  expect(plays).toBe(before+1);
+});
+
 test("AcuSeek model failure offers recorded event browsing", async ({page}, info) => {
   await configureFixture(page);
   let browsed;
@@ -103,6 +174,7 @@ test("indexed event browsing filters labels and continues to the next page", asy
   await page.route("**/api/hik_assistant/explorer", async route => {
     const body = route.request().postDataJSON();
     if (body?.action !== "events") return route.continue();
+    if (route.request().headers()["x-hik-prefetch"]) return route.continue();
     requests.push(body);
     await route.fulfill({json:body.page?.offset ? {result:[{time:"2026-01-01T12:00:00Z", type:"motionDetection"}]} :
       {result:[], nextPage:{id:"00000000-0000-0000-0000-000000000001", offset:100}}});
@@ -111,9 +183,12 @@ test("indexed event browsing filters labels and continues to the next page", asy
   await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
   await page.getByLabel("Indexed event type contains").fill("motion");
   await page.getByRole("button", {name:"Browse indexed events", exact:true}).click();
-  await page.getByRole("button", {name:"Load more indexed events"}).click();
+  await expect(page.getByRole("button", {name:"Load more indexed events"})).toHaveCount(4);
+  expect(requests.map(r => r.channel).sort()).toEqual([1,2,3,4]);
+  await page.getByRole("button", {name:"Load more indexed events"}).first().click();
   await expect(page.getByText(/motionDetection/)).toBeVisible();
-  expect(requests.map(r => r.eventTypeFilter)).toEqual(["motion", "motion"]);
+  expect(requests.map(r => r.eventTypeFilter)).toEqual(Array(5).fill("motion"));
+  expect(requests.at(-1).channel).toBe(1);
   await capture(page, "indexed-events", info.project.name);
 });
 
@@ -137,6 +212,94 @@ test("built-in WebRTC starts without waiting for generic camera capabilities", a
     return {started, checked};
   });
   expect(result).toEqual({started:true, checked:false});
+});
+
+test("stalled HD WebRTC opens authenticated HD parts promptly", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  const bytes = require("node:fs").readFileSync(path.join(__dirname,"generated/parts.mp4"));
+  const split = bytes.indexOf("moof") - 4;
+  let authenticated = false;
+  await page.route("**/api/hik_assistant/stream/hd/**", async route => {
+    const name = route.request().url().split("/").pop();
+    // Simulate a cold camera whose first keyframe misses the old 2.3 s cutoff.
+    if (name === "init.mp4") await new Promise(resolve => setTimeout(resolve, 2700));
+    if (name === "init.mp4") return route.fulfill({body:bytes.subarray(0,split),
+      headers:{"Content-Type":'video/mp4; codecs="avc1.42c01e"', Link:'<segment/0.0.m4s>; rel="next"'}});
+    if (name === "0.0.m4s") {
+      authenticated = !!(await route.request().headerValue("authorization"));
+      return route.fulfill({body:bytes.subarray(split),headers:{Link:'<0.1.m4s>; rel="next"'}});
+    }
+    if (name !== "0.1.m4s") return route.abort();
+  });
+  await panel.evaluate(async p => {
+    await import("/hik-assistant-static/realtime.js");
+    customElements.get("hik-assistant-realtime").prototype.start = () => {};
+    const supports = MediaSource.isTypeSupported.bind(MediaSource);
+    MediaSource.isTypeSupported = mime => mime.includes("hvc1") || supports(mime);
+    const api = p.api.bind(p);
+    p._hass = {...p._hass, states:{...p._hass.states, "camera.fixture":{state:"idle"}}};
+    p.api = async (action, data, signal) => {
+      if (action === "native_live") return {token:"native",entity_id:"camera.fixture",quality:"main"};
+      if (action === "live" && data.quality === "main" && data.earlyParts) {
+        p.relayDelay = performance.now() - p.hdStart;
+        p.requestedNative = data.nativeHevc;
+        return {token:"hd",quality:"main",earlyParts:true,url:"/api/hik_assistant/stream/hd/master_playlist.m3u8"};
+      }
+      return api(action,data,signal);
+    };
+    p.selectCamera(p.tiles[0].entry,p.tiles[0].channel);
+    p.liveQuality = "main";
+    p.hdStart = performance.now();
+    await p.liveView();
+  });
+  await expect.poll(()=>panel.evaluate(p=>p.token==="hd" && p.video.currentTime>.15),{timeout:7000}).toBe(true);
+  expect(await panel.evaluate(p=>p.relayDelay)).toBeLessThan(4000);
+  expect(await panel.evaluate(p=>p.requestedNative)).toBe(true);
+  expect(authenticated).toBe(true);
+  if (process.env.CAPTURE_HD) await panel.locator(".stage").screenshot({path:"docs/ui/screenshots/hd-"+info.project.name+".png"});
+  await panel.evaluate(p=>p.endWatch());
+});
+
+test("SD panel and dashboard card start from fresh authenticated parts", async ({page}, info) => {
+  await openPanel(page);
+  const bytes = require("node:fs").readFileSync(path.join(__dirname,"generated/parts.mp4"));
+  const split = bytes.indexOf("moof") - 4;
+  const received = new Set();
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body.action !== "live" || !body.earlyParts || !body.lowLatency) return route.continue();
+    const token = body.purpose === "Dashboard live view" ? "sdcard" : "sdpanel";
+    return route.fulfill({json:{token,quality:"sub",earlyParts:true,
+      url:"/api/hik_assistant/stream/"+token+"/master_playlist.m3u8"}});
+  });
+  await page.route("**/api/hik_assistant/stream/sd*/**", async route => {
+    const url = route.request().url();
+    if (url.endsWith("/init.mp4")) return route.fulfill({body:bytes.subarray(0,split),
+      headers:{"Content-Type":'video/mp4; codecs="avc1.42c01e"',Link:'<segment/0.0.m4s>; rel="next"'}});
+    if (url.endsWith("/0.0.m4s")) {
+      if (await route.request().headerValue("authorization")) received.add(url.split("/").at(-3));
+      return route.fulfill({body:bytes.subarray(split),headers:{Link:'<0.1.m4s>; rel="next"'}});
+    }
+    if (!url.endsWith("/0.1.m4s")) return route.abort();
+  });
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  await expect.poll(()=>panel.evaluate(p=>p.video.currentTime>.1 && p.liveQuality==="sub")).toBe(true);
+  if (process.env.CAPTURE_SD) await panel.locator(".stage").screenshot({path:"docs/ui/screenshots/sd-"+info.project.name+".png"});
+  await panel.evaluate(async p => {
+    await p.endWatch();
+    await import("/hik-assistant-static/camera-card.js");
+    const card = document.createElement("hik-assistant-camera");
+    card.style.cssText = "position:fixed;inset:0;z-index:999";
+    card.hass = p._hass;
+    card.setConfig({entry:"recorder",channel:1,quality:"sub"});
+    document.body.append(card);
+  });
+  const card = page.locator("body > hik-assistant-camera");
+  await expect.poll(()=>card.evaluate(c=>c.hasPlayed && c.video.currentTime>.1)).toBe(true);
+  expect([...received].sort()).toEqual(["sdcard","sdpanel"]);
+  await card.evaluate(c=>c.remove());
 });
 
 test("stale camera previews recheck promptly after background refresh", async ({page}) => {
@@ -253,7 +416,11 @@ test("search controls initialize on demand and remain available after camera nav
   await page.getByRole("button", {name:"View Courtyard live"}).click();
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await expect(page.getByRole("button", {name:"Search plates", exact:true})).toBeVisible();
-  await expect(page.getByLabel("ANPR cameras")).toHaveValue("2");
+  await expect(page.getByLabel("ANPR cameras")).toHaveValues(["1","2","3","4"]);
+  const scope = panel.locator(".recorder-scope");
+  expect(await scope.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await panel.locator(".search-camera-tools select").selectOption("3");
+  await expect(page.getByLabel("ANPR cameras")).toHaveValues(["1","2","3","4"]);
 });
 
 test("notification clips open directly and expired clips fall back to recordings", async ({page}) => {
@@ -332,7 +499,6 @@ test("ANPR searches cameras independently and scopes review marks", async ({page
   });
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await page.getByRole("button", {name:"ANPR", exact:true}).click();
-  await page.getByRole("button", {name:"Select all cameras"}).click();
   await page.getByRole("button", {name:"Search plates", exact:true}).click();
   await expect(page.getByText("Camera search unavailable: Camera offline")).toBeVisible();
   const card = page.locator("article").filter({hasText:"TEST2"});
@@ -356,6 +522,8 @@ test("new ANPR detections preserve review drafts and loaded results", async ({pa
   });
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await page.getByRole("button", {name:"ANPR", exact:true}).click();
+  await page.getByText("Filter cameras",{exact:true}).click();
+  await page.getByLabel("ANPR cameras").selectOption("1");
   await page.getByRole("button", {name:"Search plates", exact:true}).click();
   const old = page.locator("article").filter({hasText:"OLD123"});
   await old.getByLabel("Review label").fill("Draft review");
@@ -386,6 +554,8 @@ test("live ANPR displays retained alerts before the recorder index responds", as
   });
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await page.getByRole("button", {name:"ANPR", exact:true}).click();
+  await page.getByText("Filter cameras",{exact:true}).click();
+  await page.getByLabel("ANPR cameras").selectOption("1");
   await page.getByRole("button", {name:"Search plates", exact:true}).click();
   await expect.poll(() => page.locator("hik-assistant-panel").evaluate(panel => !!panel.plateLive?.ready)).toBe(true);
   hold = true;
@@ -415,6 +585,7 @@ test("single ANPR camera search uses the selected camera", async ({page}) => {
   });
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await page.getByRole("button", {name:"ANPR", exact:true}).click();
+  await page.getByText("Filter cameras",{exact:true}).click();
   await page.getByLabel("ANPR cameras").selectOption("2");
   await page.getByRole("button", {name:"Search plates", exact:true}).click();
   await expect.poll(() => searches).toEqual([2]);
@@ -434,7 +605,6 @@ test("AcuSeek displays partial camera failures with successful results", async (
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
   await page.getByLabel("AcuSeek description").fill("person in white");
-  await page.getByRole("button", {name:"Select all cameras"}).click();
   await page.getByRole("button", {name:"Search by description"}).click();
   await expect(page.getByText("Courtyard · Model unavailable.")).toBeVisible();
   await expect(page.getByText("Some cameras could not be searched.", {exact:false})).toBeVisible();
@@ -633,7 +803,9 @@ test("timeline loads subsequent event pages and retries failures", async ({page}
     const original = p.api.bind(p);
     let failed = false;
     p.api = (action, data) => {
-      if (action !== "viewer_events" || !data.markersOnly) return original(action, data);
+      if (!data?.markersOnly) return original(action, data);
+      if (action !== (p.token ? "viewer_events" : "events") || (p.token && data.token !== p.token))
+        throw new Error("Invalid marker session");
       const start = Date.parse(data.start);
       if (!data.page.offset) return Promise.resolve({result:[{time:new Date(start+1000).toISOString(),
         type:"peopleDetection"}], nextPage:{id:"fixture",offset:100}});
@@ -854,6 +1026,81 @@ async function capture(page, name, project) {
   }
 }
 
+for (const access of [false, true]) test((access ? "Akuvox " : "") + "event playback opens directly and reuses authorised buffered video", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  const actions = [];
+  let play;
+  const stamp = new Date(Date.now() - 300000).toISOString();
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/hik_assistant/explorer/image/synthetic-event", route =>
+    route.fulfill({path:path.join(__dirname, "generated/scene.jpg"), contentType:"image/jpeg"}));
+  await page.route("**/api/hik_assistant/stream/play.m3u8", async route => {
+    await held;
+    await route.continue();
+  });
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (["play","recordings","watch_seek"].includes(body.action)) actions.push(body.action);
+    if (access && body.action === "access_frame") {
+      return route.fulfill({json:{image:require("node:fs").readFileSync(path.join(__dirname, "generated/scene.jpg"), "base64")}});
+    }
+    if (body.action === "viewer_events") {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.result = [{...data.result[0],time:stamp, ...(access
+        ? {accessEventId:"gate-1", deviceName:"Gate", actor:"Alex Example"}
+        : {image:{previewToken:"synthetic-event"}})}];
+      return route.fulfill({json:data});
+    }
+    if (body.action !== "play") return route.continue();
+    const response = await route.fetch();
+    play = body;
+    return route.fulfill({json:{...await response.json(), playbackStart:access ? body.start : body.eventTime, offset:access ? 1 : 0}});
+  });
+  await panel.getByRole("button", {name:"View North entrance live"}).click();
+  const event = panel.locator(".viewer-event").first().getByRole("button").first();
+  const thumbnail = panel.locator(".viewer-event img").first();
+  await expect.poll(async () => event.evaluate(el => {
+    el.scrollIntoView({block:"center"});
+    return el.isConnected;
+  })).toBe(true);
+  await expect.poll(() => thumbnail.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+  if (access) {
+    await expect(event).toContainText("Alex Example");
+    if (process.env.CAPTURE_ACTOR === "1") await panel.locator(".viewer-event").first().screenshot({
+      path:path.join("docs/ui/screenshots", "actor-" + info.project.name + ".png")
+    });
+  }
+  if (access) await thumbnail.click();
+  else await event.click();
+  try {
+    await expect(panel.locator(".stage .badge")).toContainText("Opening recording");
+    expect(actions[0]).toBe("play");
+    expect(Date.parse(play.eventTime) - Date.parse(play.start)).toBe(1000);
+    await expect(panel.locator(".stage canvas.stage-preview")).toBeVisible();
+    await panel.locator(".stage").evaluate(el => el.scrollIntoView({block:"center"}));
+    await capture(page, access ? "access-start" : "event-start", info.project.name);
+  } finally { release(); }
+  await expect(panel.locator(".stage .badge")).toHaveText("Playback");
+  await expect(panel.locator(".stage canvas.stage-preview")).toHaveCount(0);
+  await expect.poll(() => panel.evaluate(p => p.token && !p.timelinePanel.hidden)).toBe(true);
+  await panel.evaluate(async p => {
+    const original = p.api.bind(p);
+    p.api = (action, data, ...rest) => {
+      if (data?.markersOnly && (action !== "viewer_events" || data.token !== p.token))
+        return Promise.reject(new Error("Missing playback session"));
+      return original(action, data, ...rest);
+    };
+    try { await p.loadTimeline(); } finally { p.api = original; }
+  });
+  await expect(panel.getByText("Timeline events unavailable.", {exact:true})).toHaveCount(0);
+  await event.click();
+  await expect.poll(() => actions.filter(a => a === "watch_seek").length).toBe(1);
+  expect(actions.filter(a => a === "play")).toHaveLength(1);
+});
+
 test("personal groups preserve recorder identity and two-camera views", async ({page},info) => {
   await configureFixture(page);
   await page.route("**/api/hik_assistant/explorer",async route => {
@@ -1038,6 +1285,178 @@ test("time range download and local gallery retention", async ({page},info) => {
   await expect(dialog.locator("article")).toHaveCount(1);
 });
 
+test("PTZ joystick sends bounded moves, recentres and keeps presets", async ({page}, info) => {
+  await openPanel(page);
+  await page.emulateMedia({colorScheme:"dark"});
+  const moves = [];
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const body = route.request().postDataJSON();
+    if (body.action === "ptz_status") return route.fulfill({json:{supported:true,presets:[{id:3,name:"Entrance"}]}});
+    if (["ptz","ptz_preset"].includes(body.action)) {
+      moves.push(body.direction === "joystick" ? [body.pan,body.tilt] : body.direction || body.preset);
+      return route.fulfill({json:{ok:true}});
+    }
+    return route.continue();
+  });
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  await expect.poll(() => panel.locator(".stage video").evaluate(v => v.currentTime)).toBeGreaterThan(0);
+  await panel.locator(".toolbar").getByRole("button",{name:"PTZ",exact:true}).click();
+  const pad = panel.locator(".ptz-pad");
+  await expect.poll(async () => panel.evaluate(p => p.ptzPanel.getBoundingClientRect().bottom <=
+    p.shadowRoot.querySelector(".bottom-nav").getBoundingClientRect().top + 1)).toBe(true);
+  const box = await pad.boundingBox();
+  const x = box.x+box.width/2, y = box.y+box.height/2;
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, dx=0, dy=0) => cdp.send("Input.dispatchTouchEvent",{
+    type,touchPoints:type === "touchEnd" || type === "touchCancel" ? [] : [{x:x+dx,y:y+dy}]
+  });
+  await touch("touchStart");
+  await touch("touchMove",3,1);
+  expect(moves).toHaveLength(0);
+  await touch("touchMove",45,0);
+  await expect.poll(() => moves[0]?.[0]).toBeGreaterThan(0);
+  expect(moves[0][1]).toBe(0);
+  await touch("touchMove",15,15);
+  await expect.poll(() => moves.at(-1)?.[1]).toBeLessThan(0);
+  expect(moves.at(-1)[0]).toBeGreaterThan(0);
+  expect(moves.at(-1)[0]).toBeLessThan(moves[0][0]);
+  if (process.env.CAPTURE_PTZ === "1")
+    await panel.locator(".ptz-panel").screenshot({path:"docs/ui/screenshots/joystick-"+info.project.name+".png"});
+  await touch("touchMove",0,-48);
+  await expect.poll(() => moves.at(-1)?.[1]).toBeGreaterThan(0);
+  expect(moves.at(-1)[0]).toBe(0);
+  await touch("touchEnd");
+  await expect(pad).not.toHaveClass(/dragging/);
+  await page.waitForTimeout(520);
+  expect(moves.at(-1)).toEqual([0,0]);
+  const count = moves.length;
+  await touch("touchStart");
+  await touch("touchMove",-42,0);
+  await touch("touchCancel");
+  await page.waitForTimeout(550);
+  expect(moves[count][0]).toBeLessThan(0);
+  expect(moves.at(-1)).toEqual([0,0]);
+  await cdp.detach();
+  await pad.press("ArrowDown");
+  await expect.poll(() => moves.some(v => v[0] === 0 && v[1] < 0)).toBe(true);
+  await page.waitForTimeout(480);
+  await panel.getByRole("button",{name:"Go to preset"}).click();
+  await expect.poll(() => moves.at(-1)).toBe(3);
+  await panel.locator(".toolbar").getByRole("button",{name:"Playback",exact:true}).click();
+  await expect(pad).toBeHidden();
+});
+
+async function panZoomed(page, surface) {
+  const session = await page.context().newCDPSession(page);
+  const box = await surface.boundingBox();
+  const media = surface.locator("video").first();
+  const before = await media.boundingBox();
+  try {
+    for (const [type,x,y] of [["touchStart",.45,.65],["touchMove",.52,.59],["touchMove",.62,.5]]) {
+      await session.send("Input.dispatchTouchEvent",{type,touchPoints:[{x:box.x+box.width*x,y:box.y+box.height*y}]});
+    }
+    await session.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+    await expect.poll(async () => (await media.boundingBox()).x-before.x).toBeGreaterThan(box.width*.12);
+    expect((await media.boundingBox()).y-before.y).toBeLessThan(-box.height*.1);
+  } finally { await session.detach(); }
+}
+
+test("recording starts from authenticated parts and falls back on incompatible media", async ({page}, info) => {
+  await openPanel(page);
+  const bytes = require("node:fs").readFileSync(path.join(__dirname,"generated/parts.mp4"));
+  const split = bytes.indexOf("moof") - 4;
+  expect(split).toBeGreaterThan(0);
+  const panel = page.locator("hik-assistant-panel");
+  const root = "/api/hik_assistant/stream/recorded/";
+  let fallback = 0, authenticated = false, supported = true;
+  await page.route("**"+root+"**",async route => {
+    const name = new URL(route.request().url()).pathname.slice(root.length);
+    if (name === "init.mp4") return route.fulfill({body:bytes.subarray(0,split),
+      headers:{"Content-Type":supported ? 'video/mp4; codecs="avc1.42c01e"' : "video/mp4",
+        Link:'<segment/0.0.m4s>; rel="next"'}});
+    if (name === "segment/0.0.m4s") {
+      authenticated = !!(await route.request().headerValue("authorization"));
+      return route.fulfill({body:bytes.subarray(split),headers:{Link:'<0.1.m4s>; rel="next"'}});
+    }
+    if (name === "segment/0.1.m4s") return;
+    if (name === "master_playlist.m3u8") {
+      fallback++;
+      const playlist = await route.fetch({url:new URL("/api/hik_assistant/stream/play.m3u8",page.url()).href});
+      return route.fulfill({response:playlist,body:(await playlist.text()).replaceAll("segment","../segment")});
+    }
+    return route.abort();
+  });
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  const play = token => panel.evaluate((p,token) => p.watch({token,earlyParts:true,offset:.3,
+    playbackStart:new Date(Date.now()-60000).toISOString(),
+    url:"/api/hik_assistant/stream/recorded/master_playlist.m3u8"},"playback"),token);
+  await play("first");
+  await expect.poll(()=>panel.evaluate(p=>p.playbackBufferToken==="first" && p.video.currentTime>.5)).toBe(true);
+  expect(authenticated).toBe(true);
+  expect(fallback).toBe(0);
+  if (process.env.CAPTURE_EARLY) await panel.locator(".stage").screenshot({path:"docs/ui/screenshots/early-"+info.project.name+".png"});
+  supported = false;
+  await play("second");
+  await expect.poll(()=>panel.evaluate(p=>p.playbackBufferToken==="second" && p.video.currentTime>.5)).toBe(true);
+  expect(fallback).toBe(1);
+  await panel.evaluate(p=>p.endWatch());
+});
+
+async function pinchVideo(page, surface, from, to) {
+  const session = await page.context().newCDPSession(page);
+  const box = await surface.boundingBox();
+  const fingers = radius => [-1,1].map((sign,id) => ({
+    id:id+1, x:box.x+box.width*(0.4+sign*radius), y:box.y+box.height*0.55
+  }));
+  try {
+    await session.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:fingers(from)});
+    // Deliver the gesture over several rendered frames, like physical touch input.
+    for (let step = 1; step <= 4; step++) {
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+      await session.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:fingers(from+(to-from)*step/4)});
+    }
+    await session.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+  } finally { await session.detach(); }
+}
+
+test("direct pinch keeps video playing and restores camera swiping", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  const stage = panel.locator(".stage");
+  await expect.poll(() => stage.locator("video").evaluate(v => v.currentTime)).toBeGreaterThan(0);
+  await stage.scrollIntoViewIfNeeded();
+  const token = await panel.evaluate(p => p.token);
+  await pinchVideo(page, stage, .1, .2);
+  await expect(stage.locator(".media-state")).toContainText("2×");
+  expect(await stage.evaluate(el => parseFloat(el.style.getPropertyValue("--zx"))/el.clientWidth)).toBeCloseTo(-.4,1);
+  if (process.env.CAPTURE_UI === "1") await stage.screenshot({path:"docs/ui/screenshots/pinch-"+info.project.name+".png"});
+  const session = await page.context().newCDPSession(page);
+  const box = await stage.boundingBox();
+  const drag = async () => {
+    for (const [type,offset] of [["touchStart",.7],["touchMove",.4],["touchEnd",0]])
+      await session.send("Input.dispatchTouchEvent",{type,touchPoints:offset ? [{x:box.x+box.width*offset,y:box.y+box.height*.6}] : []});
+  };
+  await drag();
+  expect(await stage.evaluate(el => parseFloat(el.style.getPropertyValue("--zx"))/el.clientWidth)).toBeCloseTo(-.7,1);
+  await panZoomed(page,stage);
+  if (process.env.CAPTURE_PAN === "1") await stage.screenshot({path:"docs/ui/screenshots/pan-"+info.project.name+".png"});
+  await pinchVideo(page,stage,.25,.1);
+  await expect(stage).not.toHaveClass(/zooming/);
+  await panel.evaluate(p => p.enterImmersive(p.viewer, false));
+  await pinchVideo(page,stage,.08,.2);
+  await expect(stage.locator(".media-state")).toContainText("2.5×");
+  await panZoomed(page,stage);
+  await pinchVideo(page,stage,.25,.06);
+  await expect(stage).not.toHaveClass(/zooming/);
+  await panel.evaluate(p => p.exitImmersive());
+  expect(await panel.evaluate(p => p.token)).toBe(token);
+  await drag();
+  await expect.poll(() => panel.evaluate(p => p.channel.value)).not.toBe("1");
+  await session.detach();
+});
+
 test("video zoom, silent local recording and grid divisions", async ({page}, info) => {
   await openPanel(page);
   const panel = page.locator("hik-assistant-panel");
@@ -1107,6 +1526,8 @@ test("notification filters isolate playback cameras and query the selected day",
       return route.fulfill({response, json:data});
     }
     if (request.action === "events") {
+      expect(request.channel).not.toBe(1);
+      if (route.request().headers()["x-hik-prefetch"]) return route.continue();
       queries.push(request);
       if (request.channel === 2) {
         const response = await route.fetch();
@@ -1299,7 +1720,7 @@ test("onsite policy saves proxy exclusions", async ({page}, info) => {
   expect(saved.local_networks).toEqual(["192.168.1.0/24"]);
 });
 
-test("bottom navigation stays visible and resolves the user's default dashboard", async ({page}, info) => {
+test("bottom navigation stays visible and opens Overview in viewing mode", async ({page}, info) => {
   await openPanel(page);
   await capture(page, "ha-bottom-nav", info.project.name);
   const nav = page.getByRole("navigation", {name:"Hik Assistant navigation"});
@@ -1309,19 +1730,13 @@ test("bottom navigation stays visible and resolves the user's default dashboard"
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   const after = await nav.boundingBox();
   expect(Math.abs(after.y - bounds.y)).toBeLessThanOrEqual(2);
-  await expect(nav.getByRole("button", {name:"Edit dashboard"})).toBeVisible();
-  const paths = await page.locator("hik-assistant-panel").evaluate(panel => {
-    const original = panel._hass;
-    panel._hass = {...original, user:{...original.user, is_admin:true},
-      userData:{default_panel:"my-dashboard"}, systemData:{default_panel:"other"},
-      panels:{"my-dashboard":{component_name:"lovelace"}, other:{component_name:"lovelace"}, home:{}}};
-    const user = panel.defaultDashboardPath();
-    panel._hass.userData = {};
-    const system = panel.defaultDashboardPath();
-    panel._hass = original;
-    return {user, system};
-  });
-  expect(paths).toEqual({user:"/my-dashboard?edit=1", system:"/other?edit=1"});
+  await expect(nav.getByRole("button")).toHaveText(["Cameras","Smart Search","Settings","Home"]);
+  const overview = await page.locator("hik-assistant-panel").evaluate(panel =>
+    panel._hass.panels.lovelace ? "/lovelace" : "/home");
+  await nav.getByRole("button",{name:"Home",exact:true}).click();
+  await expect(page.locator("hik-assistant-panel")).toBeHidden();
+  await expect.poll(() => new URL(page.url()).pathname.split("/")[1]).toBe(overview.slice(1));
+  expect(new URL(page.url()).searchParams.has("edit")).toBe(false);
 });
 
 test("camera workspace and navigation", async ({page}, info) => {
@@ -1613,6 +2028,61 @@ test("timeline stays centered while dragging in either direction", async ({page}
   await center();
 });
 
+test("dashboard card display options preserve simultaneous live streams", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  await panel.evaluate(async p => {
+    await import("/hik-assistant-static/camera-card.js");
+    const host = document.createElement("section");
+    host.id = "card-check";
+    host.style.cssText = "position:fixed;inset:0;z-index:999;background:var(--primary-background-color);padding:16px;overflow:auto";
+    const pair = document.createElement("div");
+    pair.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:8px;max-width:720px;margin:auto";
+    host.append(pair);
+    document.body.append(host);
+    for (const channel of [1,2]) {
+      const card = document.createElement("hik-assistant-camera");
+      card.hass = p._hass;
+      card.setConfig({entry:"recorder",channel,name:"Test recorder · Camera "+channel});
+      pair.append(card);
+    }
+    const card = pair.firstElementChild;
+    const editor = card.constructor.getConfigElement();
+    editor.style.cssText = "display:block;max-width:480px;margin:16px auto";
+    editor.setConfig(card.config);
+    editor.hass = p._hass;
+    editor.addEventListener("config-changed",e => card.setConfig(e.detail.config));
+    host.append(editor);
+  });
+  const host = page.locator("#card-check");
+  const cards = host.locator("hik-assistant-camera");
+  await expect.poll(() => cards.evaluateAll(cs=>cs.filter(c=>c.video.currentTime>0).length),{timeout:20000}).toBe(2);
+  await cards.first().evaluate(c=>{ c.originalPlayer = c.hls; });
+  await expect.poll(() => cards.evaluateAll(cs => cs.every(c =>
+    c.hasPlayed && !c.video.hidden && typeof c.cancelVideoGesture === "function"))).toBe(true);
+  const frame = cards.first().locator(".frame");
+  await frame.click({trial:true});
+  await pinchVideo(page, frame, .1, .23);
+  await expect(frame).toHaveClass(/zoomed/);
+  await panZoomed(page,frame);
+  await expect(cards.last().locator(".frame")).not.toHaveClass(/zoomed/);
+  await pinchVideo(page, frame, .25, .08);
+  await expect(frame).not.toHaveClass(/zoomed/);
+  await host.getByLabel("Card title").fill("Front door");
+  await host.getByLabel("Card title").press("Tab");
+  await expect(cards.first().locator(".caption")).toHaveText("Front door");
+  await host.getByLabel("Show HLS delay estimate").uncheck();
+  await expect(cards.first().locator(".transport")).toHaveText("● HLS");
+  await host.getByLabel("Show title").uncheck();
+  await host.getByLabel("Show stream badge").uncheck();
+  await expect(cards.first().locator(".caption")).toBeHidden();
+  await expect(cards.first().locator(".transport")).toBeHidden();
+  await expect(cards.first().getByRole("button")).toHaveAccessibleName("Open live view for Front door");
+  await expect(cards.last().locator(".caption")).toBeVisible();
+  expect(await cards.first().evaluate(c=>!!c.hls && c.originalPlayer===c.hls && !c.video.paused)).toBe(true);
+  await capture(page, "card-display", info.project.name);
+});
+
 test("multi-camera layout and selection", async ({page}, info) => {
   await openPanel(page);
   await page.getByRole("button",{name:"Live grid"}).click();
@@ -1620,6 +2090,15 @@ test("multi-camera layout and selection", async ({page}, info) => {
   await expect.poll(() => page.locator(".live-grid hik-assistant-camera").evaluateAll(
     cards => cards.filter(c => c.shadowRoot?.querySelector("video")?.readyState > 1).length
   ), {timeout:30000}).toBeGreaterThanOrEqual(2);
+  const tiles = page.locator(".live-grid hik-assistant-camera");
+  const frame = tiles.nth(1).locator(".frame");
+  await frame.scrollIntoViewIfNeeded();
+  await pinchVideo(page, frame, .1, .2);
+  await expect(frame).toHaveClass(/zoomed/);
+  await panZoomed(page,frame);
+  await expect(tiles.first().locator(".frame")).not.toHaveClass(/zoomed/);
+  await frame.click();
+  await expect(frame).not.toHaveClass(/zoomed/);
   await page.locator(".live-grid hik-assistant-camera").evaluateAll(cards => {
     cards.forEach(card => { card.retainedPlayerTest = true; });
   });
@@ -1689,10 +2168,23 @@ test("AcuSeek applies recorder input limits", async ({page}) => {
   await page.goto("/hik-assistant");
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
-  await expect(page.getByText(/Up to 2 per search/)).toBeVisible();
+  await expect(page.getByText("All 4 cameras selected · 2 batches")).toBeVisible();
   await expect(page.getByLabel("AcuSeek description")).toHaveAttribute("maxlength", "40");
-  await page.getByRole("button", {name:"Select all cameras"}).click();
-  await expect(page.getByText("2 cameras selected · Up to 2 per search")).toBeVisible();
+  const batches = [];
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const body = route.request().postDataJSON();
+    if (body.action === "seek") {
+      batches.push(body.channels);
+      return route.fulfill({json:{token:"batch"}});
+    }
+    if (body.action === "search_poll") return route.fulfill({json:{status:"complete",
+      result:{matchResults:[{channelID:batches.at(-1)[0],time:"2026-01-01T12:00:00Z"}]}}});
+    return route.continue();
+  });
+  await page.getByLabel("AcuSeek description").fill("vehicle");
+  await page.getByRole("button",{name:"Search by description"}).click();
+  await expect(page.locator(".cards article")).toHaveCount(2);
+  expect(batches).toEqual([[1,2],[3,4]]);
 });
 
 test("AcuSeek offers recorder languages and reloads localized examples", async ({page}) => {
@@ -1730,17 +2222,27 @@ test("intelligent camera selection respects search permissions", async ({page}) 
     cameras[1].permissions = ["acusearch"];
   });
   await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
+  await page.getByText("Filter cameras",{exact:true}).click();
   const picker = page.getByLabel("Intelligent search cameras");
   await expect(picker.locator("option")).toHaveCount(3);
   await expect(picker.locator("option").filter({hasText:"Courtyard"})).toHaveCount(0);
-  await page.getByRole("button", {name:"Select all cameras"}).click();
-  await expect(page.getByText("3 cameras selected · Up to 32 per search")).toBeVisible();
+  await expect(page.getByText("All 3 cameras selected")).toBeVisible();
   await page.getByRole("button", {name:"Clear selection"}).click();
-  await expect(page.getByText("0 cameras selected · Up to 32 per search")).toBeVisible();
+  await expect(page.getByText("0 of 3 cameras selected")).toBeVisible();
+  await page.getByRole("button", {name:"Select all cameras"}).click();
+  await expect(picker).toHaveValues(["1","3","4"]);
   await page.getByRole("button", {name:"AcuSearch", exact:true}).click();
   await expect(picker.locator("option").filter({hasText:"North entrance"})).toHaveCount(0);
-  await page.getByRole("button", {name:"Select all cameras"}).click();
-  await expect(page.getByText("3 cameras selected · Up to 32 per search")).toBeVisible();
+  await expect(picker).toHaveValues(["2","3","4"]);
+  const channels = await page.locator("hik-assistant-panel").evaluate(async p => {
+    let searched;
+    p.backgroundSearch = async (_,extra) => { searched = extra.channels; return {result:{}}; };
+    p.imageToken = "synthetic";
+    await p.search("search");
+    return searched;
+  });
+  expect(channels).toEqual([2,3,4]);
+  await expect(page.getByText("All 3 cameras selected")).toBeVisible();
 });
 
 test("intelligent search explains truncated results", async ({page}, info) => {
@@ -1772,6 +2274,8 @@ test("ANPR explains when only channel history is available", async ({page}) => {
       return route.fulfill({json:{result:[], nextPage:null, warning:"Recorder index unavailable. Showing channel history only."}});
     return route.continue();
   });
+  await page.getByText("Filter cameras",{exact:true}).click();
+  await page.getByLabel("ANPR cameras").selectOption("1");
   await page.getByRole("button", {name:"Search plates", exact:true}).click();
   await expect(page.getByRole("status").filter({hasText:"Showing channel history only"})).toBeVisible();
   await expect(page.getByText("No plates found in this period.")).toHaveCount(0);
@@ -1878,4 +2382,280 @@ test("capture original interface", async ({page}, info) => {
   test.skip(process.env.CAPTURE_BASELINE !== "1", "Optional baseline capture");
   await openPanel(page, true);
   await capture(page, "ha-before", info.project.name);
+});
+
+
+test("continuous live opens fragmented video and falls back once on disconnect", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  const bytes = require("node:fs").readFileSync(path.join(__dirname,"generated/parts.mp4"));
+  await panel.evaluate(async (p, encoded) => {
+    const api = p.api.bind(p), hass = p._hass;
+    p.pipeAttempts = [];
+    p.pipeMoves = [];
+    p.api = async (action, data, signal) => {
+      if (action === "ptz") { p.pipeMoves.push([data.token,data.pan,data.tilt]); return {}; }
+      if (action === "native_live") throw Error("No WebRTC");
+      if (action === "live") {
+        p.pipeAttempts.push(data.continuous);
+        if (data.continuous) return {token:"pipe",quality:"sub",continuous:true,
+          url:"/api/hik_assistant/stream/pipe/master_playlist.m3u8"};
+      }
+      return api(action, data, signal);
+    };
+    const original = hass.fetchWithAuth.bind(hass);
+    hass.fetchWithAuth = (url, options) => {
+      if (url !== "/api/hik_assistant/stream/pipe/live.mp4") return original(url, options);
+      p.pipeSignal = options.signal;
+      const data = Uint8Array.from(atob(encoded), c=>c.charCodeAt(0));
+      return Promise.resolve(new Response(new ReadableStream({start(controller) {
+        p.pipeController = controller;
+        for (let i=0; i<data.length; i+=8192) controller.enqueue(data.slice(i,i+8192));
+      }}), {headers:{"X-Hik-Join-Bytes":String(data.length),"Content-Type":'video/mp4; codecs="avc1.42c01e"'}}));
+    };
+    p.selectCamera(p.tiles[0].entry,p.tiles[0].channel);
+    await p.liveView();
+  }, bytes.toString("base64"));
+  await expect.poll(()=>panel.evaluate(p=>p.video.currentTime>.1 && p.token==="pipe")).toBe(true);
+  await expect.poll(()=>panel.evaluate(p=>p.video.buffered.end(0)-p.video.currentTime)).toBeLessThan(.5);
+  await panel.locator(".toolbar").getByRole("button",{name:"PTZ",exact:true}).click();
+  const pad = panel.locator(".ptz-pad");
+  await pad.press("ArrowRight");
+  const moves = await panel.evaluate(p=>p.pipeMoves);
+  expect(moves[0]).toEqual(["pipe",expect.any(Number),0]);
+  expect(moves[0][1]).toBeGreaterThan(0);
+  expect(moves.at(-1)).toEqual(["pipe",0,0]);
+  if (process.env.CAPTURE_PIPE) await panel.locator(".stage").screenshot({path:"docs/ui/screenshots/pipe-"+info.project.name+".png"});
+  await panel.evaluate(p=>p.pipeController.close());
+  await expect.poll(()=>panel.evaluate(p=>p.pipeAttempts)).toEqual([true,false]);
+  await expect.poll(()=>panel.evaluate(p=>p.pipeSignal.aborted && p.token==="synthetic-live" && p.video.currentTime>.1)).toBe(true);
+  await panel.evaluate(p=>p.endWatch());
+});
+
+test("restricted cameras skip native live and recordings use authenticated continuous MP4", async ({page}) => {
+  await configureFixture(page);
+  let native = 0, direct = false, auth = false;
+  await page.route("**/api/hik_assistant/explorer", async route => {
+    const body = route.request().postDataJSON();
+    if (body.action === "devices") {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.devices[0].panelOnly = true;
+      return route.fulfill({response,json:data});
+    }
+    if (body.action === "native_live") native++;
+    if (body.action === "play") {
+      direct = body.continuous;
+      return route.fulfill({json:{url:"/api/hik_assistant/stream/direct/master_playlist.m3u8",
+        token:"direct",continuous:true,playbackStart:body.eventTime}});
+    }
+    return route.continue();
+  });
+  await page.route("**/api/hik_assistant/stream/direct/live.mp4",async route=>{
+    auth = !!(await route.request().headerValue("authorization"));
+    await route.fulfill({body:require("node:fs").readFileSync(path.join(__dirname,"generated/parts.mp4")),
+      headers:{"Content-Type":'video/mp4; codecs="avc1.42c01e"'}});
+  });
+  await page.goto("/hik-assistant");
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByRole("button",{name:"View North entrance live"}).click();
+  await expect.poll(()=>panel.evaluate(p=>p.video.currentTime)).toBeGreaterThan(0);
+  expect(native).toBe(0);
+  await panel.locator(".viewer-event button").first().click();
+  await expect.poll(()=>panel.evaluate(p=>p.playbackBufferToken==="direct" && p.video.currentTime>0)).toBe(true);
+  expect(direct).toBe(true);
+  expect(auth).toBe(true);
+});
+
+test("visible camera grid prepares SD, priority HD and event recording indexes", async ({page}) => {
+  await configureFixture(page);
+  const feeds = [], recording = [];
+  await page.route("**/api/hik_assistant/explorer",async route=>{
+    const body = route.request().postDataJSON();
+    if (body.action==="devices") {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.devices[0].sharedVideo = true;
+      data.devices[0].cameras[0].name = "Test PTZ";
+      return route.fulfill({response,json:data});
+    }
+    if (body.action==="prepare_live") {
+      feeds.push([body.channel,body.quality]);
+      return route.fulfill({json:{prepared:true}});
+    }
+    if (body.action==="events" && body.channel===1) {
+      return route.fulfill({json:{result:[{time:new Date().toISOString(),accessEventId:"test",type:"access"}]}});
+    }
+    if (body.action==="recordings") recording.push(body.channel);
+    return route.continue();
+  });
+  await page.goto("/hik-assistant");
+  await expect.poll(()=>feeds).toEqual(expect.arrayContaining([[1,"main"],[1,"sub"]]));
+  await expect.poll(()=>recording).toContain(1);
+  expect(feeds.length).toBeLessThanOrEqual(7);
+  expect(feeds.filter(([,q])=>q==="main")).toEqual([[1,"main"]]);
+  expect(new Set(feeds.map(row=>row.join("/"))).size).toBe(feeds.length);
+});
+
+test("visible camera grid staggers seven SD feeds and cancels pending work", async ({page}) => {
+  await configureFixture(page);
+  await page.goto("/hik-assistant");
+  const panel = page.locator("hik-assistant-panel");
+  await expect(panel.locator(".camera-tile").first()).toBeVisible();
+  await panel.evaluate(p=>{
+    p.stopEventWarmup();
+    const first = p.tiles[0];
+    p.tiles = Array.from({length:9},(_,i)=>({...first,shared:true,nearViewport:true,channel:i+1}));
+    p.sampleFeeds = [];
+    p.prepareFeed = (_,ch,quality)=>p.sampleFeeds.push([ch,quality,performance.now()]);
+    p.scheduleVideoWarmup();
+  });
+  await expect.poll(()=>panel.evaluate(p=>p.sampleFeeds.length)).toBe(7);
+  const rows = await panel.evaluate(p=>p.sampleFeeds);
+  expect(rows.map(([ch,q])=>[ch,q])).toEqual(Array.from({length:7},(_,i)=>[i+1,"sub"]));
+  expect(rows[6][2]-rows[0][2]).toBeGreaterThan(1100);
+  await panel.evaluate(p=>{
+    p.stopEventWarmup();
+    p.sampleFeeds = [];
+    p.scheduleVideoWarmup();
+    p.grid.hidden = true;
+  });
+  await page.waitForTimeout(500);
+  expect(await panel.evaluate(p=>p.sampleFeeds.length)).toBe(0);
+});
+
+test("Fast HD is opt-in and hands the prepared video to the viewer without reopening it", async ({page}) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByRole("button",{name:"Settings",exact:true}).click();
+  const enabled = panel.getByRole("checkbox",{name:/Fast HD on this device/});
+  await expect(enabled).not.toBeChecked();
+  await enabled.check();
+  await page.reload();
+  await expect(panel.locator(".camera-tile").first()).toBeVisible();
+  const bytes = require("node:fs").readFileSync(path.join(__dirname,"generated/parts.mp4"));
+  await panel.evaluate(async (p,encoded)=>{
+    const api=p.api.bind(p), hass=p._hass, original=hass.fetchWithAuth.bind(hass);
+    p.fastRequests=[];
+    p.ended=[];
+    p.api=async(action,data,signal)=>{
+      if(action==="native_live") throw Error("No WebRTC");
+      if(action==="live"){
+        const token=data.quality;
+        p.fastRequests.push(token);
+        return {token,quality:token,continuous:true,hasSub:true,url:"/api/hik_assistant/stream/"+token+"/master_playlist.m3u8"};
+      }
+      if(action==="watch_end"){ p.ended.push(data.token); return {}; }
+      if(action==="heartbeat")return {};
+      return api(action,data,signal);
+    };
+    hass.fetchWithAuth=(url,opts)=>{
+      if(!String(url).endsWith("/live.mp4"))return original(url,opts);
+      const data=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+      return Promise.resolve(new Response(new ReadableStream({start(c){c.enqueue(data);}}),
+        {headers:{"X-Hik-Join-Bytes":String(data.length),"Content-Type":'video/mp4; codecs="avc1.42c01e"'}}));
+    };
+    p.selectCamera(p.tiles[0].entry,p.tiles[0].channel);
+    await p.liveView();
+  },bytes.toString("base64"));
+  await panel.evaluate(async p=>{
+    const start=performance.now();
+    while(performance.now()-start<4000){
+      const item=p.standby;
+      if(item?.last && !item.video.seeking && item.video.readyState>=2){
+        p.expectedHd=item.video;
+        p.qualityButton.click();
+        return;
+      }
+      await new Promise(r=>setTimeout(r,10));
+    }
+    throw Error("HD did not become ready");
+  });
+  await expect.poll(()=>panel.evaluate(p=>[p.video===p.expectedHd,p.token,p.fastRequests,p.ended])).toEqual(
+    [true,"main",["sub","main"],["sub"]]);
+  await panel.evaluate(p=>p.endWatch());
+  await expect.poll(()=>panel.evaluate(p=>p.ended)).toEqual(["sub","main"]);
+});
+
+
+test("Fast HD cancels pending and hidden sessions and rejects stale video", async ({page}) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  const outcome=await panel.evaluate(async p=>{
+    p.fastHd.checked=true;
+    p.liveQuality="sub";
+    p.token="sd";
+    p.qualityButton.disabled=false;
+    const ended=[];
+    let release;
+    const pending=new Promise(resolve=>{release=resolve;});
+    const stream={token:"pending",continuous:true,quality:"main"};
+    const api=p.api.bind(p);
+    p.api=async(action,data,...rest)=>{
+      if(action==="live")return pending;
+      if(action==="watch_end"){ended.push(data.token);return {};}
+      return api(action,data,...rest);
+    };
+    let paused=false;
+    Object.defineProperty(p.video,"paused",{configurable:true,get:()=>paused});
+    const opening=p.prepareFastHd("sd");
+    paused=true;
+    p.video.dispatchEvent(new Event("pause"));
+    release(stream);
+    await opening;
+    paused=false;
+    let destroyed=0;
+    p.liveMedia={playParts:()=>({destroy(){destroyed++;}})};
+    stream.token="hidden";
+    await p.prepareFastHd("sd");
+    p.standby.last=performance.now()-1000;
+    const stale=!!p.takeFastHd();
+    Object.defineProperty(document,"hidden",{configurable:true,value:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+    delete document.hidden;
+    delete p.video.paused;
+    p.token=null;
+    return {ended,destroyed,stale,active:!!p.standby};
+  });
+  expect(outcome).toEqual({ended:["pending","hidden"],destroyed:1,stale:false,active:false});
+});
+
+test("settings keep onsite and remote permissions independent and guard invalid edits", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  await panel.evaluate(p => {
+    const api = p.api.bind(p);
+    const call = p._hass.callWS.bind(p._hass);
+    p._hass.callWS = (msg,...args) => msg.type === "config/auth/list"
+      ? Promise.resolve([{id:"tester",name:"Test operator",is_active:true,group_ids:[]}]) : call(msg,...args);
+    p.api = async (action,body,...args) => {
+      if (action === "settings") return {policy:{users:{},audit_limit:5000},cameras:[{key:"rec:1",name:"North entrance"}],recorders:[]};
+      if (action === "save_policy") { p.savedPolicy = body.policy; return {}; }
+      return api(action,body,...args);
+    };
+  });
+  await panel.getByRole("button",{name:"Settings",exact:true}).click();
+  await panel.getByLabel("Jump to settings section").selectOption({label:"Activity history"});
+  await expect(panel.getByRole("heading",{name:"Activity history"})).toBeFocused();
+  await panel.getByRole("button",{name:"Load settings and activity"}).click();
+  await panel.getByLabel("Home Assistant user").selectOption("tester");
+  await panel.locator(".policy-fields").getByRole("combobox",{name:"Camera",exact:true}).selectOption("rec:1");
+  const permissions = ["live","playback","talk","ptz","anpr","mark","plate_list","acusearch","acuseek"];
+  for (const name of ["Onsite","Remote"]) {
+    const boxes = panel.getByRole("group",{name,exact:true}).getByRole("checkbox");
+    await expect(boxes).toHaveCount(permissions.length);
+    for (const box of await boxes.all()) await box.check();
+  }
+  await panel.getByRole("group",{name:"Remote"}).getByLabel("Live view").uncheck();
+  expect(await panel.locator(".policy-fields").evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  if (process.env.CAPTURE_POLICY) await panel.locator(".policy-fields").screenshot({path:path.join("test-results", "policy-"+info.project.name+".png")});
+  await panel.getByText("Advanced policy editor").click();
+  const editor = panel.getByLabel("Access policy JSON");
+  const original = await editor.inputValue();
+  const save = panel.getByRole("button",{name:"Save access policy"});
+  await editor.fill("{");
+  await expect(save).toBeDisabled();
+  await editor.fill(original);
+  await save.click();
+  await expect.poll(() => panel.evaluate(p => p.savedPolicy?.users.tester["rec:1"])).toEqual({local:permissions,remote:permissions.slice(1)});
 });

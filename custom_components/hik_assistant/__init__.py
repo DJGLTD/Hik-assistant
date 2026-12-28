@@ -32,6 +32,7 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 PLATFORMS = [
     Platform.BINARY_SENSOR,
+    Platform.EVENT,
     Platform.CAMERA,
     Platform.SENSOR,
     Platform.SWITCH,
@@ -131,6 +132,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) ->
     if get_first_instance_unique_id(hass) == entry.unique_id:
         hass.http.register_view(EventNotificationsView(hass))
 
+    from .discovery import schedule_discovery
+    schedule_discovery(hass, entry)
     refresh_disabled_entities_in_registry(hass, device)
 
     return True

@@ -318,3 +318,80 @@ async def test_nvr_and_cam_notification_alert(
     assert sensor_cam_2.state == STATE_OFF
     assert sensor_cam_3.state == STATE_ON
     assert sensor_nvr_1.state == STATE_ON
+
+
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+@pytest.mark.parametrize(("raw", "kind"), [
+    ("fielddetection", "intrusion_detection"), ("intrusionDetection", "intrusion_detection"),
+    ("linedetection", "line_crossing"), ("lineCrossingDetection", "line_crossing"),
+])
+async def test_camera_detections(hass, init_integration, raw, kind):
+    """Real notification parsing, channel isolation and repeated detections."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    view = EventNotificationsView(hass)
+    request = mock_event_notification("nvr_2_fielddetection")
+    xml = (await request.read()).decode().replace("fielddetection", raw)
+    request.read = AsyncMock(return_value=xml.encode())
+    before = {s.entity_id: s.state for s in hass.states.async_all("event")}
+    for _ in range(2):
+        await asyncio.sleep(0.005)
+        assert (await view.post(request)).status == HTTPStatus.OK
+        await hass.async_block_till_done()
+        changed = [s for s in hass.states.async_all("event") if before[s.entity_id] != s.state]
+        assert len(changed) == 1
+        state = changed[0]
+        assert state.attributes["channel_id"] == 2
+        assert state.attributes["event_type"] == kind
+        assert "snapshot" not in state.attributes
+        before[state.entity_id] = state.state
+
+
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+async def test_alert_feed_and_push(hass, init_integration, monkeypatch):
+    """Split XML interleaved with binary data, then duplicate by push."""
+    import asyncio
+    from contextlib import asynccontextmanager
+    from custom_components.hik_assistant.alert_feed import listen
+
+    device = init_integration.runtime_data
+    request = mock_event_notification("nvr_2_fielddetection")
+    xml = await request.read()
+    xml = xml[xml.index(b"<EventNotificationAlert"):]
+    ready = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def chunks():
+        yield b"multipart" + bytes(200000) + xml[:12]
+        yield xml[12:] + bytes(500)
+        ready.set()
+        await asyncio.Event().wait()
+
+    @asynccontextmanager
+    async def stream(method, url, **kwargs):
+        assert method == "GET" and url.endswith("/ISAPI/Event/notification/alertStream")
+        assert kwargs["auth"] is device._auth_method and not kwargs["follow_redirects"]
+        try:
+            yield MagicMock(status_code=200, aiter_bytes=chunks)
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(device._session, "stream", stream)
+    task = asyncio.create_task(listen(hass, device))
+    try:
+        await asyncio.wait_for(ready.wait(), 2)
+        await hass.async_block_till_done()
+        assert device.feed_connected
+        events = [s for s in hass.states.async_all("event") if s.attributes.get("event_type")]
+        assert len(events) == 1
+        assert events[0].attributes["event_type"] == "intrusion_detection"
+        await asyncio.sleep(.01)
+        await EventNotificationsView(hass).post(request)
+        await hass.async_block_till_done()
+        assert hass.states.get(events[0].entity_id).state == events[0].state
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert closed.is_set() and not device.feed_connected

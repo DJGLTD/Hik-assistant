@@ -19,7 +19,7 @@ test("WebRTC recovery requires sustained poor receiver statistics", async () => 
   player.videoElement = {paused:false};
   let frames = 0, recovered = 0;
   const pc = {getStats:async () => new Map([["video", {type:"inbound-rtp", kind:"video",
-    framesDecoded:++frames, jitterBufferEmittedCount:frames * 10, jitterBufferDelay:frames * 20}]])};
+    framesDecoded:++frames, jitterBufferEmittedCount:frames * 10, jitterBufferDelay:frames * 7}]])};
   player.recover = () => recovered++;
   await player.checkStats(pc, 1);
   await player.checkStats(pc, 1);

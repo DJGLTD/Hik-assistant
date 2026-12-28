@@ -66,6 +66,7 @@ def mock_endpoint(endpoint, file=None, status_code=200):
 
 def mock_device_endpoints(model, device_url=TEST_HOST):
     """Mock all ISAPI requests used for device initialization."""
+    respx.get(f"{device_url}/ISAPI/Event/notification/alertStream").respond(status_code=404)
 
     f = open(f"tests/fixtures/devices/{model}.json", "r")
     diagnostics = json.load(f)

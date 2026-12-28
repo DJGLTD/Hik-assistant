@@ -53,9 +53,14 @@ class HikAssistantCameraCard extends HTMLElement {
         button { display:block; width:100%; padding:0; border:0; background:#171717;
           color:white; cursor:pointer; text-align:left; font:inherit }
         button:focus-visible { outline:2px solid var(--primary-color); outline-offset:-2px }
-        .frame { position:relative; aspect-ratio:16/9; display:grid; place-items:center; background:#18212a }
+        .frame { touch-action:pan-y; overflow:hidden; position:relative; aspect-ratio:16/9; display:grid; place-items:center; background:#18212a }
         img,video { width:100%; height:100%; position:absolute; inset:0; object-fit:cover }
         ha-camera-stream, hik-assistant-realtime { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
+        .frame.zoomed { touch-action:none; cursor:grab; user-select:none; -webkit-user-select:none }
+        .frame.zoomed:active { cursor:grabbing }
+        .frame.zoomed > :is(img,video) { pointer-events:none }
+        .frame.zoomed > :is(img,video,ha-camera-stream,hik-assistant-realtime) {
+          transform-origin:0 0; transform:translate(var(--zx),var(--zy)) scale(var(--zoom)) }
         .transport { position:absolute; top:8px; left:8px; z-index:2; background:#111c;
           color:white; border-radius:12px; padding:3px 8px; font-size:11px; pointer-events:none }
         [hidden] { display:none !important }
@@ -80,7 +85,28 @@ class HikAssistantCameraCard extends HTMLElement {
     this.message = this.shadowRoot.querySelector(".message");
     this.transport = this.shadowRoot.querySelector(".transport");
     this.caption = this.shadowRoot.querySelector(".caption");
+    const frame = this.shadowRoot.querySelector(".frame");
+    let scale = 1, x = 0, y = 0;
+    this.resetCardZoom = () => {
+      scale = 1;
+      x = y = 0;
+      frame.classList.remove("zoomed");
+      this.cancelVideoGesture?.();
+    };
+    import("/hik-assistant-static/video-touch.js?v=334").then(({bindVideoTouch}) => {
+      this.cancelVideoGesture = bindVideoTouch(frame, () => scale > 1, (factor, cx, cy, dx, dy) => {
+        const next = Math.min(8, Math.max(1, scale * factor));
+        x = Math.min(0, Math.max(frame.clientWidth*(1-next), cx+(x-cx)*next/scale+dx));
+        y = Math.min(0, Math.max(frame.clientHeight*(1-next), cy+(y-cy)*next/scale+dy));
+        scale = next;
+        frame.style.setProperty("--zoom", scale);
+        frame.style.setProperty("--zx", x+"px");
+        frame.style.setProperty("--zy", y+"px");
+        frame.classList.toggle("zoomed", scale > 1);
+      }, () => { if (scale <= 1.01) this.resetCardZoom(); });
+    }).catch(() => {});
     this.button.onclick = () => {
+      if (scale > 1) { this.resetCardZoom(); return; }
       if (!this.camera) return;
       if (this.onOpen) { this.onOpen(this.camera); return; }
       const query = new URLSearchParams({view:"live", entry:this.camera.entry, channel:this.camera.channel});
@@ -93,7 +119,16 @@ class HikAssistantCameraCard extends HTMLElement {
   setConfig(config) {
     if (config.entity && !config.entity.startsWith("camera."))
       throw new Error("Select a Hik Assistant camera entity.");
+    const previous = this.config;
     this.config = config;
+    this.caption.hidden = config.show_title === false;
+    if (previous && this.camera && ["entry","channel","entity","quality","mode"].every(key => previous[key] === config[key])) {
+      this.caption.textContent = config.name || this.camera.name;
+      this.button.setAttribute("aria-label", "Open live view for " + this.caption.textContent);
+      this.transport.hidden = !this.hasPlayed || config.show_status === false;
+      if (this.hls) this.showHlsStatus(this.hls.latency);
+      return;
+    }
     this.clearPreview();
     this.caption.textContent = config.name || "Hik Assistant camera";
     if (!config.entity && !config.entry) this.message.textContent = "Select a camera in card settings";
@@ -138,6 +173,7 @@ class HikAssistantCameraCard extends HTMLElement {
     this.clearPreview();
   }
   clearPreview() {
+    this.resetCardZoom?.();
     this.stopLive();
     this.camera = null;
     this.button.disabled = true;
@@ -162,11 +198,11 @@ class HikAssistantCameraCard extends HTMLElement {
         const device = available.devices.find(item => item.id === camera.entry);
         const selected = device?.cameras.find(item => item.id === camera.channel);
         if (!selected?.permissions.includes("live")) throw new Error();
-        camera.name = config.name || selected.name;
+        camera.name = selected.name;
       }
       if (generation !== this.generation || !this.isConnected) return;
       this.camera = camera;
-      this.caption.textContent = config.name || camera.name;
+      this.caption.textContent = this.config.name || camera.name;
       this.button.disabled = false;
       this.button.setAttribute("aria-label", "Open live view for " + this.caption.textContent);
       if (config.mode !== "preview") {
@@ -185,7 +221,7 @@ class HikAssistantCameraCard extends HTMLElement {
       this.message.hidden = true;
       this.camera = camera;
       this.button.disabled = false;
-      this.caption.textContent = config.name || camera.name;
+      this.caption.textContent = this.config.name || camera.name;
       this.button.setAttribute("aria-label", "Open live view for " + this.caption.textContent);
     } catch (_) {
       if (generation !== this.generation) return;
@@ -208,6 +244,7 @@ class HikAssistantCameraCard extends HTMLElement {
     clearInterval(this.progressTimer);
     clearTimeout(this.liveRetry);
     this.progress = null;
+    this.lastCatchUp = 0;
     this.hasPlayed = false;
     if (this.transport) this.transport.hidden = true;
     clearTimeout(this.nativeTimeout);
@@ -218,7 +255,7 @@ class HikAssistantCameraCard extends HTMLElement {
     }
     if (this.hls) { this.hls.destroy(); this.hls = null; }
     if (this.video) {
-      this.video.onplaying = this.video.onpause = null;
+      this.video.onplaying = this.video.onpause = this.video.onwaiting = null;
       this.video.pause();
       this.video.removeAttribute("src");
       this.video.load();
@@ -229,6 +266,11 @@ class HikAssistantCameraCard extends HTMLElement {
       this.token = null;
       this.request("watch_end", {token}).catch(() => {});
     }
+  }
+  showHlsStatus(latency) {
+    if (!this.transport) return;
+    this.transport.textContent = "● HLS" + (this.config?.show_delay !== false && Number.isFinite(latency)
+      ? " · ~" + Math.max(0, latency.toFixed(2)) + "s behind stream edge" : "");
   }
   checkLiveProgress(token, camera) {
     if (this.token !== token || !this.visible || !this.isConnected) return;
@@ -242,16 +284,17 @@ class HikAssistantCameraCard extends HTMLElement {
       const target = this.hls.targetLatency;
       const sync = this.hls.liveSyncPosition;
       if (Number.isFinite(latency) && Number.isFinite(target) && Number.isFinite(sync) &&
-          latency > Math.max(15, target * 2 + 3) && sync > video.currentTime + 2) {
+          latency > Math.max(6, target + 3) && sync > video.currentTime + 2 &&
+          Date.now() - (this.lastCatchUp || 0) >= 10000) {
         for (let i = 0; i < (video.seekable?.length || 0); i++) {
           if (sync >= video.seekable.start(i) && sync < video.seekable.end(i)) {
             video.currentTime = sync;
+            this.lastCatchUp = Date.now();
             break;
           }
         }
       }
-      if (this.transport && Number.isFinite(latency))
-        this.transport.textContent = "● HLS · ~" + Math.round(latency) + "s behind stream edge";
+      this.showHlsStatus(this.liveMedia?.liveDelay(this.hls, video) ?? latency);
     }
     const time = video.currentTime;
     const quality = video.getVideoPlaybackQuality?.();
@@ -331,7 +374,7 @@ class HikAssistantCameraCard extends HTMLElement {
           this.hasPlayed = true;
           if (this.transport) {
             this.transport.textContent = "● WebRTC" + (this.streamQuality ? " · " + (this.streamQuality === "sub" ? "SD" : "HD") : "");
-            this.transport.hidden = false;
+            this.transport.hidden = this.config?.show_status === false;
           }
           clearTimeout(this.nativeTimeout);
           this.message.hidden = true;
@@ -350,7 +393,7 @@ class HikAssistantCameraCard extends HTMLElement {
           fallback();
         }
       });
-      this.nativeTimeout = setTimeout(fallback, 20000);
+      this.nativeTimeout = setTimeout(fallback, 2500);
       this.shadowRoot.querySelector(".frame").append(player);
       if (realtime) player.start(this._hass, session.entity_id);
       return true;
@@ -371,7 +414,7 @@ class HikAssistantCameraCard extends HTMLElement {
       if (!forceHls && await this.startNative(camera, request)) return;
       if (this.liveRequest !== request || !this.visible) return;
       const stream = await this.request("live", {entry:camera.entry, channel:camera.channel,
-        compatible:"auto", quality:this.config?.quality || "auto", lowLatency:true, purpose:"Dashboard live view"});
+        compatible:"auto", quality:this.config?.quality || "auto", lowLatency:true, earlyParts:true, purpose:"Dashboard live view"});
       token = stream.token;
       this.streamQuality = stream.quality;
       if (this.liveRequest !== request || !this.isConnected || !this.visible) {
@@ -379,10 +422,8 @@ class HikAssistantCameraCard extends HTMLElement {
         return;
       }
       this.token = token;
-      if (!window.Hls) {
-        const {loadHls} = await import("/hik-assistant-static/media-loader.js");
-        await loadHls();
-      }
+      this.liveMedia ??= await import("/hik-assistant-static/media-loader.js");
+      await this.liveMedia.loadHls();
       if (this.liveRequest !== request || !this.visible) return;
       if (!window.Hls?.isSupported()) throw new Error("HLS unavailable");
       const fail = () => {
@@ -393,34 +434,9 @@ class HikAssistantCameraCard extends HTMLElement {
         this.showFallbackPreview(camera);
         if (this.isConnected && this.visible) this.liveRetry = setTimeout(() => this.startLive(camera), 15000);
       };
-      this.hls = new window.Hls({
-        lowLatencyMode: true,
-        maxLiveSyncPlaybackRate: 1.05,
-        liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 4,
-        maxBufferLength: 12,
-        maxMaxBufferLength: 20,
-        backBufferLength: 10,
-        manifestLoadPolicy: {default: {...window.Hls.DefaultConfig.manifestLoadPolicy.default,
-          maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
-        playlistLoadPolicy: {default: {...window.Hls.DefaultConfig.playlistLoadPolicy.default,
-          maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
-        xhrSetup: async (xhr, target) => {
-        const dest = new URL(target, location.href);
-        if (dest.origin !== location.origin || !dest.pathname.startsWith("/api/hik_assistant/stream/"))
-          throw new Error("Unexpected stream URL");
-        const auth = this._hass.auth;
-        if (auth.expired) await auth.refreshAccessToken();
-        if (!xhr.readyState) xhr.open("GET", target, true);
-        xhr.setRequestHeader("Authorization", "Bearer " + auth.accessToken);
-      }});
-      this.hls.on(window.Hls.Events.LEVEL_LOADED, (_, data) => {
-        if (data.details.live && !data.details.partTarget) this.hls.targetLatency = 2 * data.details.targetduration;
-      });
-      this.hls.on(window.Hls.Events.ERROR, (_, data) => { if (data.fatal) fail(); });
-      this.hls.on(window.Hls.Events.MANIFEST_PARSED, () => this.video.play().catch(() => {}));
       this.video.onplaying = () => {
         this.hasPlayed = true;
-        if (this.transport) { this.transport.textContent = "● HLS"; this.transport.hidden = false; }
+        if (this.transport) { this.transport.textContent = "● HLS"; this.transport.hidden = this.config?.show_status === false; }
         clearTimeout(this.liveRetry);
         this.message.hidden = true;
         this.video.hidden = false;
@@ -431,10 +447,41 @@ class HikAssistantCameraCard extends HTMLElement {
         this.request("heartbeat", {token, playing:!this.video.paused}).catch(fail);
       }, 10000);
       this.video.hidden = false;
-      this.hls.loadSource(stream.url);
-      this.hls.attachMedia(this.video);
-      this.video.play().catch(() => {});
-      this.liveRetry = setTimeout(() => { if (this.video.paused || !this.video.videoWidth) fail(); }, 120000);
+      const playlist = () => {
+        if (this.token !== token) return;
+        this.hls?.destroy();
+        this.hls = new window.Hls({
+          lowLatencyMode: true,
+          maxLiveSyncPlaybackRate: 1.1,
+          // A segment count can mean very different delays on two recorders.
+          liveSyncDuration: 2,
+          maxBufferLength: 12,
+          maxMaxBufferLength: 20,
+          backBufferLength: 10,
+          manifestLoadPolicy: {default: {...window.Hls.DefaultConfig.manifestLoadPolicy.default,
+            maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
+          playlistLoadPolicy: {default: {...window.Hls.DefaultConfig.playlistLoadPolicy.default,
+            maxTimeToFirstByteMs:120000, maxLoadTimeMs:120000}},
+          xhrSetup: async (xhr, target) => {
+          const dest = new URL(target, location.href);
+          if (dest.origin !== location.origin || !dest.pathname.startsWith("/api/hik_assistant/stream/"))
+            throw new Error("Unexpected stream URL");
+          const auth = this._hass.auth;
+          if (auth.expired) await auth.refreshAccessToken();
+          if (!xhr.readyState) xhr.open("GET", target, true);
+          xhr.setRequestHeader("Authorization", "Bearer " + auth.accessToken);
+        }});
+        this.liveMedia.followLiveEdge(this.hls, this.video);
+        this.hls.on(window.Hls.Events.ERROR, (_, data) => { if (data.fatal) fail(); });
+        this.hls.on(window.Hls.Events.MANIFEST_PARSED, () => this.video.play().catch(() => {}));
+        this.hls.loadSource(stream.url);
+        this.hls.attachMedia(this.video);
+        this.video.play().catch(() => {});
+      };
+      if (stream.earlyParts && (window.MediaSource || window.ManagedMediaSource) && this.liveMedia.playParts) {
+        this.hls = this.liveMedia.playParts(this._hass, this.video, stream.url, 0, playlist, true);
+      } else playlist();
+      this.liveRetry = setTimeout(() => { if (this.video.paused || !this.video.videoWidth) fail(); }, 12000);
     } catch (_) {
       if (this.liveRequest !== request) return;
       this.stopLive();
@@ -462,6 +509,13 @@ class HikAssistantCameraCard extends HTMLElement {
   getCardSize() { return 3; }
 }
 class HikAssistantCameraEditor extends HTMLElement {
+  update(changes) {
+    this.config = {...this.config, ...changes};
+    this.dispatchEvent(new CustomEvent("config-changed", {
+      detail:{config:this.config}, bubbles:true, composed:true
+    }));
+    this.render();
+  }
   setConfig(config) { this.config = config; this.render(); }
   set hass(hass) {
     this._hass = hass;
@@ -487,14 +541,13 @@ class HikAssistantCameraEditor extends HTMLElement {
     if (!this.select) {
       this.select = document.createElement("select");
       this.select.setAttribute("aria-label", "Hik Assistant camera");
-      this.select.style.cssText = "width:100%;padding:12px;color:var(--primary-text-color);background:var(--card-background-color)";
+      this.select.style.cssText = "box-sizing:border-box;width:100%;min-height:44px;padding:10px 12px;margin:4px 0;" +
+        "font:inherit;color:var(--primary-text-color);background:var(--card-background-color);" +
+        "border:1px solid var(--divider-color,#8886);border-radius:8px";
       this.select.addEventListener("change", () => {
         const selected = this.options?.find(o => o.key === this.select.value);
         if (!selected) return;
-        this.dispatchEvent(new CustomEvent("config-changed", {
-          detail:{config:{...this.config, entity:undefined, entry:selected.entry,
-            channel:selected.channel, name:selected.name}}, bubbles:true, composed:true
-        }));
+        this.update({entity:undefined, entry:selected.entry, channel:selected.channel, name:""});
       });
       this.append(this.select);
       this.mode = document.createElement("select");
@@ -503,9 +556,7 @@ class HikAssistantCameraEditor extends HTMLElement {
       this.mode.add(new Option("Live video", "live"));
       this.mode.add(new Option("Hourly preview", "preview"));
       this.mode.addEventListener("change", () => {
-        this.dispatchEvent(new CustomEvent("config-changed", {
-          detail:{config:{...this.config, mode:this.mode.value}}, bubbles:true, composed:true
-        }));
+        this.update({mode:this.mode.value});
       });
       this.append(this.mode);
       this.quality = document.createElement("select");
@@ -514,12 +565,45 @@ class HikAssistantCameraEditor extends HTMLElement {
       this.quality.add(new Option("SD · Sub stream", "sub"));
       this.quality.add(new Option("HD · Main stream", "main"));
       this.quality.addEventListener("change", () => {
-        this.dispatchEvent(new CustomEvent("config-changed", {
-          detail:{config:{...this.config, quality:this.quality.value}}, bubbles:true, composed:true
-        }));
+        this.update({quality:this.quality.value});
       });
       this.append(this.quality);
+      const heading = document.createElement("strong");
+      heading.textContent = "Appearance";
+      heading.style.cssText = "display:block;margin:16px 0 4px;color:var(--primary-text-color)";
+      this.append(heading);
+      const field = (title, type) => {
+        const label = document.createElement("label");
+        label.style.cssText = "display:flex;align-items:center;gap:10px;min-height:44px;color:var(--primary-text-color)";
+        const input = document.createElement("input");
+        input.type = type;
+        input.style.cssText = "width:20px;height:20px;accent-color:var(--primary-color)";
+        label.append(input, title);
+        this.append(label);
+        return input;
+      };
+      this.showTitle = field("Show title", "checkbox");
+      this.showTitle.onchange = () => this.update({show_title:this.showTitle.checked});
+      this.customName = field("Card title", "text");
+      this.customName.parentElement.style.flexDirection = "row-reverse";
+      this.customName.style.cssText = this.select.style.cssText + ";flex:1;min-width:0";
+      this.customName.placeholder = "Use camera name";
+      this.customName.onchange = () => this.update({name:this.customName.value.trim()});
+      this.showStatus = field("Show stream badge", "checkbox");
+      this.showStatus.onchange = () => this.update({show_status:this.showStatus.checked});
+      this.showDelay = field("Show HLS delay estimate", "checkbox");
+      this.showDelay.onchange = () => this.update({show_delay:this.showDelay.checked});
     }
+    this.showTitle.checked = this.config.show_title !== false;
+    this.customName.disabled = !this.showTitle.checked;
+    if (document.activeElement !== this.customName) this.customName.value = this.config.name || "";
+    this.showStatus.checked = this.config.show_status !== false;
+    this.showStatus.disabled = this.config.mode === "preview";
+    this.showDelay.checked = this.config.show_delay !== false;
+    this.showDelay.disabled = !this.showStatus.checked || this.showStatus.disabled;
+    for (const input of [this.customName,this.showStatus,this.showDelay])
+      input.parentElement.style.opacity = input.disabled ? "0.55" : "1";
+    this.quality.disabled = this.showStatus.disabled;
     this.mode.value = this.config.mode === "preview" ? "preview" : "live";
     this.quality.value = this.config.quality === "main" ? "main" : "sub";
     if (!this.devices) return;

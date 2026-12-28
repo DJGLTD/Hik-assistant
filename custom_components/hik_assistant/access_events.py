@@ -37,6 +37,34 @@ def event_outcome(raw):
     return call if call in ("dialed", "received", "missed", "forwarded") else "unknown"
 
 
+def event_actor(raw):
+    """Accept display names only, never infer an operator from another event."""
+    fields = ("LinkedUserName", "linked_user_name", "linkedUserName", "_user_name",
+              "HomeAssistantUserName", "home_assistant_user_name", "ha_user_name",
+              "TriggeredBy", "triggered_by", "UserName", "user_name", "userName")
+    if raw.get("_category") == "access":
+        fields += ("Name", "User")
+    if not any(raw.get(field) for field in fields):
+        return None
+    private = {str(value).strip().casefold() for key, value in raw.items()
+               if str(key).replace("_", "").casefold() in {
+                   "pin", "password", "passcode", "credential", "cardno", "cardnumber",
+                   "digits", "userid", "code", "dtmf", "callnumber", "callno", "sipnumber",
+               } and value}
+    for field in fields:
+        value = raw.get(field)
+        if not isinstance(value, str):
+            continue
+        name = " ".join(value.split())
+        if (not name or len(name) > 96 or name.casefold() in private
+                or name.casefold() in {"none", "unknown", "null", "n/a", "anonymous"}
+                or not all(ch.isalpha() or ch in " .-'’" for ch in name)
+                or not any(ch.isalpha() for ch in name)):
+            continue
+        return name
+    return None
+
+
 def normalize_event(raw):
     """Project only the fields needed for CCTV, excluding credentials and raw logs."""
     if not isinstance(raw, dict):
@@ -50,7 +78,9 @@ def normalize_event(raw):
     key, device = raw.get("_key"), raw.get("_device_id")
     if not key or not device:
         return None
+    actor = event_actor(raw)
     return {
+        **({"actor": actor} if actor else {}),
         "id": hashlib.sha256(str(key).encode()).hexdigest(),
         "device": str(device)[:128],
         "device_name": str(raw.get("_device") or device)[:128],
@@ -106,7 +136,8 @@ def linked_events(events, links, entry, channel):
 
 def access_signature(events):
     """Return an order-independent revision for a set of linked events."""
-    return hashlib.sha256(",".join(sorted({event["id"] for event in events})).encode()).hexdigest()
+    rows = {(event["id"], event.get("actor") or "") for event in events}
+    return hashlib.sha256(repr(sorted(rows)).encode()).hexdigest()
 
 
 def access_event_types(events):

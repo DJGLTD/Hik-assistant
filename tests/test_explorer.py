@@ -1850,6 +1850,52 @@ async def test_live_snapshots_are_fresh_and_shared(monkeypatch):
     assert fetch.await_count == 2
 
 
+async def test_joystick_stop_expiry_stale_requests_and_session_ownership():
+    device = SimpleNamespace(request=AsyncMock(return_value="<ok/>"))
+    user = SimpleNamespace(id="viewer")
+    lock = asyncio.Lock()
+    session = {"user": user, "entry": "nvr", "channel": 1, "kind": "live"}
+    ex = SimpleNamespace(active={"live": session}, audit=Mock(), ptz_drives={},
+                         hass=SimpleNamespace(async_create_task=asyncio.create_task))
+
+    async def send(seq, pan, tilt, begin=False, viewer=user):
+        await explorer.drive_ptz(ex, device, "nvr", 1, viewer, {
+            "token": "live", "sequence": seq, "pan": pan, "tilt": tilt, "begin": begin}, lock)
+
+    with pytest.raises(explorer.web.HTTPForbidden):
+        await send(1, 5, 12, True, SimpleNamespace(id="another"))
+    with pytest.raises(ValueError):
+        await send(1, 41, 0, True)
+    await send(1, 5, 12, True)
+    await asyncio.sleep(0)
+    await send(2, 5, 12)
+    assert device.request.await_count == 1
+    assert "<pan>5</pan>" in device.request.call_args.kwargs["data"]
+    assert "<tilt>12</tilt>" in device.request.call_args.kwargs["data"]
+    await send(3, -35, 0)
+    await asyncio.sleep(0)
+    assert "<pan>-35</pan>" in device.request.call_args.kwargs["data"]
+    await send(5, 0, 0)
+    assert "<pan>0</pan>" in device.request.call_args.kwargs["data"]
+    assert not lock.locked()
+    await send(4, 15, 0, True)
+    assert device.request.await_count == 3
+    await send(6, -15, 0, True)
+    task = ex.ptz_drives["nvr", 1].task
+    await asyncio.wait_for(asyncio.shield(task), 1)
+    assert "<pan>0</pan>" in device.request.call_args.kwargs["data"]
+    assert device.request.await_count == 5
+    with pytest.raises(explorer.web.HTTPConflict):
+        await send(7, 20, 0)
+
+    device.request.side_effect = [ValueError("failed move"), TimeoutError(), "<ok/>"]
+    await send(8, 15, 0, True)
+    await ex.ptz_drives["nvr", 1].task
+    assert device.request.await_count == 8
+    assert all("<pan>0</pan>" in call.kwargs["data"] for call in device.request.call_args_list[-2:])
+    assert not lock.locked()
+
+
 async def test_ptz_stops_after_failed_command():
     device = SimpleNamespace(request=AsyncMock(side_effect=[ValueError("failed"),
         '<ResponseStatus><statusCode>1</statusCode></ResponseStatus>']))
@@ -1884,6 +1930,42 @@ async def test_stream_proxy_rejects_other_users_and_revoked_networks():
         await view.get(Request({KEY_HASS_USER: SimpleNamespace(id="bob")}), "token", "master_playlist.m3u8")
     with pytest.raises(web.HTTPForbidden):
         await view.get(Request({KEY_HASS_USER: owner}), "token", "master_playlist.m3u8")
+
+
+async def test_early_recording_links_follow_parts_and_roll_over(monkeypatch):
+    from aiohttp import web
+    from homeassistant.components.http.const import KEY_HASS_USER
+    from homeassistant.components.stream import hls
+
+    owner = SimpleNamespace(id="alice", is_admin=True)
+    first = SimpleNamespace(sequence=0, init=b"init", parts=[1, 2], complete=True)
+    track = SimpleNamespace(sequences=[], recv=AsyncMock(), get_segments=lambda: [first],
+                            get_segment=lambda seq: first)
+    worker = SimpleNamespace(start=AsyncMock(), add_provider=lambda kind: track)
+    session = dict(user=owner, entry="rec", channel=1, kind="playback", worker=worker, early_parts=True)
+    view = explorer.ExplorerStreamView(SimpleNamespace(prune=lambda: None,
+        active={"token": session}, data={"policy": {}}))
+
+    class Request(dict):
+        remote = "192.0.2.1"
+
+    class Resource:
+        async def handle(self, *args):
+            return web.Response(body=b"synthetic")
+
+    monkeypatch.setattr(hls, "HlsInitView", Resource)
+    monkeypatch.setattr(hls, "HlsPartView", Resource)
+    monkeypatch.setattr(hls, "get_codec_string", lambda raw: "avc1.42c016")
+    request = Request({KEY_HASS_USER: owner})
+    init = await view.get(request, "token", "init.mp4")
+    track.recv.assert_awaited_once()
+    assert init.headers["Content-Type"] == 'video/mp4; codecs="avc1.42c016"'
+    assert init.headers["Link"] == '<segment/0.0.m4s>; rel="next"'
+    for part, following in [("0.0", "0.1"), ("0.1", "1.0")]:
+        response = await view.get(request, "token", f"segment/{part}.m4s")
+        assert response.headers["Link"] == f'<{following}.m4s>; rel="next"'
+    session["early_parts"] = False
+    assert "Link" not in (await view.get(request, "token", "init.mp4")).headers
 
 
 async def test_stream_proxy_serves_only_known_resources(monkeypatch):
@@ -2377,6 +2459,40 @@ async def test_plate_mark_records_uncertain_or_conflicting_writes(monkeypatch, e
     assert hass.bus.async_fire.call_count == (1 if status == 502 else 0)
 
 
+async def test_linked_actor_requires_camera_playback_permission():
+    import json
+    from custom_components.hik_assistant.access_events import normalize_event
+
+    event = normalize_event({"_key": "row", "_t": 1700000000, "_device_id": "gate",
+                             "UserName": "Alex Example", "PIN": "secret", "Type": "DTMF"})
+    device = SimpleNamespace(get_camera_by_id=lambda channel: SimpleNamespace(id=2))
+    config = SimpleNamespace(entry_id="nvr", domain="hik_assistant", runtime_data=device)
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda key: config))
+    permissions = ["live"]
+    policy = {"users": {"viewer": {"nvr:2": {"remote": permissions}}}}
+    history = Mock(return_value=[event])
+    ex = SimpleNamespace(hass=hass, data={"policy": policy, "access_links": []}, audit=Mock(),
+                         access_frames=SimpleNamespace(linked_history=history))
+
+    class Request(dict):
+        remote = "203.0.113.1"
+
+        async def json(self):
+            return {"action": "access_events", "entry": "nvr", "channel": 2,
+                    "start": "2023-11-14T22:00:00Z", "end": "2023-11-14T23:00:00Z"}
+
+    request = Request({explorer.KEY_HASS_USER: SimpleNamespace(id="viewer", is_admin=False)})
+    view = explorer.ExplorerView(ex)
+    with pytest.raises(explorer.web.HTTPForbidden):
+        await view.post(request)
+    history.assert_not_called()
+    permissions.append("playback")
+    response = await view.post(request)
+    assert json.loads(response.text)["result"][0]["actor"] == "Alex Example"
+    assert "secret" not in response.text
+    assert "Alex Example" not in str(ex.audit.call_args)
+
+
 async def test_native_live_requires_camera_permission_and_tracks_session(monkeypatch):
     camera = SimpleNamespace(id=2, streams=[SimpleNamespace(id=201)])
     device = SimpleNamespace(get_camera_by_id=lambda channel: camera,
@@ -2447,3 +2563,36 @@ def test_channel_permissions_match_individual_checks():
         for address in ("192.168.1.1", "192.168.1.2", "203.0.113.1", None):
             allowed = channel_permissions(policy, user, 1, is_local_peer(policy, address), "rec")
             assert allowed == {p for p in PERMISSIONS if permitted(policy, user, 1, p, address, "rec")}
+
+
+def test_shared_live_start_uses_only_recent_independent_frames():
+    key = SimpleNamespace(has_keyframe=True, duration=.15)
+    delta = SimpleNamespace(has_keyframe=False, duration=.15)
+    old = SimpleNamespace(stream_id=4, sequence=50, parts=[key])
+    new = SimpleNamespace(stream_id=4, sequence=51, parts=[delta, key, delta])
+    track = SimpleNamespace(get_segments=lambda: [old, new])
+    assert explorer.live_start(track) == (51, 1)
+    new.parts = [delta]
+    assert explorer.live_start(track) == (50, 0)
+    new.parts = [delta] * 25
+    assert explorer.live_start(track) is None
+    new.parts = [key]
+    new.stream_id = 5
+    assert explorer.live_start(track) is None
+    track.get_segments = lambda: [SimpleNamespace(stream_id=5, sequence=0, parts=[])]
+    assert explorer.live_start(track) == (0, 0)
+
+
+def test_live_batches_join_from_keyframe_and_bound_response():
+    from aiohttp import web
+
+    segment = SimpleNamespace(sequence=17, complete=True,
+                              parts=[SimpleNamespace(data=x) for x in (b"old", b"key", b"delta")])
+    response = web.Response(body=b"init")
+    assert explorer.append_live_parts(response, segment, 1) == (18, 0)
+    assert response.body == b"initkeydelta"
+    segment.complete = False
+    assert explorer.append_live_parts(response, segment, 3) == (17, 3)
+    segment.parts.append(SimpleNamespace(data=bytes(1024 * 1024)))
+    assert explorer.append_live_parts(response, segment, 3) == (17, 3)
+    assert response.body == b"initkeydelta"

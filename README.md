@@ -29,7 +29,7 @@ To roll back, stop Core and restore the full Home Assistant backup. The migratio
 
 ### Shared recorder settings
 
-A recorder normally has one surveillance alarm destination. Hik Assistant leaves an existing destination untouched and only manages an unused destination when explicitly enabled. Upstream can overwrite or clear that destination if its own management is enabled. Configure **only one integration** to manage it for a given recorder. Only the integration receiving those pushes gets real-time alarm notifications. Searches, playback and live viewing can still be used by both, subject to recorder support and available stream capacity.
+A recorder normally has one surveillance alarm destination. Hik Assistant leaves an existing destination untouched and only manages an unused destination when explicitly enabled. Upstream can overwrite or clear that destination if its own management is enabled. Configure **only one integration** to manage it for a given recorder. Only the integration receiving those pushes gets push notifications. Hik Assistant can also receive line crossing and intrusion events through its read-only alert stream. Searches, playback and live viewing can still be used by both, subject to recorder support and available stream capacity.
 
 To transfer alarm delivery to Hik Assistant, first disable destination management in the other integration. Clear the old destination in the recorder's settings, then enable alarm destination management in Hik Assistant's configuration and reload the entry. A Home Assistant repair warning appears if Hik Assistant finds an occupied destination.
 
@@ -74,6 +74,8 @@ When [AK Access Control](https://github.com/DJGLTD/AK_Access_ctrl) is configured
 
 Linked events appear in the camera's event history and as orange markers and a browsable list on its recording timeline. Select an event to review its recording. The integration attempts to save a recorded JPEG for new linked events after the NVR indexes them. Images appear in the list when available. Older events can be retrieved on demand while their recordings remain available. A missing recording, unsupported playback or unavailable FFmpeg can prevent image retrieval. The recorder may return a nearby keyframe.
 
+Viewers with camera playback permission can see the operator when Akuvox supplies a display name on that event. Paired names follow the linked event retention period. The integration skips numeric identifiers and credential values. It never infers an operator from a nearby call or another event. Existing rows can gain names while the source history is still available.
+
 New paired access events are checked every five seconds independently of background image backfill. AK call and non-key access signals also trigger an immediate history refresh, with short retries for events still being recorded. Other event types continue to use the periodic check. Slow recorder exports therefore do not delay forwarding new events to the presence notification workflow.
 
 Hik Assistant retains up to 5,000 paired event summaries for 30 days, including across Home Assistant restarts. Removing a link immediately hides its events from that camera. Recorded images have a separate bounded cache.
@@ -82,7 +84,7 @@ The bridge reads AK's retained Home Assistant event history and requires an AK v
 
 Recorded JPEGs are stored locally in Home Assistant, bounded to 100 images and 32 MiB of encoded data. Background capture checks every five seconds after a 15-second indexing delay and limits concurrent recorder requests. The live viewer checks for linked events every ten seconds and refreshes recorder events each minute. Removing a link stops future capture and hides its events. Previously captured images remain in the bounded cache until evicted.
 
-The sidebar opens a camera grid grouped by recorder. Tiles show authenticated JPEG previews refreshed hourly, with the capture time displayed. Select a tile for live video, rotation, fullscreen, snapshots, event review and the recording timeline. Cameras that report PTZ support expose directional, zoom and preset controls to users with the separate `ptz` permission. Each directional command sends a stop command after a short movement. PTZ requires the recorder account to have control rights.
+The sidebar opens a camera grid grouped by recorder. Tiles show authenticated JPEG previews refreshed hourly, with the capture time displayed. Select a tile for live video, rotation, fullscreen, snapshots, event review and the recording timeline. Cameras that report PTZ support expose directional, zoom and preset controls to users with the separate `ptz` permission. Pinch to zoom digitally, then drag the image with one finger or a mouse. To move the physical camera, drag the joystick or hold an arrow key. Drag farther for faster movement, including diagonals. Release requests a stop immediately. Home Assistant also requests a stop after 400 ms without renewals. An outstanding recorder request or connection fault can delay or prevent the physical stop. Live LL-HLS follows the stream edge whether or not PTZ is open. PTZ requires the recorder account to have control rights.
 
 If live video fails to start, the viewer retries with browser-compatible H.264. If video remains unavailable, the viewer reports the failure. Use Live view or Stream format to retry.
 
@@ -93,7 +95,15 @@ For a regular Home Assistant dashboard, add a **Hik Assistant Camera** card in t
 ```yaml
 type: custom:hik-assistant-camera
 entity: camera.your_hik_camera
+show_title: false
+show_status: false
 ```
+
+Under **Appearance**, switch off **Show title** to remove the entire footer or enter a custom title. Clear the title field to use the camera name alone. Switch off **Show stream badge** for unobstructed video, or disable just **Show HLS delay estimate** (`show_delay: false`). These options default to on. With restricted cameras, select the recorder and camera in the visual editor instead of supplying an entity ID.
+
+Spread two fingers on the live video to zoom up to 8× and drag to pan. Pinch back to 1× to resume camera swiping. Tap a zoomed dashboard or grid tile to reset it.
+
+The HLS estimate measures the player's distance from the latest stream data. It excludes any delay before the recorder delivers video. The panel and cards target 1.65 low-latency HLS parts with a 300 ms minimum, requesting approximately 133 ms parts on supported Hik Assistant live workers. The full segment window stays unchanged for long keyframe intervals. Longer parts, full segments and buffering can increase this delay. The cards play independently.
 
 Add `mode: preview` for an hourly still image. Live video is the default. Automatic quality prefers the enabled substream for smoother playback. HEVC sources are converted to H.264 for browser playback. Set `quality: main` to use the main stream. Each visible live card uses a stream.
 
@@ -101,9 +111,9 @@ The live card monitors playback time and decoded frame counts where the browser 
 
 The custom card is loaded automatically with the integration. It prefers Home Assistant's WebRTC player when go2rtc and the camera support it, then falls back to low-latency HLS. Native Home Assistant camera cards, device previews and the more-info player also use the camera integration. Select the camera entity in a Picture Entity card and set its camera view to Live for continuous video. H.265 streams are converted to H.264 for browser playback using Home Assistant's FFmpeg integration. The native stream tolerates recoverable HEVC startup errors and stops if video conversion fails.
 
-* Select a recorder and channel, then a time range of up to 24 hours. Select intelligent search cameras and use **AcuSeek status** or **AcuSearch status** to inspect the recorder's reported engines per camera. AcuSeek also reports its version, consent, advertised search limits and whether each selected camera appears in the recorder's text-search channel list when available. A reported version or channel listing does not establish that the search model is ready. An empty NVR engine list can indicate camera-side AI and does not establish whether search is supported.
-* **Event frames** lists indexed events for the selected camera. Select a frame, choose a target type and drag a rectangle to search for similar targets. This requires both playback and AcuSearch permission on the source camera, and Home Assistant's FFmpeg integration.
-* AcuSeek submits a text task and polls its status for up to five minutes. Select multiple permitted cameras for intelligent search. **Search similar** uses the recorder's asynchronous face, person or vehicle search task. The panel shows elapsed time and offers cancellation while searches run. The integration releases recorder tasks on completion, cancellation or expiry. Frames extracted from recordings use multipart image uploads. Availability depends on the recorder's search engines. Each selected camera requires the corresponding permission, which is checked again when results are retrieved.
+* Smart Search covers all authorised cameras on the selected recorder by default. Choose a time range of up to seven days and use **Filter cameras** to narrow the results. Use **AcuSeek status** or **AcuSearch status** to inspect the recorder's reported engines per camera. AcuSeek also reports its version, consent, advertised search limits and whether each selected camera appears in the recorder's text-search channel list when available. A reported version or channel listing does not establish that the search model is ready. An empty NVR engine list can indicate camera-side AI and does not establish whether search is supported.
+* **Find event images** lists indexed events for each selected camera with playback access. Select a frame, choose a target type and drag a rectangle to search for similar targets. This requires both playback and AcuSearch permission on the source camera, and Home Assistant's FFmpeg integration.
+* AcuSeek submits a text task and polls its status for up to five minutes. When a recorder limits the number of channels in one request, the panel searches in batches. **Search similar** uses the recorder's asynchronous face, person or vehicle search task. The panel shows elapsed time and offers cancellation while searches run. The integration releases recorder tasks on completion, cancellation or expiry. Frames extracted from recordings use multipart image uploads. Availability depends on the recorder's search engines. Each selected camera requires the corresponding permission, which is checked again when results are retrieved.
 * Set the minimum similarity for AcuSeek and AcuSearch. **AcuSeek status** also loads the languages advertised by the recorder. Choose **Load recorder examples** to use its localized example terms. The panel sends the recorder's example key for translated searches. Search result cards offer event playback and live view when the timestamp and permissions are available.
 
 Background searches retain a bounded set of completed results for polling. Completed searches no longer occupy running-search slots. Unloading a recorder cancels searches using it, including searches with a source image from that recorder, and waits for recorder task cleanup.
@@ -242,3 +252,58 @@ Install `requirements.test.txt` in a compatible Python environment and run `pyte
 For a browser-only panel preview, run `python -m http.server --bind 127.0.0.1 8765` from the repository root and open `http://127.0.0.1:8765/tests/panel_harness.html`. The harness uses synthetic data and does not connect to a recorder or Home Assistant.
 
 See [notification access](docs/notification-access.md) for push permission rules.
+
+
+### Line crossing and intrusion automations
+
+In Settings > Devices & services > Hik Assistant, open a camera and look for
+**Line crossing** and **Intrusion detection** in the event domain. These record
+the last alert received, even with the corresponding binary sensor disabled.
+The detection switches control recorder settings. Leave them alone when
+choosing an automation trigger.
+
+Select the event entity as a state trigger. For example, replace the example
+entity ID with the one shown on the camera. Exclude unavailable and missing
+states to avoid firing on startup or a reload.
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: event.driveway_line_crossing
+    not_from: ["unavailable", null]
+    not_to: ["unavailable", "unknown", null]
+```
+
+The event type is `line_crossing` or `intrusion_detection`. Attributes include
+`channel_id` plus region and target when supplied. Each active notification
+updates the timestamp. Repeated notifications can belong to one incident.
+An entity may remain unknown until its first alert. The recorder must support
+and enable the rule and deliver alerts. Check Notify Surveillance Center and
+the recorder login permissions if alerts are missing. The recorder diagnostic
+**Smart alert feed** shows whether the read-only alert stream has delivered XML
+(including heartbeats). It reconnects after temporary network failures. Reload
+the integration after correcting permissions. Alerts received via this stream
+only update event entities. Existing alarm pushes still drive the original
+event bus, snapshots and notifications. Matching feed and push occurrences
+are paired by camera, rule type, region and timestamp. This feature does not
+enable rules or move the alarm destination.
+
+
+### Automatic camera discovery
+
+Hik Assistant reads the NVR inventory on startup and checks again every 24
+hours while loaded. It adds new channels with stream profiles and their
+Home Assistant entities without restarting Core. It also retries channels
+that initially lacked profiles. Reopen the panel to refresh a camera list
+that was already open. Existing per-channel permissions and panel-only
+settings apply. A missing channel in one scan never deletes a camera.
+Replacing a camera in an occupied channel still requires an integration reload.
+
+### Single-camera live video
+
+When WebRTC is unavailable, supported browsers can read continuous fragmented
+MP4 through Home Assistant. The authenticated route uses one viewing session,
+checks the active user and camera permission during delivery and stops when
+the session ends or its heartbeat expires. H.264 video is copied and H.265
+is converted to H.264 at up to 1280 pixels wide. Audio, when present, is
+converted to AAC. Grids and additional viewers retain shared HLS fallback.

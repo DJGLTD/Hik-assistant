@@ -47,6 +47,10 @@ async def async_setup_entry(
     if device.capabilities.support_holiday_mode:
         entities.append(HolidaySwitch(secondary_coordinator))
 
+    from .discovery import listen_for_cameras
+    listen_for_cameras(hass, entry, async_add_entities, lambda cameras: (
+        EventSwitch(c.id, event, events_coordinator) for c in cameras for event in c.events_info
+    ))
     async_add_entities(entities)
 
 
