@@ -1,5 +1,16 @@
 # Hik Assist interface
 
+## Recorder-wide Smart Search – 3.5.2
+
+ANPR, AcuSeek and AcuSearch start with all permitted cameras on the selected
+recorder, regardless of the last live view. **Filter cameras** narrows a
+search. The separate live view and plate-list camera never defines the search.
+AcuSeek and AcuSearch run sequential batches within recorder and API limits.
+ANPR and indexed events run up to four channel requests at a time with
+per-camera paging and retry. Check the [desktop](../../tests/ui/visual/desktop/search.png)
+and [mobile](../../tests/ui/visual/mobile/search.png) fixture views. Recorder
+capacity and model availability require real equipment to verify.
+
 ## Bottom navigation – 3.5.1
 
 Home opens Home Assistant Overview in viewing mode for all users. The bar
@@ -355,7 +366,7 @@ Search activity includes the target type and similarity threshold. Image searche
 
 ## Indexed event browsing
 
-Smart Search offers indexed event browsing in AcuSeek mode when description search is unavailable. The event-type filter matches recorder event labels, such as motion or vehicle, for the first selected camera and date range. Browsing requires playback permission and supports subsequent result pages. Description search continues to use the recorder's AcuSeek model.
+Smart Search offers indexed event browsing in AcuSeek mode when description search is unavailable. The event-type filter matches recorder event labels, such as motion or vehicle, across the selected cameras and date range. Browsing requires playback permission and supports subsequent result pages. Description search continues to use the recorder's AcuSeek model.
 
 Synthetic interface renders are available for [desktop](screenshots/indexed-events-desktop.png) and [mobile](screenshots/indexed-events-mobile.png).
 
@@ -366,7 +377,7 @@ Plate-review updates are grouped by camera for 500 ms to reduce repeated request
 
 When a background event screenshot becomes available, the camera viewer refreshes its history. A retained image revision replaces a previously failed thumbnail row without rebuilding unchanged rows.
 
-When the recorder cannot load its AcuSeek model, the search result area offers indexed event browsing for the first selected camera if playback is permitted. Synthetic failure-state renders are available for [desktop](screenshots/acuseek-failure-desktop.png) and [mobile](screenshots/acuseek-failure-mobile.png).
+When the recorder cannot load its AcuSeek model, the search result area offers indexed event browsing across selected cameras with playback access. Synthetic failure-state renders are available for [desktop](screenshots/acuseek-failure-desktop.png) and [mobile](screenshots/acuseek-failure-mobile.png).
 
 Camera viewers without linked access-control events skip the ten-second access revision check. They refresh recorder history once per minute and still respond to incoming event alerts and returning to the app. Linked cameras retain the ten-second check. This reduces routine viewer requests from six revision checks and one history refresh per minute to one history refresh per minute on unlinked cameras, excluding incoming alerts.
 

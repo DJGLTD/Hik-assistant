@@ -445,6 +445,24 @@ class HikAssistantPanel extends HTMLElement {
       .timeline-legend { color:var(--hik-muted) }
       .timeline-tools input { width:auto }
       .panel-status:not(:empty) { padding:10px 13px; border:1px solid var(--hik-line); border-radius:10px; background:var(--hik-surface) }
+      .smart-search { container-type:inline-size }
+      .recorder-scope { display:grid; gap:8px 16px; grid-template-columns:repeat(2,minmax(0,1fr));
+        background:var(--hik-raised); border:1px solid var(--hik-line); padding:14px; margin:14px 0; border-radius:12px }
+      .recorder-scope label { display:flex; margin:0; gap:6px; min-width:0 }
+      .recorder-scope > label:last-child { grid-column:2; grid-row:1 }
+      .recorder-scope details { grid-column:1/-1 }
+      .recorder-scope select,.recorder-scope input,.search-camera-tools select { width:100%; min-height:44px; min-width:0; font-size:16px }
+      .recorder-scope select[multiple] { padding:6px; margin-bottom:8px }
+      .recorder-scope option { padding:6px }
+      .search-camera-tools label:has(input[type=checkbox]) { flex-direction:row; gap:6px; align-items:center }
+      @container (max-width:580px) {
+        .recorder-scope { grid-template-columns:minmax(0,1fr) }
+        .recorder-scope > label:last-child { grid-column:1; grid-row:auto }
+        .search-camera-tools label { display:flex; margin-right:0 }
+      }
+      .recorder-scope small { display:block; margin:6px 0 0; color:var(--hik-text); font-weight:600 }
+      .recorder-scope summary { cursor:pointer; padding:10px 0 }
+      .search-camera-tools { border-top:1px solid var(--hik-line); margin-top:16px; padding-top:12px }
       .search-modes { gap:7px; margin-bottom:12px }
       .search-modes button[aria-pressed=true] { background:var(--hik-soft) }
       .tool-container > section,.tool-container > div > section { margin-top:0 }
@@ -1015,8 +1033,21 @@ class HikAssistantPanel extends HTMLElement {
     this.notificationRetry = this.button(main, "Retry alert", () => this.handleNotificationLink());
     this.notificationRetry.hidden = true;
     main.insertBefore(this.notificationRetry, this.grid);
-    this.entry.onchange = () => this.channels();
+    this.entry.onchange = () => {
+      if (this.activeTool === "Smart Search") {
+        this.searchGeneration = (this.searchGeneration || 0) + 1;
+        this.cancelPendingSearch();
+        this.stopPlateLive();
+        this.multiPlateGroups = null;
+        this.results.replaceChildren();
+        this.imageToken = this.imageRect = undefined;
+        this.framePanel.hidden = true;
+        this.imageSelection.textContent = "Select Search similar on a result to use AcuSearch.";
+      }
+      this.channels();
+    };
     this.searchArea = this.el("section", undefined, this.tools);
+    this.searchArea.className = "smart-search";
     this.searchArea.hidden = true;
 
     this.playbackArea = this.el("section", undefined, this.tools); this.playbackArea.hidden = true;
@@ -1201,8 +1232,15 @@ class HikAssistantPanel extends HTMLElement {
     this.indexedEventFilter.placeholder = "For example, motion";
     this.indexedEventFilter.maxLength = 64;
     this.el("small", "Browse uses the first selected camera and requires playback access.", this.seekOptions);
-    this.searchCameraPicker = this.el("div", undefined, this.searchArea);
-    const channelLabel = this.el("label", "Intelligent search cameras", this.searchCameraPicker);
+    this.searchCameraPicker = this.el("div");
+    this.searchCameraPicker.className = "recorder-scope";
+    modes.after(this.searchCameraPicker);
+    this.searchRecorder = this.el("label", "Recorder", this.searchCameraPicker);
+    this.searchCameraCount = this.el("small", "", this.searchCameraPicker);
+    this.searchCameraCount.setAttribute("role", "status");
+    const filters = this.el("details", undefined, this.searchCameraPicker);
+    this.el("summary", "Filter cameras", filters);
+    const channelLabel = this.el("label", "Intelligent search cameras", filters);
     this.searchCameraLabel = channelLabel;
     this.searchChannels = this.el("select", undefined, channelLabel);
     this.searchChannels.multiple = true;
@@ -1212,34 +1250,27 @@ class HikAssistantPanel extends HTMLElement {
       this.seekStatus.textContent = "";
       this.updateSearchCameraCount();
     };
-    const cameraActions = this.el("div", undefined, this.searchCameraPicker);
+    const cameraActions = this.el("div", undefined, filters);
     cameraActions.className = "search-modes";
     this.button(cameraActions, "Select all cameras", () => this.selectSearchCameras(true));
     this.button(cameraActions, "Clear selection", () => this.selectSearchCameras(false));
-    this.searchCameraCount = this.el("small", "", this.searchCameraPicker);
-    this.searchCameraCount.setAttribute("role", "status");
-    this.channel.onchange = () => this.searchCameraOptions();
+    this.channel.onchange = () => this.updatePlateListAccess();
     this.imageSelection = this.el("p", "Select Search similar on a result to use AcuSearch.", this.searchArea);
     this.plateFilter = this.field(this.searchArea, "ANPR plate filter");
     const actions = this.el("div", undefined, this.searchArea);
     this.searchAction = this.button(actions, "Search", () => this.search(
       {ANPR:"plates", AcuSeek:"seek", AcuSearch:"search"}[this.searchMode]));
     this.searchActionArea = actions;
-    this.findFrames = this.button(actions, "Find event images", () => {
-      if (this.searchMode === "AcuSeek") {
-        const channel = Number(this.searchChannels.selectedOptions[0]?.value);
-        const camera = this.devices?.find(d => d.id === this.entry.value)?.cameras.find(c => Number(c.id) === channel);
-        if (!camera?.permissions.includes("playback")) throw new Error("Select a camera with playback permission.");
-        this.selectCamera(this.entry.value, channel);
-      }
-      return this.search("events");
-    });
+    this.findFrames = this.button(actions, "Find event images", () => this.search("events"));
     this.seekStatusButton = this.button(actions, "AcuSeek status", () => this.searchStatus("seek_status", "acuseek"));
     this.searchStatusButton = this.button(actions, "AcuSearch status", () => this.searchStatus("search_status", "acusearch"));
     this.seekStatus = this.el("p", "", this.searchArea);
     this.seekStatus.style.whiteSpace = "pre-line";
     this.seekStatus.setAttribute("role", "status");
-    this.button(actions, "Live view", async () => this.liveView());
+    const tools = this.el("div", undefined, this.searchArea);
+    tools.className = "search-camera-tools";
+    this.searchSingle = this.el("label", "Camera for live view and plate list only", tools);
+    this.button(tools, "Live view", async () => this.liveView());
     {
       const list = this.el("details", undefined, this.searchArea);
       list.className = "plate-list";
@@ -3518,7 +3549,6 @@ class HikAssistantPanel extends HTMLElement {
     const previousTool = this.activeTool;
     this.activeTool = navigate ? title : title === this.activeTool ? null : title;
     if (previousTool === "Smart Search" && this.activeTool !== previousTool) {
-      this.plateSearchController?.abort();
       this.stopPlateLive();
       this.multiPlateGroups = null;
       this.searchGeneration = (this.searchGeneration || 0) + 1;
@@ -3527,7 +3557,7 @@ class HikAssistantPanel extends HTMLElement {
     if (this.activeTool === "Smart Search") {
       this.buildSearch();
       const context = JSON.stringify([this.entry.value, this.channel.value, this.searchMode]);
-      if (this.searchOptionsContext !== context) this.searchCameraOptions();
+      if (previousTool !== "Smart Search" || this.searchOptionsContext !== context) this.searchCameraOptions();
     }
     if (this.activeTool === "Settings" && this._hass.user?.is_admin && !this.settingsInitialized) {
       this.settingsInitialized = true;
@@ -3546,7 +3576,19 @@ class HikAssistantPanel extends HTMLElement {
     this.workspaceTitle.textContent = settingsOpen ? "Settings" : "Hik Assistant";
     this.tools.classList.toggle("settings-open", settingsOpen);
     this.toolControls.classList.toggle("live-options", settingsOpen);
+    const searching = this.activeTool === "Smart Search";
+    if (!searching && this.searchRecorder?.contains(this.entry)) {
+      this.fastHd.parentElement.before(this.entry,this.channel,this.compatible.parentElement);
+      this.fastHd.parentElement.after(this.purpose.parentElement);
+    }
     this.layoutPreferences(settingsOpen);
+    if (searching) {
+      this.toolControls.hidden = true;
+      this.searchRecorder.append(this.entry);
+      this.searchSingle.append(this.channel);
+      this.searchSingle.after(this.compatible.parentElement);
+      this.searchCameraPicker.append(this.purpose.parentElement);
+    }
     if (this.settingsJump) this.settingsJump.hidden = !settingsOpen;
     this.fastHd.parentElement.hidden = this.activeTool !== "Settings";
     this.settingsArea.hidden = this.activeTool !== "Settings";
@@ -3570,7 +3612,6 @@ class HikAssistantPanel extends HTMLElement {
   setSearchMode(mode) {
     if (this.searchMode && this.searchMode !== mode) {
       this.searchGeneration = (this.searchGeneration || 0) + 1;
-      this.plateSearchController?.abort();
       this.stopPlateLive();
       this.multiPlateGroups = null;
       this.cancelPendingSearch();
@@ -3681,6 +3722,14 @@ class HikAssistantPanel extends HTMLElement {
       if (generation === this.seekAttributeGeneration) this.seekAttributeStatus.textContent = error.message;
     }
   }
+  updatePlateListAccess() {
+    const d = this.devices?.find(x => x.id === this.entry.value);
+    if (this.plateListPanel && !this._hass.user?.is_admin) {
+      const selected = d?.cameras.find(c => String(c.id) === this.channel.value);
+      this.plateListPanel.hidden = !selected?.permissions.includes("plate_list");
+      if (this.plateListPanel.hidden) this.plateListPanel.open = false;
+    }
+  }
   searchCameraOptions() {
     if (!this.searchChannels) return;
     this.searchOptionsContext = JSON.stringify([this.entry.value, this.channel.value, this.searchMode]);
@@ -3688,11 +3737,7 @@ class HikAssistantPanel extends HTMLElement {
     if (this.seekStatus) this.seekStatus.textContent = "";
     this.searchChannels.replaceChildren();
     const d = this.devices?.find(x => x.id === this.entry.value);
-    if (this.plateListPanel && !this._hass.user?.is_admin) {
-      const selected = d?.cameras.find(c => String(c.id) === this.channel.value);
-      this.plateListPanel.hidden = !selected?.permissions.includes("plate_list");
-      if (this.plateListPanel.hidden) this.plateListPanel.open = false;
-    }
+    this.updatePlateListAccess();
     if (this.searchMode === "AcuSeek" && d && this.seekLimitsEntry !== d.id) {
       this.seekLimitsEntry = d.id;
       this.seekLimits = {maxChannels:32, maxText:256};
@@ -3704,28 +3749,30 @@ class HikAssistantPanel extends HTMLElement {
       }
       this.text.maxLength = 256;
       const camera = d.cameras.find(c => c.permissions?.includes("acuseek"));
-      if (camera) this.loadSeekLimits(d.id, Number(camera.id));
+      this.seekLimitsReady = camera && this.loadSeekLimits(d.id, Number(camera.id));
     }
     const permission = this.searchMode === "AcuSeek" ? "acuseek" : this.searchMode === "AcuSearch" ? "acusearch" : "anpr";
     for (const c of d?.cameras || []) {
       if (!permission || !c.permissions?.includes(permission)) continue;
       const option = this.el("option", c.name, this.searchChannels);
       option.value = c.id;
-      option.selected = String(c.id) === this.channel.value;
+      option.selected = true;
     }
-    if (this.searchMode === "ANPR" && !this.searchChannels.selectedOptions.length && this.searchChannels.options.length)
-      this.searchChannels.options[0].selected = true;
     this.updateSearchCameraCount();
   }
   selectSearchCameras(selected) {
-    let count = 0;
-    for (const option of this.searchChannels.options) option.selected = selected && count++ < this.searchCameraLimit();
+    for (const option of this.searchChannels.options) option.selected = selected;
     this.searchChannels.dispatchEvent(new Event("change"));
   }
   updateSearchCameraCount() {
     if (!this.searchCameraCount) return;
     const count = this.searchChannels.selectedOptions.length;
-    this.searchCameraCount.textContent = `${count} camera${count === 1 ? "" : "s"} selected · Up to ${this.searchCameraLimit()} per search`;
+    const total = this.searchChannels.options.length;
+    const label = count === total ? "All " + total : count + " of " + total;
+    const limit = this.searchMode === "ANPR" ? Infinity : this.searchCameraLimit();
+    this.searchCameraCount.textContent = !total ? "No cameras available for this search" :
+      label + (total === 1 ? " camera" : " cameras") + " selected" +
+      (count > limit ? " · " + Math.ceil(count / limit) + " batches" : "");
   }
   searchCameraLimit() {
     return this.searchMode === "AcuSeek" ? (this.seekLimits?.maxChannels || 32) : 32;
@@ -3894,7 +3941,7 @@ class HikAssistantPanel extends HTMLElement {
       this.channels();
     }
     this.channel.value = String(channel);
-    if (this.activeTool === "Smart Search") this.searchCameraOptions();
+    if (this.activeTool === "Smart Search") this.updatePlateListAccess();
     return camera;
   }
   async handleNotificationLink() {
@@ -4041,9 +4088,34 @@ class HikAssistantPanel extends HTMLElement {
     return {start:new Date(start).toISOString(), end:new Date(end).toISOString()};
   }
   cancelPendingSearch() {
+    this.plateSearchController?.abort();
+    this.indexedController?.abort();
     const token = this.pendingSearch;
     this.pendingSearch = null;
     if (token) this.api("search_cancel", {token}).catch(() => {});
+  }
+  async searchBatches(action, extra, generation) {
+    const limit = action === "seek" ? this.searchCameraLimit() : 32;
+    if (extra.channels.length <= limit) return this.backgroundSearch(action, extra, generation);
+    const result = {batches:[], failedChannels:[]};
+    let lastError;
+    for (let i = 0; i < extra.channels.length && generation === this.searchGeneration; i += limit) {
+      const channels = extra.channels.slice(i, i + limit);
+      try {
+        const data = await this.backgroundSearch(action, {...extra, channels, channel:channels[0]}, generation);
+        if (generation !== this.searchGeneration) return {};
+        const batch = data.result || {};
+        result.batches.push(batch);
+        result.failedChannels.push(...(batch.failedChannels || []));
+        result.resultsIncomplete ||= batch.resultsIncomplete || batch.resultLimitReached;
+      } catch (error) {
+        if (generation !== this.searchGeneration) return {};
+        lastError = error;
+        for (const channel of channels) result.failedChannels.push({channel,message:error.message});
+      }
+    }
+    if (!result.batches.length && lastError) throw lastError;
+    return {result};
   }
   async backgroundSearch(action, extra, generation) {
     const started = await this.api(action, {...extra, background:true});
@@ -4083,11 +4155,93 @@ class HikAssistantPanel extends HTMLElement {
       status.remove();
     }
   }
+  indexedCameras(entry) {
+    const selected = new Set([...this.searchChannels.selectedOptions].map(o => o.value));
+    return this.devices.find(d => d.id === entry)?.cameras.filter(c =>
+      selected.has(String(c.id)) && c.permissions.includes("playback")) || [];
+  }
+  async searchIndexedEvents(entry, range, generation) {
+    const cameras = this.indexedCameras(entry);
+    if (!cameras.length) throw new Error("Select a camera with playback permission.");
+    const controller = this.indexedController = new AbortController();
+    const current = () => generation === this.searchGeneration && !controller.signal.aborted;
+    this.results.replaceChildren();
+    this.el("h2", "Indexed events", this.results);
+    const jobs = cameras.map(camera => {
+      const group = this.el("section", undefined, this.results);
+      this.el("h3", camera.name, group);
+      const channel = Number(camera.id);
+      const load = async (page = {offset:0}) => {
+        if (!current()) return;
+        const status = this.el("p", "Loading events…", group);
+        try {
+          const data = await this.api("events", {...range,entry,channel,page}, controller.signal);
+          if (!current()) return;
+          status.remove();
+          this.renderIndexedEvents(group, data, entry, channel);
+          if (data.nextPage) {
+            const more = this.button(group, "Load more indexed events", () => {
+              more.remove();
+              return load(data.nextPage);
+            });
+          }
+        } catch (error) {
+          if (!current()) return;
+          status.textContent = error.message;
+          const retry = this.button(group, "Retry camera search", () => {
+            retry.remove();
+            status.remove();
+            return load(page);
+          });
+        }
+      };
+      return load;
+    });
+    let next = 0;
+    await Promise.all(Array.from({length:Math.min(4,jobs.length)}, async () => {
+      while (current() && next < jobs.length) await jobs[next++]();
+    }));
+  }
+  renderIndexedEvents(target, data, selectedEntry, selectedChannel) {
+    const items = data.result;
+    for (const event of items) {
+      const row = this.el("div", undefined, target);
+      this.el("span", event.time + " · " + (event.accessEventId ? this.eventTitle(event) : event.type), row);
+      if (event.accessEventId) {
+        this.addAccessFrame(row, event, selectedEntry, selectedChannel);
+        this.button(row, "Review event", () => this.reviewEvent(event, selectedEntry, selectedChannel, row));
+        continue;
+      }
+      const kind = this.el("select", undefined, row);
+      for (const type of ["human", "vehicle", "face"]) this.el("option", type, kind).value = type;
+      if (event.type.toLowerCase().includes("vehicle")) kind.value = "vehicle";
+      if (event.image?.previewToken) {
+        const img = this.el("img", undefined, row);
+        img.alt = "Indexed event image";
+        img.width = 160;
+        this.button(row, "Show image", async () => {
+          await this.loadImage(img, event.image.previewToken);
+        });
+        if (event.targetType) {
+          this.button(row, "Search similar", async () => {
+            this.selectCamera(selectedEntry, selectedChannel);
+            this.imageToken = event.image.previewToken;
+            this.imageRect = undefined;
+            this.framePanel.hidden = true;
+            this.imageSelection.textContent = "Indexed event image selected for AcuSearch.";
+            await this.search("search");
+          });
+        }
+      }
+      this.button(row, "Select frame", () => this.captureEvent(event, kind.value, selectedEntry, selectedChannel));
+    }
+    if (!items.length && !data.nextPage) this.el("p", "No matching indexed events found.", target);
+  }
   async search(action, continuation = null) {
+    if (action === "search" && this.searchMode !== "AcuSearch") this.setSearchMode("AcuSearch");
     const generation = continuation?.generation ?? (this.searchGeneration = (this.searchGeneration || 0) + 1);
     if (!continuation) {
       this.cancelPendingSearch();
-      this.plateSearchController?.abort();
       this.stopPlateLive();
       this.multiPlateGroups = null;
     }
@@ -4108,21 +4262,22 @@ class HikAssistantPanel extends HTMLElement {
       }
     }
     const extra = {...range};
-    if (action === "events" && !continuation) extra.page = {offset:0};
+    if (action === "events") return this.searchIndexedEvents(selectedEntry, range, generation);
     if (action === "plates") Object.assign(extra, {entry:selectedEntry, channel:selectedChannel});
     if (continuation) Object.assign(extra, {entry:selectedEntry, channel:selectedChannel, page:continuation.page});
     if (action === "seek" || action === "search") {
       const channels = [...this.searchChannels.selectedOptions].map(o => Number(o.value));
       if (!channels.length) throw new Error("Select at least one intelligent search camera.");
-      if (action === "seek" && channels.length > this.searchCameraLimit())
-        throw new Error(`Select up to ${this.searchCameraLimit()} cameras for this recorder.`);
+      if (action === "seek") await this.seekLimitsReady;
+      if (generation !== this.searchGeneration) return;
+      extra.entry = selectedEntry;
       extra.channel = channels[0];
       extra.channels = channels;
     }
     let data;
     try {
       data = action === "seek" || action === "search"
-      ? await this.backgroundSearch(action, extra, generation) : await this.api(action, extra).catch(error => {
+      ? await this.searchBatches(action, extra, generation) : await this.api(action, extra).catch(error => {
         if (this.plateLive?.generation === generation) this.stopPlateLive();
         throw error;
       });
@@ -4131,13 +4286,9 @@ class HikAssistantPanel extends HTMLElement {
       this.results.replaceChildren();
       this.el("h2", "AcuSeek unavailable", this.results);
       this.el("p", error.message, this.results);
-      const camera = this.devices?.find(d => d.id === selectedEntry)?.cameras.find(c => Number(c.id) === selectedChannel);
-      if (camera?.permissions.includes("playback")) {
-        this.el("p", "Browse recorded event types for the first selected camera while checking the recorder's search settings.", this.results);
-        this.button(this.results, "Browse indexed events", async () => {
-          this.selectCamera(selectedEntry, selectedChannel);
-          await this.search("events");
-        });
+      if (this.indexedCameras(selectedEntry).length) {
+        this.el("p", "Browse events across the selected cameras with playback access.", this.results);
+        this.button(this.results, "Browse indexed events", () => this.search("events"));
       }
       return;
     }
@@ -4165,48 +4316,7 @@ class HikAssistantPanel extends HTMLElement {
         return true;
       });
     }
-    if (action === "events") {
-      for (const event of items) {
-        const row = this.el("div", undefined, target);
-        this.el("span", event.time + " · " + (event.accessEventId ? this.eventTitle(event) : event.type), row);
-        if (event.accessEventId) {
-          this.addAccessFrame(row, event, selectedEntry, selectedChannel);
-          this.button(row, "Review event", () => this.reviewEvent(event, selectedEntry, selectedChannel, row));
-          continue;
-        }
-        const kind = this.el("select", undefined, row);
-        for (const type of ["human", "vehicle", "face"]) this.el("option", type, kind).value = type;
-        if (event.type.toLowerCase().includes("vehicle")) kind.value = "vehicle";
-        if (event.image?.previewToken) {
-          const img = this.el("img", undefined, row);
-          img.alt = "Indexed event image";
-          img.width = 160;
-          this.button(row, "Show image", async () => {
-            await this.loadImage(img, event.image.previewToken);
-          });
-          if (event.targetType) {
-            this.button(row, "Search similar", async () => {
-              this.selectCamera(selectedEntry, selectedChannel);
-              this.imageToken = event.image.previewToken;
-              this.imageRect = undefined;
-              this.framePanel.hidden = true;
-              this.imageSelection.textContent = "Indexed event image selected for AcuSearch.";
-              await this.search("search");
-            });
-          }
-        }
-        this.button(row, "Select frame", () => this.captureEvent(event, kind.value, selectedEntry, selectedChannel));
-      }
-      if (!items.length && !data.nextPage) this.el("p", "No matching indexed events found.", target);
-      if (data.nextPage) {
-        const button = this.button(target, "Load more indexed events", async () => {
-          button.disabled = true;
-          try { await this.search("events", {entry:selectedEntry, channel:selectedChannel, range,
-            page:data.nextPage, seen, button, generation}); }
-          finally { button.disabled = false; }
-        });
-      }
-    } else if (action === "recordings") {
+    if (action === "recordings") {
       this.recordingItems = continuation ? [...this.recordingItems, ...items] : items;
       for (const item of items) {
         const row = this.el("div", undefined, this.results);
@@ -4339,14 +4449,14 @@ class HikAssistantPanel extends HTMLElement {
             const stamp = value.time || value.startTime || value.picTime || value.captureTime;
             const card = this.el("article", undefined, cards);
             const channel = Number(value.channelID || value.channel || selectedChannel);
-            this.el("p", [stamp, value.targetType, `Camera ${channel}`,
+            const camera = this.devices.find(d => d.id === selectedEntry)?.cameras.find(c => Number(c.id) === channel);
+            this.el("p", [stamp, value.targetType, camera?.name || `Camera ${channel}`,
               value.similarity != null ? `Similarity ${value.similarity}` : ""].filter(Boolean).join(" · "), card);
             if (token) {
               const img = this.el("img", undefined, card);
               img.alt = "Search result";
               this.loadImage(img, token);
             }
-            const camera = this.devices.find(d => d.id === selectedEntry)?.cameras.find(c => Number(c.id) === channel);
             if (stamp && !isNaN(Date.parse(stamp)) && camera?.permissions.includes("playback")) {
               this.button(card, "Play event", () => this.reviewPlate(stamp, selectedEntry, channel));
             }
@@ -4548,7 +4658,6 @@ class HikAssistantPanel extends HTMLElement {
     return card;
   }
   async searchMultiplePlates(entry, channels, range, generation) {
-    if (channels.length > 32) throw new Error("Select up to 32 ANPR cameras.");
     const controller = this.plateSearchController = new AbortController();
     const current = () => !controller.signal.aborted && generation === this.searchGeneration;
     this.results.replaceChildren();
@@ -5975,7 +6084,6 @@ class HikAssistantPanel extends HTMLElement {
     for (const item of this.imageQueue || []) item.resolve();
     this.imageQueue = [];
     this.cancelViewerHistoryRequest();
-    this.plateSearchController?.abort();
     this.cancelTileLoads();
     this.tileObserver?.disconnect();
     this.tileQueue = [];

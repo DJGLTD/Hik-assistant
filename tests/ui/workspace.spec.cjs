@@ -183,9 +183,12 @@ test("indexed event browsing filters labels and continues to the next page", asy
   await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
   await page.getByLabel("Indexed event type contains").fill("motion");
   await page.getByRole("button", {name:"Browse indexed events", exact:true}).click();
-  await page.getByRole("button", {name:"Load more indexed events"}).click();
+  await expect(page.getByRole("button", {name:"Load more indexed events"})).toHaveCount(4);
+  expect(requests.map(r => r.channel).sort()).toEqual([1,2,3,4]);
+  await page.getByRole("button", {name:"Load more indexed events"}).first().click();
   await expect(page.getByText(/motionDetection/)).toBeVisible();
-  expect(requests.map(r => r.eventTypeFilter)).toEqual(["motion", "motion"]);
+  expect(requests.map(r => r.eventTypeFilter)).toEqual(Array(5).fill("motion"));
+  expect(requests.at(-1).channel).toBe(1);
   await capture(page, "indexed-events", info.project.name);
 });
 
@@ -413,7 +416,11 @@ test("search controls initialize on demand and remain available after camera nav
   await page.getByRole("button", {name:"View Courtyard live"}).click();
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await expect(page.getByRole("button", {name:"Search plates", exact:true})).toBeVisible();
-  await expect(page.getByLabel("ANPR cameras")).toHaveValue("2");
+  await expect(page.getByLabel("ANPR cameras")).toHaveValues(["1","2","3","4"]);
+  const scope = panel.locator(".recorder-scope");
+  expect(await scope.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await panel.locator(".search-camera-tools select").selectOption("3");
+  await expect(page.getByLabel("ANPR cameras")).toHaveValues(["1","2","3","4"]);
 });
 
 test("notification clips open directly and expired clips fall back to recordings", async ({page}) => {
@@ -492,7 +499,6 @@ test("ANPR searches cameras independently and scopes review marks", async ({page
   });
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await page.getByRole("button", {name:"ANPR", exact:true}).click();
-  await page.getByRole("button", {name:"Select all cameras"}).click();
   await page.getByRole("button", {name:"Search plates", exact:true}).click();
   await expect(page.getByText("Camera search unavailable: Camera offline")).toBeVisible();
   const card = page.locator("article").filter({hasText:"TEST2"});
@@ -516,6 +522,8 @@ test("new ANPR detections preserve review drafts and loaded results", async ({pa
   });
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await page.getByRole("button", {name:"ANPR", exact:true}).click();
+  await page.getByText("Filter cameras",{exact:true}).click();
+  await page.getByLabel("ANPR cameras").selectOption("1");
   await page.getByRole("button", {name:"Search plates", exact:true}).click();
   const old = page.locator("article").filter({hasText:"OLD123"});
   await old.getByLabel("Review label").fill("Draft review");
@@ -546,6 +554,8 @@ test("live ANPR displays retained alerts before the recorder index responds", as
   });
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await page.getByRole("button", {name:"ANPR", exact:true}).click();
+  await page.getByText("Filter cameras",{exact:true}).click();
+  await page.getByLabel("ANPR cameras").selectOption("1");
   await page.getByRole("button", {name:"Search plates", exact:true}).click();
   await expect.poll(() => page.locator("hik-assistant-panel").evaluate(panel => !!panel.plateLive?.ready)).toBe(true);
   hold = true;
@@ -575,6 +585,7 @@ test("single ANPR camera search uses the selected camera", async ({page}) => {
   });
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await page.getByRole("button", {name:"ANPR", exact:true}).click();
+  await page.getByText("Filter cameras",{exact:true}).click();
   await page.getByLabel("ANPR cameras").selectOption("2");
   await page.getByRole("button", {name:"Search plates", exact:true}).click();
   await expect.poll(() => searches).toEqual([2]);
@@ -594,7 +605,6 @@ test("AcuSeek displays partial camera failures with successful results", async (
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
   await page.getByLabel("AcuSeek description").fill("person in white");
-  await page.getByRole("button", {name:"Select all cameras"}).click();
   await page.getByRole("button", {name:"Search by description"}).click();
   await expect(page.getByText("Courtyard · Model unavailable.")).toBeVisible();
   await expect(page.getByText("Some cameras could not be searched.", {exact:false})).toBeVisible();
@@ -2158,10 +2168,23 @@ test("AcuSeek applies recorder input limits", async ({page}) => {
   await page.goto("/hik-assistant");
   await page.getByRole("button", {name:"Smart Search", exact:true}).click();
   await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
-  await expect(page.getByText(/Up to 2 per search/)).toBeVisible();
+  await expect(page.getByText("All 4 cameras selected · 2 batches")).toBeVisible();
   await expect(page.getByLabel("AcuSeek description")).toHaveAttribute("maxlength", "40");
-  await page.getByRole("button", {name:"Select all cameras"}).click();
-  await expect(page.getByText("2 cameras selected · Up to 2 per search")).toBeVisible();
+  const batches = [];
+  await page.route("**/api/hik_assistant/explorer", route => {
+    const body = route.request().postDataJSON();
+    if (body.action === "seek") {
+      batches.push(body.channels);
+      return route.fulfill({json:{token:"batch"}});
+    }
+    if (body.action === "search_poll") return route.fulfill({json:{status:"complete",
+      result:{matchResults:[{channelID:batches.at(-1)[0],time:"2026-01-01T12:00:00Z"}]}}});
+    return route.continue();
+  });
+  await page.getByLabel("AcuSeek description").fill("vehicle");
+  await page.getByRole("button",{name:"Search by description"}).click();
+  await expect(page.locator(".cards article")).toHaveCount(2);
+  expect(batches).toEqual([[1,2],[3,4]]);
 });
 
 test("AcuSeek offers recorder languages and reloads localized examples", async ({page}) => {
@@ -2199,17 +2222,27 @@ test("intelligent camera selection respects search permissions", async ({page}) 
     cameras[1].permissions = ["acusearch"];
   });
   await page.getByRole("button", {name:"AcuSeek", exact:true}).click();
+  await page.getByText("Filter cameras",{exact:true}).click();
   const picker = page.getByLabel("Intelligent search cameras");
   await expect(picker.locator("option")).toHaveCount(3);
   await expect(picker.locator("option").filter({hasText:"Courtyard"})).toHaveCount(0);
-  await page.getByRole("button", {name:"Select all cameras"}).click();
-  await expect(page.getByText("3 cameras selected · Up to 32 per search")).toBeVisible();
+  await expect(page.getByText("All 3 cameras selected")).toBeVisible();
   await page.getByRole("button", {name:"Clear selection"}).click();
-  await expect(page.getByText("0 cameras selected · Up to 32 per search")).toBeVisible();
+  await expect(page.getByText("0 of 3 cameras selected")).toBeVisible();
+  await page.getByRole("button", {name:"Select all cameras"}).click();
+  await expect(picker).toHaveValues(["1","3","4"]);
   await page.getByRole("button", {name:"AcuSearch", exact:true}).click();
   await expect(picker.locator("option").filter({hasText:"North entrance"})).toHaveCount(0);
-  await page.getByRole("button", {name:"Select all cameras"}).click();
-  await expect(page.getByText("3 cameras selected · Up to 32 per search")).toBeVisible();
+  await expect(picker).toHaveValues(["2","3","4"]);
+  const channels = await page.locator("hik-assistant-panel").evaluate(async p => {
+    let searched;
+    p.backgroundSearch = async (_,extra) => { searched = extra.channels; return {result:{}}; };
+    p.imageToken = "synthetic";
+    await p.search("search");
+    return searched;
+  });
+  expect(channels).toEqual([2,3,4]);
+  await expect(page.getByText("All 3 cameras selected")).toBeVisible();
 });
 
 test("intelligent search explains truncated results", async ({page}, info) => {
@@ -2241,6 +2274,8 @@ test("ANPR explains when only channel history is available", async ({page}) => {
       return route.fulfill({json:{result:[], nextPage:null, warning:"Recorder index unavailable. Showing channel history only."}});
     return route.continue();
   });
+  await page.getByText("Filter cameras",{exact:true}).click();
+  await page.getByLabel("ANPR cameras").selectOption("1");
   await page.getByRole("button", {name:"Search plates", exact:true}).click();
   await expect(page.getByRole("status").filter({hasText:"Showing channel history only"})).toBeVisible();
   await expect(page.getByText("No plates found in this period.")).toHaveCount(0);
