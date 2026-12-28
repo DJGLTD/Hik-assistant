@@ -10,6 +10,8 @@ class HikAssistantPanel extends HTMLElement {
     if (previousUser && previousUser !== value?.user?.id) {
       this.mediaDialog?.close();
       this.clearEventWarmup();
+      this.dropFastHd();
+      if (this.fastHd) this.fastHd.checked = false;
     }
     this._hass = value;
     const state = value?.states[this.nativeEntity];
@@ -420,6 +422,12 @@ class HikAssistantPanel extends HTMLElement {
       .plate-list label { display:flex; flex-direction:column; gap:5px; margin:8px 0; max-width:360px }
       .plate-list > select { display:block; margin:8px 0; width:min(100%,360px) }
       .plate-list-results { display:grid; gap:5px; margin-top:12px; max-width:540px }
+      .live-options > label:has(input[type=checkbox]) {
+        display:flex; align-items:center; flex-direction:row-reverse; justify-content:flex-end;
+        min-height:44px; gap:12px; margin:0; color:var(--primary-text-color); cursor:pointer;
+      }
+      .live-options > label input[type=checkbox] { width:20px; height:20px; margin:0; flex:none }
+      .live-options > select { margin:0 6px 8px 0; max-width:100% }
       .camera-access > label { display:flex; flex-direction:row; align-items:center; justify-content:flex-start; gap:10px }
       .camera-access > label input[type=checkbox] { width:20px; height:20px; margin:0; flex:none }
       .plate-list-results p { margin:4px 0; color:var(--hik-muted); font-size:14px }
@@ -693,15 +701,7 @@ class HikAssistantPanel extends HTMLElement {
     this.viewerTitle = this.el("h2", "Camera", head);
     this.stage = this.el("div", undefined, this.viewer); this.stage.className = "stage";
     this.video = this.el("video", undefined, this.stage); this.video.playsInline = true; this.video.muted = true;
-    this.video.addEventListener("play", () => this.updatePlaybackControls());
-    this.video.addEventListener("pause", () => this.updatePlaybackControls());
-    this.video.addEventListener("ended", () => this.updatePlaybackControls());
-    const syncClipControls = () => {
-      if (!this.clipPlaying) return;
-      this.setButtonIcon(this.pauseButton, this.video.paused || this.video.ended ? "Play" : "Pause");
-      this.setButtonIcon(this.audioButton, this.video.muted ? "Unmute" : "Mute");
-    };
-    for (const event of ["play", "pause", "ended", "volumechange"]) this.video.addEventListener(event, syncClipControls);
+    this.bindViewerVideo(this.video);
     this.stagePreview = this.el("img", undefined, this.stage); this.stagePreview.className = "stage-preview";
     this.stagePreview.alt = "Camera preview"; this.stagePreview.hidden = true;
     this.badge = this.el("span", "Connecting", this.stage); this.badge.className = "badge";
@@ -779,7 +779,13 @@ class HikAssistantPanel extends HTMLElement {
     this.qualityButton = this.button(this.toolbar, "SD", async () => {
       this.liveQuality = this.liveQuality === "sub" ? "main" : "sub";
       this.updateQualityButton();
-      if (this.viewerKind === "live") await this.liveView();
+      if (this.viewerKind !== "live") return;
+      const prepared = this.liveQuality === "main" && this.takeFastHd();
+      if (prepared) {
+        this.liveTiming = this.beginFrameCheck("liveHD");
+        this.applyStreamQuality(prepared.stream);
+        await this.watch(prepared.stream,"live",{prepared});
+      } else await this.liveView();
     });
     this.updateQualityButton();
     this.qualityButton.className = "quality";
@@ -921,6 +927,14 @@ class HikAssistantPanel extends HTMLElement {
     this.entry.setAttribute("aria-label", "Recorder");
     this.channel.setAttribute("aria-label", "Camera");
     this.compatible = this.field(controls, "Force H.264 conversion (uses CPU)", "checkbox");
+    this.fastHd = this.field(controls, "Fast HD on this device (uses extra bandwidth and battery)", "checkbox");
+    this.fastHd.parentElement.hidden = true;
+    try { this.fastHd.checked = localStorage.getItem("hik-fast-hd-" + this._hass.user.id) === "on"; } catch {}
+    this.fastHd.onchange = () => {
+      if (!this.fastHd.checked) this.dropFastHd();
+      try { localStorage.setItem("hik-fast-hd-" + this._hass.user.id, this.fastHd.checked ? "on" : "off"); }
+      catch { this.status.textContent = "Fast HD preference applies to this session only."; }
+    };
     this.purpose = this.field(controls, "Purpose of access");
     this.purpose.placeholder = "e.g. incident review";
     this.purpose.maxLength = 128;
@@ -3471,6 +3485,8 @@ class HikAssistantPanel extends HTMLElement {
       else this.clearNotifications();
     }
     this.toolControls.hidden = !this.activeTool || this.activeTool === "Notifications";
+    this.toolControls.classList.toggle("live-options", this.activeTool === "Settings");
+    this.fastHd.parentElement.hidden = this.activeTool !== "Settings";
     this.settingsArea.hidden = this.activeTool !== "Settings";
     this.playbackArea.hidden = this.activeTool !== "Playback";
     this.searchArea.hidden = this.activeTool !== "Smart Search";
@@ -4654,6 +4670,88 @@ class HikAssistantPanel extends HTMLElement {
       }
     }
   }
+  bindViewerVideo(video) {
+    for (const event of ["play","pause","ended","volumechange"]) video.addEventListener(event, () => {
+      if (this.video !== video) return;
+      if (event !== "volumechange") this.updatePlaybackControls();
+      if (video.paused) {
+        clearTimeout(this.fastHdTimer);
+        this.dropFastHd();
+      } else if (event === "play" && this.otherFeedTimer && this.viewerKind === "live") {
+        const token = this.token;
+        clearTimeout(this.fastHdTimer);
+        this.fastHdTimer = setTimeout(()=>this.prepareFastHd(token),300);
+      }
+      if (!this.clipPlaying) return;
+      this.setButtonIcon(this.pauseButton, video.paused || video.ended ? "Play" : "Pause");
+      this.setButtonIcon(this.audioButton, video.muted ? "Unmute" : "Mute");
+    });
+  }
+  dropFastHd(item = this.standby) {
+    if (!item || item !== this.standby) return;
+    this.standby = null;
+    item.detach();
+    item.pipe?.destroy();
+    item.video.remove();
+    if (item.stream) this.api("watch_end",{token:item.stream.token}).catch(()=>{});
+  }
+  async prepareFastHd(token) {
+    if (!token || !this.fastHd?.checked || this.standby || this.token !== token || this.video.paused ||
+        document.hidden || navigator.connection?.saveData || this.compatible.checked ||
+        this.liveQuality !== "sub" || this.qualityButton.disabled || !this.video.requestVideoFrameCallback) return;
+    const entry = this.entry.value, channel = Number(this.channel.value);
+    const video = this.el("video",undefined,this.stage);
+    video.muted = video.playsInline = true;
+    video.setAttribute("aria-hidden","true");
+    video.style.cssText = "opacity:0;pointer-events:none";
+    const item = this.standby = {entry,channel,token,video};
+    const drop = () => this.dropFastHd(item);
+    const hidden = () => { if (document.hidden) drop(); };
+    document.addEventListener("visibilitychange",hidden);
+    window.addEventListener("pagehide",drop);
+    const timeout = setTimeout(drop,8000);
+    item.detach = () => {
+      clearTimeout(timeout);
+      clearInterval(item.heartbeat);
+      if (item.callback != null) video.cancelVideoFrameCallback(item.callback);
+      document.removeEventListener("visibilitychange",hidden);
+      window.removeEventListener("pagehide",drop);
+    };
+    try {
+      const source = window.MediaSource || window.ManagedMediaSource;
+      const nativeHevc = !!source?.isTypeSupported?.('video/mp4; codecs="hvc1.1.6.L93.B0"');
+      const stream = await this.api("live",{entry,channel,quality:"main",compatible:"auto",
+        continuous:true,nativeHevc,purpose:"Fast HD standby"});
+      if (this.standby !== item) return void this.api("watch_end",{token:stream.token}).catch(()=>{});
+      item.stream = stream;
+      if (!stream.continuous || stream.quality !== "main" || this.token !== token) return drop();
+      item.pipe = this.liveMedia.playParts(this._hass,video,stream.url,0,
+        position => item.fallback ? item.fallback(position) : drop(),true,true);
+      const tick = now => {
+        if (item !== this.standby) return;
+        clearTimeout(timeout);
+        item.last = now;
+        item.callback = video.requestVideoFrameCallback(tick);
+      };
+      item.callback = video.requestVideoFrameCallback(tick);
+      item.heartbeat = setInterval(()=>{
+        if (document.hidden || this.video.paused || this.token !== token ||
+            performance.now()-item.last > 2500 || navigator.connection?.saveData) return drop();
+        this.api("heartbeat",{token:stream.token,playing:false}).catch(drop);
+      },8000);
+    } catch { drop(); }
+  }
+  takeFastHd() {
+    const item = this.standby;
+    if (!item || !item.last || item.token !== this.token || item.entry !== this.entry.value ||
+        item.channel !== Number(this.channel.value) || document.hidden || !this.fastHd.checked ||
+        item.video.paused || item.video.seeking || item.video.readyState < 2 ||
+        performance.now()-item.last > 250 || !item.video.buffered.length ||
+        item.video.buffered.end(item.video.buffered.length-1)-item.video.currentTime > .4) return;
+    item.detach();
+    this.standby = null;
+    return item;
+  }
   activeVideo() {
     return this.nativePlayer?.videoElement || this.video;
   }
@@ -4903,6 +5001,8 @@ class HikAssistantPanel extends HTMLElement {
     return item.promise;
   }
   async endWatch() {
+    this.dropFastHd();
+    clearTimeout(this.fastHdTimer);
     clearInterval(this.otherFeedTimer);
     this.otherFeedTimer = null;
     clearInterval(this.liveProgressTimer);
@@ -5015,8 +5115,17 @@ class HikAssistantPanel extends HTMLElement {
       if (this.continuingPlayback === token) this.continuingPlayback = null;
     }
   }
-  async watch({url, token, playbackStart, playbackEnd, offset = 0, earlyParts = false, continuous = false}, kind = "live", {preview, eventTime, timing} = {}) {
+  async watch({url, token, playbackStart, playbackEnd, offset = 0, earlyParts = false, continuous = false}, kind = "live", {preview, eventTime, timing, prepared} = {}) {
     await this.endWatch();
+    if (prepared) {
+      const old = this.video;
+      this.video = prepared.video;
+      this.video.removeAttribute("aria-hidden");
+      this.video.removeAttribute("style");
+      this.bindViewerVideo(this.video);
+      this.video.muted = old.muted;
+      old.remove();
+    }
     if (kind === "playback" && this.stagePreview) this.stagePreview.hidden = true;
     this.showViewer(kind);
     this.viewCamera = {entry: this.entry.value, channel: Number(this.channel.value)};
@@ -5128,6 +5237,7 @@ class HikAssistantPanel extends HTMLElement {
               this.prepareFeed(this.entry.value,Number(this.channel.value),this.liveQuality==="main"?"sub":"main",true);
             };
             this.otherFeedTimer = setInterval(renew,16000);
+            this.fastHdTimer = setTimeout(()=>this.prepareFastHd(token),300);
           }
           if (!monitoring && continuous && this.liveQuality === "main" && !this.qualityButton.disabled && !this.subUnavailable) {
             monitoring = true;
@@ -5141,7 +5251,7 @@ class HikAssistantPanel extends HTMLElement {
           this.reportPlayback(token, true);
         };
       }
-      this.hls = this.liveMedia.playParts(this._hass, this.video, url, offset, position => {
+      const fallback = position => {
         if (this.token !== token) return;
         if (continuous && kind === "live") {
           this.liveView(this.viewCamera, true, false, true).catch(() => {
@@ -5151,7 +5261,12 @@ class HikAssistantPanel extends HTMLElement {
         }
         this.hls.destroy();
         this.startHls(url, token, kind, position);
-      }, kind === "live", continuous);
+      };
+      if (prepared) {
+        prepared.fallback = fallback;
+        this.hls = prepared.pipe;
+        this.video.onplaying();
+      } else this.hls = this.liveMedia.playParts(this._hass,this.video,url,offset,fallback,kind==="live",continuous);
     } else this.startHls(url, token, kind, offset);
     this.checkPresentedFrame(kind === "live" ? this.liveTiming : timing,this.video,token,offset);
     if (kind === "playback" && playbackStart) this.loadTimeline().catch(() => {});

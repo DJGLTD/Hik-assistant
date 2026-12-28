@@ -469,3 +469,24 @@ Run tests/test_live_pipe.py and the Home Assistant Playwright filters
 `visible camera grid|continuous live|stalled HD|SD panel`. Check the actual
 NVR under load, companion apps and remote networks separately. Restore
 3.4.7 and restart Core to roll back.
+
+## Fast HD - 3.4.9
+
+Settings > Camera > Fast HD on this device is off by default. Its preference
+is scoped to the signed-in Home Assistant user and the current browser.
+On a continuous SD view, the panel can open one additional authenticated,
+muted HD viewer for that channel after SD plays. This uses extra bandwidth,
+decoder resources and battery. Data Saver and forced compatibility skip it.
+
+HD selection reuses that player only for the same session and channel with a
+recently presented frame and limited local buffering. Otherwise the ordinary
+quality switch takes over. Closing, pausing or hiding the viewer releases the
+standby stream. Heartbeats maintain its own permission-checked session.
+The panel does not retain video after closing the player.
+
+Check the Playwright filters `Fast HD|continuous live|workspace visual layout`.
+[Desktop settings](../../tests/ui/visual/desktop/settings.png) and
+[mobile settings](../../tests/ui/visual/mobile/settings.png) use synthetic data.
+Measure cold open and prepared switches separately. A recent browser frame
+does not prove capture-to-display latency. Test native companion apps and
+metered networks separately. Disable Fast HD to return to normal switching.

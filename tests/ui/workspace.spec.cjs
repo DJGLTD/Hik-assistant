@@ -2494,3 +2494,99 @@ test("visible camera grid staggers seven SD feeds and cancels pending work", asy
   await page.waitForTimeout(500);
   expect(await panel.evaluate(p=>p.sampleFeeds.length)).toBe(0);
 });
+
+test("Fast HD is opt-in and hands the prepared video to the viewer without reopening it", async ({page}) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  await panel.getByRole("button",{name:"Settings",exact:true}).click();
+  const enabled = panel.getByRole("checkbox",{name:/Fast HD on this device/});
+  await expect(enabled).not.toBeChecked();
+  await enabled.check();
+  await page.reload();
+  await expect(panel.locator(".camera-tile").first()).toBeVisible();
+  const bytes = require("node:fs").readFileSync(path.join(__dirname,"generated/parts.mp4"));
+  await panel.evaluate(async (p,encoded)=>{
+    const api=p.api.bind(p), hass=p._hass, original=hass.fetchWithAuth.bind(hass);
+    p.fastRequests=[];
+    p.ended=[];
+    p.api=async(action,data,signal)=>{
+      if(action==="native_live") throw Error("No WebRTC");
+      if(action==="live"){
+        const token=data.quality;
+        p.fastRequests.push(token);
+        return {token,quality:token,continuous:true,hasSub:true,url:"/api/hik_assistant/stream/"+token+"/master_playlist.m3u8"};
+      }
+      if(action==="watch_end"){ p.ended.push(data.token); return {}; }
+      if(action==="heartbeat")return {};
+      return api(action,data,signal);
+    };
+    hass.fetchWithAuth=(url,opts)=>{
+      if(!String(url).endsWith("/live.mp4"))return original(url,opts);
+      const data=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+      return Promise.resolve(new Response(new ReadableStream({start(c){c.enqueue(data);}}),
+        {headers:{"X-Hik-Join-Bytes":String(data.length),"Content-Type":'video/mp4; codecs="avc1.42c01e"'}}));
+    };
+    p.selectCamera(p.tiles[0].entry,p.tiles[0].channel);
+    await p.liveView();
+  },bytes.toString("base64"));
+  await panel.evaluate(async p=>{
+    const start=performance.now();
+    while(performance.now()-start<4000){
+      const item=p.standby;
+      if(item?.last && !item.video.seeking && item.video.readyState>=2){
+        p.expectedHd=item.video;
+        p.qualityButton.click();
+        return;
+      }
+      await new Promise(r=>setTimeout(r,10));
+    }
+    throw Error("HD did not become ready");
+  });
+  await expect.poll(()=>panel.evaluate(p=>[p.video===p.expectedHd,p.token,p.fastRequests,p.ended])).toEqual(
+    [true,"main",["sub","main"],["sub"]]);
+  await panel.evaluate(p=>p.endWatch());
+  await expect.poll(()=>panel.evaluate(p=>p.ended)).toEqual(["sub","main"]);
+});
+
+
+test("Fast HD cancels pending and hidden sessions and rejects stale video", async ({page}) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  const outcome=await panel.evaluate(async p=>{
+    p.fastHd.checked=true;
+    p.liveQuality="sub";
+    p.token="sd";
+    p.qualityButton.disabled=false;
+    const ended=[];
+    let release;
+    const pending=new Promise(resolve=>{release=resolve;});
+    const stream={token:"pending",continuous:true,quality:"main"};
+    const api=p.api.bind(p);
+    p.api=async(action,data,...rest)=>{
+      if(action==="live")return pending;
+      if(action==="watch_end"){ended.push(data.token);return {};}
+      return api(action,data,...rest);
+    };
+    let paused=false;
+    Object.defineProperty(p.video,"paused",{configurable:true,get:()=>paused});
+    const opening=p.prepareFastHd("sd");
+    paused=true;
+    p.video.dispatchEvent(new Event("pause"));
+    release(stream);
+    await opening;
+    paused=false;
+    let destroyed=0;
+    p.liveMedia={playParts:()=>({destroy(){destroyed++;}})};
+    stream.token="hidden";
+    await p.prepareFastHd("sd");
+    p.standby.last=performance.now()-1000;
+    const stale=!!p.takeFastHd();
+    Object.defineProperty(document,"hidden",{configurable:true,value:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+    delete document.hidden;
+    delete p.video.paused;
+    p.token=null;
+    return {ended,destroyed,stale,active:!!p.standby};
+  });
+  expect(outcome).toEqual({ended:["pending","hidden"],destroyed:1,stale:false,active:false});
+});
