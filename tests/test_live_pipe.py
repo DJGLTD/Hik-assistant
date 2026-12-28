@@ -76,12 +76,31 @@ async def test_native_hevc_fragments_keep_resolution():
                    input=data, check=True)
 
 
-@pytest.mark.parametrize("kind", ["live", "playback"])
-async def test_continuous_stream_revocation(monkeypatch, kind):
+def test_nvr_track_request():
+    device = SimpleNamespace(device_info=SimpleNamespace(is_nvr=True))
+    start = explorer.parse_time("2026-09-01T10:00:00+01:00")
+    end = explorer.parse_time("2026-09-01T10:03:00+01:00")
+    uri = "rtsp://rec/Streaming/tracks/301/?name=file&size=500"
+    assert explorer.nvr_track_request(device, 3, uri, start, end) == (
+        "/Streaming/tracks/301?starttime=20260901t090000z&endtime=20260901t090300z")
+    assert explorer.nvr_track_request(device, 2, uri, start, end) is None
+    assert explorer.nvr_track_request(device, 3, uri, end, start) is None
+    device.device_info.is_nvr = False
+    assert explorer.nvr_track_request(device, 3, uri, start, end) is None
+
+
+@pytest.mark.parametrize("kind,trial", [
+    ("live", None), ("playback", None), ("playback", "accepted"), ("playback", "rejected"),
+])
+async def test_continuous_stream_revocation(monkeypatch, kind, trial):
     owner = SimpleNamespace(id="alice", is_admin=True, is_active=True)
     device = SimpleNamespace(async_stream_source=AsyncMock(return_value="rtsp://127.0.0.1/local"))
     session = dict(user=owner, entry="rec", channel=1, kind=kind, worker=None,
                    pipe=(device, "rtsp://127.0.0.1/recording", False), seen=monotonic())
+    temporary = SimpleNamespace(close=AsyncMock())
+    if trial:
+        device.async_playback_source = AsyncMock(return_value=("rtsp://127.0.0.1/track", temporary))
+        session["nvr_track"] = (device, "/Streaming/tracks/101")
     ex = SimpleNamespace(prune=lambda: None, hass=Mock(), active={"token": session}, data={"policy": {}})
     view = explorer.ExplorerStreamView(ex)
 
@@ -101,15 +120,22 @@ async def test_continuous_stream_revocation(monkeypatch, kind):
     monkeypatch.setattr(live_pipe, "get_codec_string", lambda _: "avc1.42c01e")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
     monkeypatch.setattr(web, "StreamResponse", Mock(return_value=output))
+    if trial == "rejected":
+        live_pipe.read_init.side_effect = [ValueError("no header"), b"init"]
     with pytest.raises(web.HTTPNotFound):
         await view.get(Request({explorer.KEY_HASS_USER: SimpleNamespace(id="bob")}), "token", "live.mp4")
     assert await view.get(Request({explorer.KEY_HASS_USER: owner}), "token", "live.mp4") is output
     if kind == "playback":
         device.async_stream_source.assert_not_awaited()
-        assert "rtsp://127.0.0.1/recording" in asyncio.create_subprocess_exec.call_args.args
+        expected = "track" if trial == "accepted" else "recording"
+        assert f"rtsp://127.0.0.1/{expected}" in asyncio.create_subprocess_exec.call_args.args
+        mode = web.StreamResponse.call_args.kwargs["headers"]["X-Hik-Playback-Mode"]
+        assert mode == ("track-time" if trial == "accepted" else "indexed")
+        if trial:
+            device.async_playback_source.assert_awaited_once_with("/Streaming/tracks/101", 1)
+            temporary.close.assert_awaited_once()
     output.write.assert_awaited_once_with(b"init")
-    proc.kill.assert_called_once()
-    proc.communicate.assert_awaited_once()
+    assert proc.kill.call_count == proc.communicate.await_count == (2 if trial == "rejected" else 1)
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)

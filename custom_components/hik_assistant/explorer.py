@@ -1159,6 +1159,18 @@ async def picture_search(device, ref, channels, start, end, similarity=60):
         await release(task_id)
 
 
+def nvr_track_request(device, channel, uri, start, end):
+    """Use only a verified NVR main track and a bounded UTC recording interval."""
+    if not getattr(device.device_info, "is_nvr", False) or channel <= 0:
+        return None
+    path = f"/Streaming/tracks/{channel * 100 + 1}"
+    if urlsplit(uri).path.rstrip("/").lower() != path.lower():
+        return None
+    if start.replace(microsecond=0) >= end.replace(microsecond=0):
+        return None
+    return f"{path}?starttime={start:%Y%m%dt%H%M%Sz}&endtime={end:%Y%m%dt%H%M%Sz}"
+
+
 def safe_rtsp(device, uri, start=None, end=None):
     """Restrict the RTSP destination to the configured recorder."""
     parsed = urlsplit(uri)
@@ -2588,6 +2600,9 @@ class ExplorerView(HomeAssistantView):
                                      position=parse_time(body["eventTime"]) if body.get("eventTime") else playback_from)
                     if direct:
                         ex.active[token]["pipe"] = (None, source, convert)
+                        track = nvr_track_request(device, channel, uri, playback_from, end)
+                        if track and body.get("indexedOnly") is not True:
+                            ex.active[token]["nvr_track"] = (device, track)
                         ex.active[token]["native_hevc"] = not convert
                     if interactive and getattr(getattr(worker, "_stream_settings", None), "ll_hls", False):
                         ex.active[token]["early_parts"] = True
