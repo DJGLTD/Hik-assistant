@@ -2382,7 +2382,7 @@ test("continuous live opens fragmented video and falls back once on disconnect",
       return Promise.resolve(new Response(new ReadableStream({start(controller) {
         p.pipeController = controller;
         for (let i=0; i<data.length; i+=8192) controller.enqueue(data.slice(i,i+8192));
-      }}), {headers:{"Content-Type":'video/mp4; codecs="avc1.42c01e"'}}));
+      }}), {headers:{"X-Hik-Join-Bytes":String(data.length),"Content-Type":'video/mp4; codecs="avc1.42c01e"'}}));
     };
     p.selectCamera(p.tiles[0].entry,p.tiles[0].channel);
     await p.liveView();
@@ -2436,4 +2436,32 @@ test("restricted cameras skip native live and recordings use authenticated conti
   await expect.poll(()=>panel.evaluate(p=>p.playbackBufferToken==="direct" && p.video.currentTime>0)).toBe(true);
   expect(direct).toBe(true);
   expect(auth).toBe(true);
+});
+
+test("visible camera grid prepares SD, priority HD and event recording indexes", async ({page}) => {
+  await configureFixture(page);
+  const feeds = [], recording = [];
+  await page.route("**/api/hik_assistant/explorer",async route=>{
+    const body = route.request().postDataJSON();
+    if (body.action==="devices") {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.devices[0].sharedVideo = true;
+      data.devices[0].cameras[0].name = "Test PTZ";
+      return route.fulfill({response,json:data});
+    }
+    if (body.action==="prepare_live") {
+      feeds.push([body.channel,body.quality]);
+      return route.fulfill({json:{prepared:true}});
+    }
+    if (body.action==="events" && body.channel===1) {
+      return route.fulfill({json:{result:[{time:new Date().toISOString(),accessEventId:"test",type:"access"}]}});
+    }
+    if (body.action==="recordings") recording.push(body.channel);
+    return route.continue();
+  });
+  await page.goto("/hik-assistant");
+  await expect.poll(()=>feeds).toEqual(expect.arrayContaining([[1,"main"],[1,"sub"]]));
+  await expect.poll(()=>recording).toContain(1);
+  expect(feeds.length).toBeLessThanOrEqual(4);
 });

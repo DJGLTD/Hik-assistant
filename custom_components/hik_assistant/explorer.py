@@ -41,7 +41,7 @@ ACTION_PERMISSIONS = {
     "search": "acusearch", "search_status": "acusearch", "capture": "acusearch",
     "events": "playback", "viewer_events": "playback", "access_revision": "playback",
     "access_events": "playback", "access_frame": "playback", "recordings": "playback", "play": "playback",
-    "stream_status": "live", "stream_test": "live", "live": "live", "native_live": "live",
+    "prepare_live": "live", "stream_status": "live", "stream_test": "live", "live": "live", "native_live": "live",
     "plates": "anpr", "marks": "anpr", "mark": "mark", "nvr_mark": "plate_list", "mark_and_nvr": "plate_list",
     "nvr_plate_list": "plate_list",
     "ptz": "ptz", "ptz_status": "ptz", "ptz_preset": "ptz",
@@ -1184,6 +1184,9 @@ class Explorer:
         self.data = {}
         self.streams = set()
         self.stream_relays = {}
+        from .shared_video import Pool
+        self.video_pool = Pool(hass)
+        self.ptz_channels = set()
         self.live_workers = {}
         self.recording_index = {}
         self.live_worker_locks = {}
@@ -1598,6 +1601,8 @@ class Explorer:
     async def close_entry(self, entry):
         """Revoke viewing sessions for an unloaded recorder."""
         self.entry_generations[entry] = self.entry_generations.get(entry, 0) + 1
+        await self.video_pool.close_entry(entry)
+        self.ptz_channels = {key for key in self.ptz_channels if key[0] != entry}
         for key in list(self.recording_index):
             if key[0] == entry:
                 del self.recording_index[key]
@@ -2062,7 +2067,7 @@ class ExplorerView(HomeAssistantView):
                                             "permissions": sorted(permissions)})
                     if cameras:
                         devices.append({"id": entry.entry_id, "name": entry.title, "cameras": cameras,
-                                        "panelOnly": bool(getattr(entry, "options", {}).get("panel_only"))})
+                                        "sharedVideo": True, "panelOnly": bool(getattr(entry, "options", {}).get("panel_only"))})
                 return web.json_response({"devices": devices, "user_id": user.id})
             if action == "resolve_camera":
                 entity_id = body.get("entity_id", "")
@@ -2201,6 +2206,7 @@ class ExplorerView(HomeAssistantView):
                         await ptz_request(device, "GET", f"PTZCtrl/channels/{channel}/capabilities")
                     except Exception:
                         return web.json_response({"supported": False, "presets": []})
+                    ex.ptz_channels.add((entry.entry_id, channel))
                     presets = []
                     try:
                         raw = await device.request("GET", f"PTZCtrl/channels/{channel}/presets", present="xml")
@@ -2400,7 +2406,7 @@ class ExplorerView(HomeAssistantView):
                                           "quality": stream_quality(selected_stream),
                                           "audio": getattr(selected_stream, "audio", None),
                                           "hasSub": any(getattr(s, "type_id", None) == 2 and s.enabled for s in camera.streams)})
-            if action == "live":
+            if action in ("live", "prepare_live"):
                 if not camera.streams:
                     raise ValueError("No stream")
                 from .transcode import needs_h264, quality_stream, stream_quality
@@ -2411,22 +2417,27 @@ class ExplorerView(HomeAssistantView):
                     convert = needs_h264(stream.codec)
                 else:
                     convert = bool(compatibility)
-                # Keep shared HLS for grids and extra viewers of the same stream.
-                pipe = (body.get("continuous") is True and
-                        not any(s.get("pipe_key") == (entry.entry_id, stream.id) for s in ex.active.values())
-                        and sum("pipe_key" in s for s in ex.active.values()) < 4)
+                native = body.get("nativeHevc") is True and compatibility == "auto" and needs_h264(stream.codec)
+                warm = action == "prepare_live"
+                # Never start a software encoder for speculation.
+                if warm and convert and not native:
+                    return web.json_response({"prepared": False})
+                key = (entry.entry_id, channel, stream.id, convert, native)
+                feed = None
+                if warm or body.get("continuous") is True:
+                    ptz = (entry.entry_id, channel) in ex.ptz_channels or "ptz" in (camera.name or "").lower()
+                    feed = ex.video_pool.acquire(key, device, channel, stream, convert, native, ptz,
+                                                 warm=warm, priority=body.get("priority") is True)
+                if warm:
+                    return web.json_response({"prepared": feed is not None})
+                pipe = feed is not None
                 worker = None if pipe else await ex.live_worker(entry, device, channel, stream, convert)
                 token = ex.watch(user, entry.entry_id, channel, "live", worker, body.get("purpose"),
                                  address=policy_address(request))
                 ex.audit(user, action, entry.entry_id, channel)
                 ex.active[token]["low_latency"] = body.get("lowLatency") is True
                 if pipe:
-                    ex.active[token]["pipe"] = (device, stream, convert)
-                    ex.active[token]["native_hevc"] = (
-                        body.get("nativeHevc") is True and compatibility == "auto"
-                        and needs_h264(stream.codec)
-                    )
-                    ex.active[token]["pipe_key"] = (entry.entry_id, stream.id)
+                    ex.active[token]["feed"] = feed
                 # Shared viewers join at the newest independent live fragment.
                 early = (body.get("earlyParts") is True and ex.active[token]["low_latency"]
                          and getattr(getattr(worker, "_stream_settings", None), "ll_hls", False))
@@ -2996,7 +3007,7 @@ class ExplorerStreamView(HomeAssistantView):
         if not permitted(ex.data["policy"], user, session["channel"], permission, policy_address(request), session["entry"]):
             raise web.HTTPForbidden()
         if (resource == "live.mp4" and session["kind"] in ("live", "playback")
-                and "pipe" in session):
+                and ("pipe" in session or "feed" in session)):
             from .live_pipe import serve
 
             address = policy_address(request)
@@ -3006,6 +3017,8 @@ class ExplorerStreamView(HomeAssistantView):
                         and user.is_active and permitted(ex.data["policy"], user, session["channel"],
                                                          permission, address, session["entry"]))
 
+            if "feed" in session:
+                return await session.pop("feed").serve(request, allowed)
             return await serve(request, ex.hass, session, allowed)
         if session.get("worker") is None:
             raise web.HTTPNotFound()

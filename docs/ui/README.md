@@ -423,3 +423,27 @@ Test the restricted camera, continuous live, recording fallback, recent event
 previews and frame checks in the isolated fixture. Validate cold starts and jumps
 against hardware separately. Revert via the previous v3.4.4 prerelease and a Core
 restart if needed.
+
+## 3.4.6 shared live video
+
+The visible grid requests up to three nearby SD feeds and HD for its highest
+priority tile. PTZ names and linked access cameras take priority. Hover, focus
+and touch signal camera selection. During continuous live viewing the panel also
+prepares the other quality. Background leases renew every 16 seconds, expire
+after 25 seconds without renewal and skip speculative software encoding.
+There are at most four idle feeds and eight total producers across recorders.
+Existing viewers keep separate authorisation and audit sessions.
+
+The server retains up to 8 MiB or 100 fragments per feed since the last sync
+sample. A joining viewer receives the complete startup group before the player
+seeks to its live edge. PTZ feeds use shorter fragments. A stale or incomplete
+group waits for a keyframe. The authenticated playlist remains the fallback.
+Recent events also trigger an index lookup for the last hour. Media for an
+arbitrary historic seek still requires a recorder connection.
+
+Use tests/test_live_pipe.py for H.264 and HEVC late joins and shutdown tests.
+Use the visible camera grid and continuous live tests for lease requests and
+player fallback. [Desktop](screenshots/pipe-desktop.png) and
+[mobile](screenshots/pipe-mobile.png) use synthetic video. Verify cold and
+warm startup, ongoing delay and resource use on hardware separately. Restore
+v3.4.5 and restart Core to roll back.

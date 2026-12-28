@@ -124,10 +124,31 @@ export function playParts(hass, video, url, offset, fallback, live = false, cont
       buffer.addEventListener("error", reject, {once:true});
       operation();
     });
+    // A late join starts at the latest sync sample. Append the entire catch-up
+    // group before seeking so an older frame cannot flash or pass a timing check.
+    let joinBytes = live && reader ? Number(init.headers.get("X-Hik-Join-Bytes")) : 0;
+    if (joinBytes && (!Number.isSafeInteger(joinBytes) || joinBytes < 0 || joinBytes > 9*1024*1024))
+      throw new Error("Invalid video startup size");
     let response = init;
     while (!signal.aborted) {
       if (reader && started) timer = setTimeout(fail, 5000);
-      const bytes = reader ? (await reader.read()).value : await response.arrayBuffer();
+      let bytes = reader ? (await reader.read()).value : await response.arrayBuffer();
+      if (joinBytes && bytes) {
+        if (bytes.length < joinBytes) {
+          const chunks = [bytes];
+          let length = bytes.length;
+          while (length < joinBytes) {
+            const next = await reader.read();
+            if (next.done) throw new Error("Incomplete video startup");
+            chunks.push(next.value);
+            length += next.value.length;
+          }
+          bytes = new Uint8Array(length);
+          let pos = 0;
+          for (const chunk of chunks) { bytes.set(chunk,pos); pos += chunk.length; }
+        }
+        joinBytes = 0;
+      }
       if (!bytes && started && !live && reader && !signal.aborted) {
         clearTimeout(timer);
         if (source.readyState === "open") source.endOfStream();

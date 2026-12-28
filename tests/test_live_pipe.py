@@ -137,3 +137,87 @@ async def test_live_pipe_limits_initialization():
     reader.feed_data((1024 * 1024).to_bytes(4, "big") + b"moov")
     with pytest.raises(ValueError):
         await live_pipe.read_init(reader)
+
+@pytest.mark.parametrize("codec", ["libx264", "libx265"])
+async def test_late_viewer_can_decode_last_group(codec):
+    from custom_components.hik_assistant.shared_video import Feed, fragment
+
+    ffmpeg = pytest.importorskip("imageio_ffmpeg").get_ffmpeg_exe()
+    relay = TranscodeRelay(ffmpeg, "", copy_video=True)
+    args = relay.output_arguments(fragmented=True, native_hevc=codec == "libx265", ptz=True)
+    source = subprocess.check_output([ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+        "testsrc2=size=320x180:rate=15", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono",
+        "-t", "3", "-c:v", codec, "-threads", "2", "-g", "15", "-bf", "0",
+        *(["-x265-params", "pools=2:log-level=error"] if codec == "libx265" else []),
+        "-c:a", "pcm_mulaw", "-f", "matroska", "-"])
+    data = subprocess.check_output([ffmpeg, "-v", "error", "-i", "-", *args], input=source)
+    reader = asyncio.StreamReader()
+    reader.feed_data(data)
+    reader.feed_eof()
+    init = await live_pipe.read_init(reader)
+    feed = Feed()
+    groups = 0
+    while True:
+        try:
+            sync, packet = await fragment(reader)
+        except asyncio.IncompleteReadError:
+            break
+        groups += int(sync)
+        feed.publish(sync, packet)
+    # Audio interleaving may coalesce several frames into one fragment.
+    assert groups >= 2
+    assert feed.history[0][1] and feed.history[0][0] > 1
+    decoded = subprocess.check_output([ffmpeg, "-v", "error", "-xerror", "-i", "-", "-map", "0:v",
+        "-frames:v", "1", "-f", "rawvideo", "-"], input=init+b"".join(row[2] for row in feed.history))
+    assert len(decoded) == 320*180*3//2
+
+
+async def test_shared_feed_boundaries_and_expiry(hass, monkeypatch):
+    from custom_components.hik_assistant.shared_video import Feed, Pool
+
+    async def produce(self, *args):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(Feed, "run", produce)
+    pool = Pool(hass)
+    def get(ch, priority=False):
+        return pool.acquire(("nvr", ch), None, ch, None, False, False, False, warm=True, priority=priority)
+    one = get(1)
+    assert one is get(1)
+    for ch in range(2,5):
+        assert get(ch)
+    assert get(5) is None
+    assert get(5, True)
+    assert len(pool.feeds) == 4
+    await pool.close_entry("nvr")
+    assert not pool.feeds
+
+
+async def test_shared_feed_checks_each_viewer(monkeypatch):
+    from custom_components.hik_assistant.shared_video import Feed
+
+    feed = Feed()
+    feed.init, feed.codecs = b"init", "avc1.42c01e"
+    feed.publish(True,b"sync")
+    feed.publish(False,b"next")
+    first, second = [], []
+    def output(**kwargs):
+        writer = Mock(prepare=AsyncMock())
+        async def write(data):
+            bucket.append(data)
+        bucket = second if first else first
+        writer.write = write
+        return writer
+
+    monkeypatch.setattr(web, "StreamResponse", output)
+    async def send(bucket, count):
+        return await feed.serve(None,lambda:len(bucket)<count)
+    first_task = asyncio.create_task(send(first,2))
+    await asyncio.sleep(0)
+    second_task = asyncio.create_task(send(second,3))
+    await asyncio.sleep(0)
+    feed.publish(False,b"revoked")
+    await asyncio.gather(first_task,second_task)
+    assert first == [b"init", b"sync"]
+    assert second == [b"init", b"sync", b"next"]
+    assert not feed.readers
