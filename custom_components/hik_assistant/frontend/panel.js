@@ -88,6 +88,8 @@ class HikAssistantPanel extends HTMLElement {
   }
   icon(title, parent) {
     const paths = {
+      Links:"M10 13a5 5 0 0 0 7 0l3-3a5 5 0 1 0-7-7l-2 2 M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 1 0 7 7l2-2",
+      Shield:"M12 3 4 6v6c0 5 5 8 8 10 3-2 8-5 8-10V6z M9 12l2 2 4-4",
       Gallery:"M3 4h18v16H3z M3 16l6-6 5 5 3-3 4 4 M16 8h.01",
       Talk:"M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0z M5 10v1a7 7 0 0 0 14 0v-1 M12 18v4",
       "Edit dashboard":"M4 20l4-1 12-12-3-3L5 16z M14 7l3 3",
@@ -649,6 +651,73 @@ class HikAssistantPanel extends HTMLElement {
         main:has(.viewer:not([hidden]) .timeline-panel:not([hidden])) .bottom-nav span { display:none }
         .viewer:not(.immersive):has(.timeline-panel:not([hidden])) .stage { max-height:clamp(128px,calc(100dvh - 514px),32vh) }
       }
+
+      /* Settings uses the shared camera fields without changing playback or search. */
+      .settings-sections { display:contents }
+      .tool-container:not(.settings-open) .camera-heading svg { display:none }
+      .settings-open { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; container-type:inline-size }
+      .settings-open section { min-width:0; margin:0; padding:clamp(16px,2vw,24px); grid-column:1/-1; overflow-wrap:anywhere }
+      .settings-open h2 { display:flex; gap:12px; align-items:center; margin:0 0 14px; font-size:20px; line-height:1.2; letter-spacing:-.02em }
+      .settings-open h2 svg { order:-1; color:var(--hik-accent); background:var(--hik-soft); border-radius:10px;
+        width:36px; height:36px; padding:7px }
+      .settings-open h3 { margin:0; font-size:16px }
+      .settings-open p { color:var(--hik-muted); font-size:14px; line-height:1.55; margin:8px 0 16px }
+      .settings-open p:empty,.settings-open div:empty { display:none }
+      .settings-open button { margin:0; min-height:44px; color:var(--hik-text); background:var(--hik-raised); max-width:100%; font-size:14px }
+      .settings-open button:disabled { opacity:.55; cursor:default }
+      .settings-open button:hover { border-color:var(--hik-accent) }
+      .settings-open button[aria-busy=true] { opacity:.7; cursor:progress }
+      .settings-open label { min-width:0; display:flex; margin:0; gap:6px }
+      .settings-open :is(select,input,textarea) { min-width:0; width:100%; min-height:44px; background:var(--hik-bg); font-size:16px }
+      .settings-open label:has(input[type=checkbox]) { flex-direction:row; align-items:center; gap:12px; min-height:44px; color:var(--hik-text); cursor:pointer }
+      .settings-open input[type=checkbox] { order:-1; width:20px; height:20px; min-height:20px; flex:none; margin:0 }
+      .settings-open .live-options,.camera-preferences,.session-columns,.policy-fields,.permission-scopes,.pairings > div {
+        grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 20px }
+      .settings-open .live-options,.settings-open .camera-preferences,.session-columns,.policy-fields,.permission-scopes,.pairings > div { display:grid }
+      .settings-open .live-options > :is(h2,p),.policy-fields > h3,.permission-scopes,.permission-scopes > p,
+      .settings-open .camera-preferences > label:last-child,.settings-open .policy-fields > label:has(input[type=number]) { grid-column:1/-1 }
+      .settings-open .live-options h2 { margin:0 }
+      .settings-open .live-options > p { margin:0; font-size:12px }
+      .settings-open .camera-switches { display:flex; flex-direction:column; justify-content:center; gap:8px }
+      .settings-open .camera-switches label:has(input[type=checkbox]) { padding:12px; border:1px solid var(--hik-line); border-radius:12px; min-height:64px }
+      .settings-open .camera-switches label:has(input:checked) { background:var(--hik-soft); border-color:var(--hik-accent) }
+      .settings-open .stream-check,.settings-open .access-links:not(.expanded) { grid-column:auto }
+      .settings-open :has(+ .access-links.expanded).stream-check { grid-column:1/-1 }
+      .settings-open .stream-check > label { margin:0 0 12px }
+      .settings-open .access-links:not(.expanded) { display:flex; flex-direction:column; align-items:start }
+      .settings-open .access-links:not(.expanded) > button { margin:auto 0 0 }
+      .settings-open .access-links:not(.expanded) p { margin-top:0 }
+      .settings-open h2 select { margin-left:auto; width:auto; max-width:50%; font-size:14px; font-weight:500 }
+      .settings-open section { scroll-margin-block:20px 100px }
+      .settings-open :is(input,select,button,textarea,summary) { scroll-margin-bottom:106px }
+      .settings-open .session-columns p { color:var(--hik-text) }
+      .settings-open .diagnostic-results:not(:empty),.pairings > div,.policy-fields > h3,.camera-access:not(:empty),
+      .settings-open details { border-top:1px solid var(--hik-line); padding-top:16px; margin-top:16px }
+      .settings-open .diagnostic-results button,.settings-open .access-links button { margin:4px 8px 4px 0 }
+      .pairings > div { margin-bottom:16px }
+      .pairings > div > div { grid-column:1/-1 }
+      .settings-open .proxy-policy-field { margin:0 }
+      .settings-open summary { min-height:44px; cursor:pointer }
+      .settings-open textarea { font:14px/1.5 monospace; resize:vertical }
+      .settings-open .policy-save { background:var(--hik-accent); color:var(--text-primary-color,#fff); margin-top:12px }
+      .permission-scopes fieldset { margin:0; padding:8px 16px; border-radius:12px; border:1px solid var(--hik-line); min-width:0 }
+      .permission-scopes legend { font-weight:600; padding:0 6px }
+      .session-columns > div { min-width:0; background:var(--hik-raised); padding:14px; border-radius:12px }
+      .session-columns p:last-child { margin-bottom:0 }
+      .settings-open .viewer-monitor-status { display:block; margin-top:12px; color:var(--hik-muted) }
+      .audit-actions { display:flex; align-items:end; gap:8px; flex-wrap:wrap }
+      .audit-actions label { flex:1 1 240px }
+      @container (max-width:760px) {
+        .settings-open section { grid-column:1/-1 !important }
+        .settings-open .live-options,.policy-fields,.session-columns,.permission-scopes,.pairings > div { grid-template-columns:minmax(0,1fr) }
+        .settings-open h2 { font-size:18px }
+        .settings-open button { flex:auto }
+        .settings-open .access-links > button,.settings-open .stream-check > button,.settings-open .access-policy > button { width:100% }
+      }
+      @container (max-width:460px) {
+        .settings-open .camera-preferences { grid-template-columns:minmax(0,1fr) }
+        .audit-actions label { flex-basis:100% }
+      }
     `;
     const main = this.el("main", undefined, root);
     const masthead = this.el("header", undefined, main); masthead.className = "workspace-header";
@@ -657,7 +726,7 @@ class HikAssistantPanel extends HTMLElement {
     this.icon("Cameras", mark);
     const identity = this.el("div", undefined, brand);
     this.el("p", "CCTV WORKSPACE", identity).className = "workspace-eyebrow";
-    this.el("h1", "Hik Assistant", identity);
+    this.workspaceTitle = this.el("h1", "Hik Assistant", identity);
     this.workspaceCount = this.el("p", "Loading cameras…", masthead);
     this.workspaceCount.className = "workspace-count";
     this.grid = this.el("div", undefined, main);
@@ -921,7 +990,8 @@ class HikAssistantPanel extends HTMLElement {
     const controls = this.el("section", undefined, this.tools);
     this.toolControls = controls;
     controls.hidden = true;
-    this.el("h2", "Camera", controls);
+    const cameraHeading = this.el("h2", "Camera", controls);
+    cameraHeading.className = "camera-heading";
     this.entry = this.el("select", undefined, controls);
     this.channel = this.el("select", undefined, controls);
     this.entry.setAttribute("aria-label", "Recorder");
@@ -936,6 +1006,7 @@ class HikAssistantPanel extends HTMLElement {
       catch { this.status.textContent = "Fast HD preference applies to this session only."; }
     };
     this.purpose = this.field(controls, "Purpose of access");
+    this.icon("Cameras", cameraHeading);
     this.purpose.placeholder = "e.g. incident review";
     this.purpose.maxLength = 128;
     const media = window.MediaSource || window.ManagedMediaSource;
@@ -985,7 +1056,7 @@ class HikAssistantPanel extends HTMLElement {
       this.liveView(this.viewCamera));
     this.liveAfterPlayback.hidden = true;
     this.results = this.el("section", undefined, this.tools);
-    this.settingsArea = this.el("div", undefined, this.tools); this.settingsArea.hidden = true;
+    this.settingsArea = this.el("div", undefined, this.tools); this.settingsArea.className = "settings-sections"; this.settingsArea.hidden = true;
     this.openTool(null);
     this._hass.connection.subscribeEvents(event => {
       const mark = event.data;
@@ -3485,7 +3556,12 @@ class HikAssistantPanel extends HTMLElement {
       else this.clearNotifications();
     }
     this.toolControls.hidden = !this.activeTool || this.activeTool === "Notifications";
-    this.toolControls.classList.toggle("live-options", this.activeTool === "Settings");
+    const settingsOpen = this.activeTool === "Settings";
+    this.workspaceTitle.textContent = settingsOpen ? "Settings" : "Hik Assistant";
+    this.tools.classList.toggle("settings-open", settingsOpen);
+    this.toolControls.classList.toggle("live-options", settingsOpen);
+    this.layoutPreferences(settingsOpen);
+    if (this.settingsJump) this.settingsJump.hidden = !settingsOpen;
     this.fastHd.parentElement.hidden = this.activeTool !== "Settings";
     this.settingsArea.hidden = this.activeTool !== "Settings";
     this.playbackArea.hidden = this.activeTool !== "Playback";
@@ -5391,18 +5467,49 @@ class HikAssistantPanel extends HTMLElement {
     types.delete("all");
     return [...types].sort();
   }
-  accessLinkSettings(parent) {
+  layoutPreferences(enabled) {
+    // Move the original inputs, preserving their handlers and selected values.
+    if (enabled === !!this.preferences) return;
+    if (!enabled) {
+      this.preferences.before(this.entry,this.channel,this.compatible.parentElement,
+        this.fastHd.parentElement,this.purpose.parentElement);
+      this.preferences.remove();
+      this.switches.remove();
+      this.preferences = null;
+      return;
+    }
+    const preferences = this.preferences = this.el("div");
+    preferences.className = "camera-preferences";
+    const switches = this.switches = this.el("div");
+    switches.className = "camera-switches";
+    this.entry.before(preferences,switches);
+    for (const [input, name] of [[this.entry,"Recorder"],[this.channel,"Camera"]])
+      this.el("label", name, preferences).append(input);
+    preferences.append(this.purpose.parentElement);
+    switches.append(this.compatible.parentElement,this.fastHd.parentElement);
+  }
+  settingsSection(parent, title, icon, name) {
     const section = this.el("section", undefined, parent);
-    this.el("h2", "AK Access Control links", section);
-    this.el("p", "Pair access devices and event types with one or more cameras. Recorded images are captured when the NVR has indexed the recording.", section);
+    section.className = name;
+    const heading = this.el("h2", title, section);
+    heading.id = "settings-" + name;
+    section.setAttribute("aria-labelledby", heading.id);
+    this.icon(icon, heading);
+    return section;
+  }
+  accessLinkSettings(parent) {
+    const section = this.settingsSection(parent, "AK Access Control links", "Links", "access-links");
+    this.el("p", "Link intercom and gate events to cameras. Recorded images appear once the NVR indexes the footage.", section);
     const form = this.el("div", undefined, section);
-    this.button(section, "Load access links", async () => {
+    const load = this.button(section, "Load access links", async () => {
       const data = await this.api("access_links");
       const settings = await this.api("settings");
       form.replaceChildren();
       if (!data.installed) { this.el("p", "AK Access Control is not configured in Home Assistant.", form); return; }
       if (!data.devices.length) { this.el("p", "No access devices found.", form); return; }
+      section.classList.add("expanded");
       const rows = this.el("div", undefined, form);
+      rows.className = "pairings";
       const add = (link = {}) => {
         const row = this.el("div", undefined, rows);
         const select = (label, options, value) => {
@@ -5460,10 +5567,11 @@ class HikAssistantPanel extends HTMLElement {
         this.status.textContent = "Access links saved.";
       });
     });
+    section.insertBefore(load, form);
   }
   streamDiagnostics(parent) {
-    const section = this.el("section", undefined, parent);
-    this.el("h2", "Stream diagnostics", section);
+    const section = this.settingsSection(parent, "Stream diagnostics", "Live view", "stream-check");
+    this.el("p", "Check encryption, video and audio for a camera.", section);
     const camera = this.el("select", undefined, this.el("label", "Camera", section));
     const output = this.el("div", undefined, section);
     output.setAttribute("role", "status");
@@ -5476,7 +5584,7 @@ class HikAssistantPanel extends HTMLElement {
       return true;
     }).catch(() => false);
     camera.onchange = () => output.replaceChildren();
-    this.button(section, "Check stream configuration", async () => {
+    const check = this.button(section, "Check stream configuration", async () => {
       if (!await loadCameras) throw new Error("Could not load cameras.");
       if (!camera.value) throw new Error("Select a camera.");
       const split = camera.value.lastIndexOf(":");
@@ -5540,21 +5648,41 @@ class HikAssistantPanel extends HTMLElement {
         }
       }
     });
+    section.insertBefore(check, output);
+    output.className = "diagnostic-results";
   }
   settings(main) {
-    this.accessLinkSettings(main);
+    const jump = this.el("select",undefined,this.toolControls.querySelector("h2"));
+    jump.setAttribute("aria-label","Jump to settings section");
+    this.el("option","Jump to…",jump).value = "";
+    jump.onchange = () => {
+      const heading = this.shadowRoot.getElementById(jump.value);
+      if (!heading) return;
+      jump.value = "";
+      heading.tabIndex = -1;
+      heading.focus({preventScroll:true});
+      heading.parentElement.scrollIntoView({block:"start"});
+    };
+    this.settingsJump = jump;
     this.streamDiagnostics(main);
-    const section = this.el("section", undefined, main);
-    this.el("h2", "Access and activity", section);
+    this.accessLinkSettings(main);
+    const section = this.settingsSection(main, "Access and activity", "Shield", "access-policy");
+    this.el("p", "Administrators have full access. Grant other users onsite and remote permissions per camera. Standard camera entities follow Home Assistant permissions and are excluded from this activity log.", section);
     const form = this.el("div", undefined, section);
-    this.el("p", "Administrators have full access in Hik Assistant. Other users see no dashboard cameras until you grant permissions. Native Home Assistant camera entities use Home Assistant access and are not tracked here.", section);
-    const editor = this.el("textarea", undefined, section);
+    form.className = "policy-fields";
+    const advanced = this.el("details", undefined, section);
+    this.el("summary", "Advanced policy editor", advanced);
+    const editor = this.el("textarea", undefined, advanced);
+    editor.setAttribute("aria-label", "Access policy JSON");
+    editor.spellcheck = false;
     editor.rows = 10;
+    const policyWarning = this.el("p","",section);
+    policyWarning.setAttribute("role","alert");
     const cameraAccess = this.el("div", undefined, section);
     cameraAccess.className = "camera-access";
     let enforceAccess, accessRecorders = [];
-    this.button(section, "Load settings and activity", async () => {
-      const data = await this.api("settings");
+    const load = this.button(section, "Load settings and activity", async () => {
+      const [data,users] = await Promise.all([this.api("settings"),this._hass.callWS({type:"config/auth/list"})]);
       editor.value = JSON.stringify(data.policy, null, 2);
       cameraAccess.replaceChildren();
       this.el("h3", "Camera access enforcement", cameraAccess);
@@ -5584,8 +5712,8 @@ class HikAssistantPanel extends HTMLElement {
           row.querySelector("button").textContent = restricted ? "Restore standard entities" : "Restrict to Hik Assistant";
         });
       }
-      const users = await this._hass.callWS({type:"config/auth/list"});
       form.replaceChildren();
+      this.el("h3", "Networks and retention", form);
       const networks = this.field(form, "Local networks (CIDR, comma separated)");
       networks.value = (data.policy.local_networks || []).join(", ");
       const proxyField = this.el("div", undefined, form);
@@ -5601,6 +5729,7 @@ class HikAssistantPanel extends HTMLElement {
         p.audit_limit = Number(retention.value);
         editor.value = JSON.stringify(p, null, 2);
       };
+      this.el("h3", "Camera permissions", form);
       const userLabel = this.el("label", "Home Assistant user", form);
       const user = this.el("select", undefined, userLabel);
       const cameraLabel = this.el("label", "Camera", form);
@@ -5611,6 +5740,7 @@ class HikAssistantPanel extends HTMLElement {
       this.el("option", "Select a camera", camera).value = "";
       for (const c of data.cameras) this.el("option", c.name, camera).value = c.key;
       const checks = this.el("div", undefined, form);
+      checks.className = "permission-scopes";
       const render = () => {
         checks.replaceChildren();
         if (!user.value || !camera.value) {
@@ -5624,11 +5754,12 @@ class HikAssistantPanel extends HTMLElement {
         }
         const policy = JSON.parse(editor.value);
         for (const scope of ["local", "remote"]) {
-          this.el("h3", scope === "local" ? "Onsite" : "Remote", checks);
+          const group = this.el("fieldset", undefined, checks);
+          this.el("legend", scope === "local" ? "Onsite" : "Remote", group);
           for (const permission of ["live","playback","talk","ptz","anpr","mark","plate_list","acusearch","acuseek"]) {
             const names = {live:"Live view", playback:"Playback", ptz:"PTZ control", anpr:"ANPR review",
               talk:"Talk through speaker", mark:"Mark review labels", plate_list:"Update camera plate list", acusearch:"AcuSearch", acuseek:"AcuSeek"};
-            const label = this.el("label", names[permission], checks);
+            const label = this.el("label", names[permission], group);
             const box = this.el("input", undefined, label);
             box.type = "checkbox";
             box.checked = (policy.users?.[user.value]?.[camera.value]?.[scope] || []).includes(permission);
@@ -5646,7 +5777,32 @@ class HikAssistantPanel extends HTMLElement {
           }
         }
       };
-      user.onchange = camera.onchange = render;
+      user.onchange = camera.onchange = () => this.run(render);
+      enforceAccess.onchange = () => {
+        const policy = JSON.parse(editor.value);
+        policy.enforce_panel_only = enforceAccess.checked;
+        editor.value = JSON.stringify(policy, null, 2);
+      };
+      editor.oninput = () => {
+        try {
+          const policy = JSON.parse(editor.value);
+          if (!policy || Array.isArray(policy) || typeof policy !== "object") throw Error();
+          networks.value = (policy.local_networks || []).join(", ");
+          proxies.value = (policy.proxy_networks || []).join(", ");
+          retention.value = policy.audit_limit ?? 10000;
+          enforceAccess.checked = policy.enforce_panel_only === true;
+          render();
+          editor.setCustomValidity("");
+          save.disabled = false;
+        } catch {
+          editor.setCustomValidity("Enter a valid policy object.");
+          save.disabled = true;
+        }
+        form.inert = cameraAccess.inert = save.disabled;
+        editor.setAttribute("aria-invalid",String(save.disabled));
+        policyWarning.textContent = save.disabled ? "Correct the JSON before editing permissions or saving." : "";
+      };
+      editor.oninput();
       networks.onchange = () => {
         const p = JSON.parse(editor.value);
         p.local_networks = networks.value.split(",").map(s => s.trim()).filter(Boolean);
@@ -5657,12 +5813,12 @@ class HikAssistantPanel extends HTMLElement {
         p.proxy_networks = proxies.value.split(",").map(s => s.trim()).filter(Boolean);
         editor.value = JSON.stringify(p, null, 2);
       };
-      render();
+      advanced.hidden = save.hidden = false;
       this.activityCameras = data.cameras;
       this.auditOffset = 0;
       await this.loadActivity();
     });
-    this.button(section, "Save access policy", async () => {
+    const save = this.button(section, "Save access policy", async () => {
       if (!editor.value) throw new Error("Load settings first.");
       const policy = JSON.parse(editor.value);
       policy.enforce_panel_only = !!enforceAccess?.checked;
@@ -5679,33 +5835,50 @@ class HikAssistantPanel extends HTMLElement {
       }
       this.status.textContent = affected.length ? "Access policy saved. Recorder integrations are reloading." : "Access policy saved.";
     });
-    this.el("h3", "Current viewers", section);
-    this.viewerMonitorStatus = this.el("small", "Open Settings to monitor viewers.", section);
+    section.insertBefore(load, form);
+    section.insertBefore(cameraAccess, advanced);
+    save.hidden = advanced.hidden = true;
+    save.className = "policy-save";
+    const monitor = this.settingsSection(main, "Live activity", "Grid", "live-monitor");
+    const sessions = this.el("div", undefined, monitor);
+    sessions.className = "session-columns";
+    const viewers = this.el("div", undefined, sessions);
+    const searches = this.el("div", undefined, sessions);
+    this.el("h3", "Current viewers", viewers);
+    this.viewerMonitorStatus = this.el("small", "Checking sessions…", monitor);
     this.viewerMonitorStatus.className = "viewer-monitor-status";
     this.viewerMonitorStatus.setAttribute("role", "status");
-    this.activeViewers = this.el("div", "", section);
-    this.el("h3", "Current searches", section);
-    this.activeSearches = this.el("div", "", section);
-    this.el("h3", "Activity history", section);
-    this.auditQuery = this.field(section, "Filter activity");
+    this.activeViewers = this.el("div", "", viewers);
+    this.el("h3", "Current searches", searches);
+    this.activeSearches = this.el("div", "", searches);
+    const history = this.settingsSection(main, "Activity history", "Playback", "audit-history");
+    const actions = this.el("div", undefined, history);
+    actions.className = "audit-actions";
+    this.auditQuery = this.field(actions, "Filter activity");
+    this.auditQuery.placeholder = "User, camera or action";
+    this.button(actions, "Load history", async () => { this.auditOffset = 0; await this.loadActivity(); });
     this.auditQuery.onchange = () => this.run(async () => { this.auditOffset = 0; await this.loadActivity(); });
     this.auditOffset = 0;
-    this.button(section, "Previous page", async () => {
+    this.auditPrevious = this.button(actions, "Previous page", async () => {
       this.auditOffset = Math.max(0, this.auditOffset - 100); await this.loadActivity();
     });
-    this.button(section, "Next page", async () => {
+    this.auditNext = this.button(actions, "Next page", async () => {
       if (this.auditOffset + 100 < (this.auditTotal || 0)) this.auditOffset += 100;
       await this.loadActivity();
     });
-    this.button(section, "Export retained activity", async () => {
+    this.button(actions, "Export retained activity", async () => {
       const data = await this.api("audit_export");
       const url = URL.createObjectURL(new Blob([JSON.stringify(data.audit, null, 2)], {type:"application/json"}));
       const link = this.el("a"); link.href = url; link.download = "hik-assistant-activity.json";
       link.click(); URL.revokeObjectURL(url);
     });
-    this.auditSummary = this.el("p", "", section);
-    const wrap = this.el("div", undefined, section); wrap.className = "table-wrap";
+    this.auditNext.disabled = this.auditPrevious.disabled = true;
+    this.auditSummary = this.el("p", "", history);
+    this.auditSummary.setAttribute("role","status");
+    const wrap = this.el("div", undefined, history); wrap.className = "table-wrap";
     this.auditTable = this.el("table", undefined, wrap); this.auditTable.className = "activity-table";
+    for (const heading of main.querySelectorAll("section > h2"))
+      this.el("option",heading.textContent,jump).value = heading.id;
   }
   cameraName(entry, channel) {
     return this.activityCameras?.find(c => c.key === `${entry}:${channel}`)?.name || `${entry} / ${channel}`;
@@ -5775,6 +5948,8 @@ class HikAssistantPanel extends HTMLElement {
     }
     if (controller.signal.aborted) return;
     this.auditTotal = data.total;
+    this.auditPrevious.disabled = offset === 0;
+    this.auditNext.disabled = offset + 100 >= data.total;
     this.auditSummary.textContent = data.total ? `${offset + 1}–${offset + data.records.length} of ${data.total}` : "No matching activity.";
     this.auditTable.replaceChildren();
     const head = this.el("tr", undefined, this.el("thead", undefined, this.auditTable));

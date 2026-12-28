@@ -2590,3 +2590,43 @@ test("Fast HD cancels pending and hidden sessions and rejects stale video", asyn
   });
   expect(outcome).toEqual({ended:["pending","hidden"],destroyed:1,stale:false,active:false});
 });
+
+test("settings keep onsite and remote permissions independent and guard invalid edits", async ({page}, info) => {
+  await openPanel(page);
+  const panel = page.locator("hik-assistant-panel");
+  await panel.evaluate(p => {
+    const api = p.api.bind(p);
+    const call = p._hass.callWS.bind(p._hass);
+    p._hass.callWS = (msg,...args) => msg.type === "config/auth/list"
+      ? Promise.resolve([{id:"tester",name:"Test operator",is_active:true,group_ids:[]}]) : call(msg,...args);
+    p.api = async (action,body,...args) => {
+      if (action === "settings") return {policy:{users:{},audit_limit:5000},cameras:[{key:"rec:1",name:"North entrance"}],recorders:[]};
+      if (action === "save_policy") { p.savedPolicy = body.policy; return {}; }
+      return api(action,body,...args);
+    };
+  });
+  await panel.getByRole("button",{name:"Settings",exact:true}).click();
+  await panel.getByLabel("Jump to settings section").selectOption({label:"Activity history"});
+  await expect(panel.getByRole("heading",{name:"Activity history"})).toBeFocused();
+  await panel.getByRole("button",{name:"Load settings and activity"}).click();
+  await panel.getByLabel("Home Assistant user").selectOption("tester");
+  await panel.locator(".policy-fields").getByRole("combobox",{name:"Camera",exact:true}).selectOption("rec:1");
+  const permissions = ["live","playback","talk","ptz","anpr","mark","plate_list","acusearch","acuseek"];
+  for (const name of ["Onsite","Remote"]) {
+    const boxes = panel.getByRole("group",{name,exact:true}).getByRole("checkbox");
+    await expect(boxes).toHaveCount(permissions.length);
+    for (const box of await boxes.all()) await box.check();
+  }
+  await panel.getByRole("group",{name:"Remote"}).getByLabel("Live view").uncheck();
+  expect(await panel.locator(".policy-fields").evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  if (process.env.CAPTURE_POLICY) await panel.locator(".policy-fields").screenshot({path:path.join("test-results", "policy-"+info.project.name+".png")});
+  await panel.getByText("Advanced policy editor").click();
+  const editor = panel.getByLabel("Access policy JSON");
+  const original = await editor.inputValue();
+  const save = panel.getByRole("button",{name:"Save access policy"});
+  await editor.fill("{");
+  await expect(save).toBeDisabled();
+  await editor.fill(original);
+  await save.click();
+  await expect.poll(() => panel.evaluate(p => p.savedPolicy?.users.tester["rec:1"])).toEqual({local:permissions,remote:permissions.slice(1)});
+});

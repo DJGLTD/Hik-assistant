@@ -41,6 +41,7 @@ test("activity requests discard superseded results", async () => {
   const {panel} = setup();
   let first, firstSignal;
   Object.assign(panel, {
+    auditPrevious:{}, auditNext:{},
     auditOffset:0, auditQuery:{value:"old"}, auditSummary:{}, auditTable:{replaceChildren() {}},
     el:() => ({dataset:{}})
   });
@@ -58,6 +59,8 @@ test("activity requests discard superseded results", async () => {
   first({total:99, records:[]});
   await old;
   assert.equal(panel.auditTotal, 0);
+  assert.equal(panel.auditPrevious.disabled, true);
+  assert.equal(panel.auditNext.disabled, true);
   assert.equal(panel.auditSummary.textContent, "No matching activity.");
 });
 

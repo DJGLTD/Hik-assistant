@@ -1,5 +1,27 @@
 # Hik Assist interface
 
+## Settings – 3.5.0
+
+Camera preferences stay at the top. Use **Jump to** to move keyboard focus to
+diagnostics, AK Access Control links, access and activity, live activity or
+activity history. Diagnostics and pairing share a row on wide screens. On
+phones, sections stack and keep the same reading order.
+
+**Load settings and activity** opens network exclusions, retention, camera
+permissions and recorder restrictions. Onsite and remote grants are independent
+for live video, playback, talk, PTZ, ANPR, review labels, plate lists, AcuSearch
+and AcuSeek. The advanced JSON editor updates the form and blocks saving
+malformed JSON. Home Assistant still governs standard camera entities.
+Live activity refreshes while Settings is visible. History can be loaded,
+filtered, paged and exported without opening the policy editor.
+
+Compare the [desktop](../../tests/ui/visual/desktop/settings.png) and
+[mobile](../../tests/ui/visual/mobile/settings.png) fixture views with the
+same files at v3.4.9. Run the workspace and visual Playwright specs against
+the isolated Home Assistant fixture. The permission test uses a synthetic
+operator and intercepts saves. Physical companion app checks and camera
+latency measurements are separate from these layout tests.
+
 ## Continuous live PTZ – 3.4.3
 
 All panel video paths initialise PTZ for an authorised camera. Movement stops
