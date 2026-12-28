@@ -13,6 +13,7 @@ from .live_pipe import read_init
 from .transcode import TranscodeRelay
 
 LIMIT = 8 * 1024 * 1024
+MAX_WARM = 7
 
 
 def boxes(data):
@@ -71,8 +72,13 @@ class Feed:
     def __init__(self, pool=None):
         self.pool = pool
         self.readers = 0
+        self.reserved = 0
         self.until = monotonic() + 8
         self.history = deque()
+        # A writer awaiting socket drain can miss the last packets before a
+        # sync sample. Keep a short tail for existing subscribers only.
+        self.tail = deque()
+        self.tail_size = 0
         self.size = self.sequence = 0
         self.changed = asyncio.Event()
         self.closed = False
@@ -80,6 +86,14 @@ class Feed:
 
     def publish(self, sync, chunk):
         if sync:
+            self.tail.clear()
+            self.tail_size = 0
+            if self.readers:
+                for item in reversed(self.history):
+                    if len(self.tail) >= 16 or self.tail_size + len(item[2]) > LIMIT // 4:
+                        break
+                    self.tail.appendleft(item)
+                    self.tail_size += len(item[2])
             self.history.clear()
             self.size = 0
             self.group_start = monotonic()
@@ -87,7 +101,9 @@ class Feed:
         self.sequence += 1
         self.history.append((self.sequence, sync, chunk))
         self.size += len(chunk)
-        while self.size > LIMIT or len(self.history) > 100:
+        while self.tail and self.tail_size + self.size > LIMIT:
+            self.tail_size -= len(self.tail.popleft()[2])
+        while self.size > LIMIT or len(self.history) > 160:
             self.size -= len(self.history.popleft()[2])
         self.changed.set()
         self.changed = asyncio.Event()
@@ -106,7 +122,7 @@ class Feed:
                     relay.binary, "-nostdin", "-loglevel", "error", "-threads", "2",
                     "-filter_threads", "2", "-rtsp_transport", "tcp", "-analyzeduration", "60000",
                     "-probesize", "131072", "-max_delay", "0", "-i", source,
-                    *relay.output_arguments(fragmented=True, native_hevc=native, ptz=ptz),
+                    *relay.output_arguments(fragmented=True, native_hevc=native, ptz=ptz, live=True),
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
                 self.init = await read_init(process.stdout)
                 self.codecs = get_codec_string(self.init)
@@ -129,6 +145,7 @@ class Feed:
 
     async def serve(self, request, allowed):
         self.readers += 1
+        self.reserved = 0
         response = None
         cursor = None
         try:
@@ -147,6 +164,8 @@ class Feed:
                         break
                     await response.write(self.init)
                 if cursor is not None:
+                    if batch and cursor + 1 < batch[0][0]:
+                        batch = tuple(self.tail) + batch
                     for number, _, chunk in batch:
                         if number <= cursor:
                             continue
@@ -176,27 +195,37 @@ class Pool:
         self.feeds = {}
 
     def trim(self):
-        idle = sorted(((k, f) for k, f in self.feeds.items() if not f.readers),
+        idle = sorted(((k, f) for k, f in self.feeds.items() if not f.readers and f.reserved <= monotonic()),
                       key=lambda item: item[1].until)
-        for key, feed in idle[:-4]:
+        for key, feed in idle[:-MAX_WARM]:
             self.feeds.pop(key)
             feed.task.cancel()
 
     def acquire(self, key, device, channel, stream, convert, native, ptz, *, warm=False, priority=False):
         feed = self.feeds.get(key)
         if feed and not feed.closed:
+            if not warm:
+                # Protect the gap between issuing a ticket and its media GET.
+                feed.reserved = monotonic() + 5
             feed.until = monotonic() + (25 if warm else 8)
             return feed
-        idle = [(k, f) for k, f in self.feeds.items() if not f.readers]
-        if len(idle) >= 4 or len(self.feeds) >= 8:
+        idle = [(k, f) for k, f in self.feeds.items() if not f.readers and f.reserved <= monotonic()]
+        if len(idle) >= MAX_WARM or len(self.feeds) >= 8:
+            # Let visible SD tiles reclaim idle HD slots after closing a viewer.
+            if warm and not priority and getattr(stream, "type_id", None) == 2:
+                idle = [(k, f) for k, f in idle if getattr(f, "main", False)]
+                priority = bool(idle)
             if not idle or (warm and not priority):
                 return None
             victim, old = min(idle, key=lambda item: item[1].until)
             self.feeds.pop(victim)
             old.task.cancel()
         feed = self.feeds[key] = Feed(self)
+        feed.main = getattr(stream, "type_id", None) == 1
         if warm:
             feed.until = monotonic() + 25
+        else:
+            feed.reserved = monotonic() + 5
         feed.task = self.hass.async_create_background_task(
             feed.run(self.hass, device, channel, stream, convert, native, ptz), "Hik Assistant shared live video")
 

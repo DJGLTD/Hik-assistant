@@ -161,7 +161,7 @@ export function playParts(hass, video, url, offset, fallback, live = false, cont
       if (!started && buffer.buffered.length && buffer.buffered.end(0) > offset) {
         started = true;
         const last = live ? buffer.buffered.length - 1 : 0;
-        video.currentTime = live ? Math.max(buffer.buffered.start(last), buffer.buffered.end(last) - .2)
+        video.currentTime = live ? Math.max(buffer.buffered.start(last), buffer.buffered.end(last) - .12)
           : Math.max(offset, buffer.buffered.start(0));
         video.play().catch(() => {});
       }
@@ -170,8 +170,8 @@ export function playParts(hass, video, url, offset, fallback, live = false, cont
         const gap = edge - video.currentTime;
         // Keep enough headroom for a fragment and network jitter. Skip a
         // backlog only into the newest buffered range, never across playback.
-        if (gap > .45) video.currentTime = Math.max(video.buffered.start(video.buffered.length - 1), edge - .2);
-        const rate = gap > .31 && gap <= .45 ? 1.08 : 1;
+        if (gap > .34) video.currentTime = Math.max(video.buffered.start(video.buffered.length - 1), edge - .12);
+        const rate = gap > .22 && gap <= .34 ? 1.08 : 1;
         if (video.playbackRate !== rate) video.playbackRate = rate;
       }
       if (started && buffer.buffered.length && video.currentTime - buffer.buffered.start(0) > 40)

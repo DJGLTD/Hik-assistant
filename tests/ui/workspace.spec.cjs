@@ -2463,5 +2463,34 @@ test("visible camera grid prepares SD, priority HD and event recording indexes",
   await page.goto("/hik-assistant");
   await expect.poll(()=>feeds).toEqual(expect.arrayContaining([[1,"main"],[1,"sub"]]));
   await expect.poll(()=>recording).toContain(1);
-  expect(feeds.length).toBeLessThanOrEqual(4);
+  expect(feeds.length).toBeLessThanOrEqual(7);
+  expect(feeds.filter(([,q])=>q==="main")).toEqual([[1,"main"]]);
+  expect(new Set(feeds.map(row=>row.join("/"))).size).toBe(feeds.length);
+});
+
+test("visible camera grid staggers seven SD feeds and cancels pending work", async ({page}) => {
+  await configureFixture(page);
+  await page.goto("/hik-assistant");
+  const panel = page.locator("hik-assistant-panel");
+  await expect(panel.locator(".camera-tile").first()).toBeVisible();
+  await panel.evaluate(p=>{
+    p.stopEventWarmup();
+    const first = p.tiles[0];
+    p.tiles = Array.from({length:9},(_,i)=>({...first,shared:true,nearViewport:true,channel:i+1}));
+    p.sampleFeeds = [];
+    p.prepareFeed = (_,ch,quality)=>p.sampleFeeds.push([ch,quality,performance.now()]);
+    p.scheduleVideoWarmup();
+  });
+  await expect.poll(()=>panel.evaluate(p=>p.sampleFeeds.length)).toBe(7);
+  const rows = await panel.evaluate(p=>p.sampleFeeds);
+  expect(rows.map(([ch,q])=>[ch,q])).toEqual(Array.from({length:7},(_,i)=>[i+1,"sub"]));
+  expect(rows[6][2]-rows[0][2]).toBeGreaterThan(1100);
+  await panel.evaluate(p=>{
+    p.stopEventWarmup();
+    p.sampleFeeds = [];
+    p.scheduleVideoWarmup();
+    p.grid.hidden = true;
+  });
+  await page.waitForTimeout(500);
+  expect(await panel.evaluate(p=>p.sampleFeeds.length)).toBe(0);
 });

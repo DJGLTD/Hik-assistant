@@ -155,7 +155,7 @@ class TranscodeRelay:
                 await writer.wait_closed()
             self.tasks.discard(task)
 
-    def output_arguments(self, *, fragmented=False, native_hevc=False, ptz=False):
+    def output_arguments(self, *, fragmented=False, native_hevc=False, ptz=False, live=False):
         """Convert camera audio to AAC while optionally preserving the video stream."""
         video = (("-c:v", "copy") if self.copy_video else
                  ("-vf", "scale=w='min(1280,iw)':h=-2", "-c:v", "libx264", "-threads", "2",
@@ -165,9 +165,9 @@ class TranscodeRelay:
             video = (*video, "-tag:v", "hvc1")
         tracks = ("-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "96k", *video)
         if fragmented:
-            return (*tracks, "-ar", "48000", "-max_interleave_delta", "50000" if ptz else "150000",
+            return (*tracks, "-ar", "48000", "-max_interleave_delta", "50000" if ptz else "80000" if live else "150000",
                     "-movflags", "empty_moov+default_base_moof+frag_keyframe+delay_moov",
-                    "-frag_duration", "40000" if ptz else "80000", "-flush_packets", "1", "-f", "mp4", "pipe:1")
+                    "-frag_duration", "40000" if ptz or live else "80000", "-flush_packets", "1", "-f", "mp4", "pipe:1")
         return (*tracks,
                 # 8 kHz AAC priming starts 128 ms before zero. With low mux
                 # delay it can arrive after video and wrap to 2**33 - 11520.

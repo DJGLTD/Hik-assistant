@@ -2429,9 +2429,22 @@ class HikAssistantPanel extends HTMLElement {
       const rank = t => t.ptz ? 2 : t.linked ? 1 : 0;
       const near = this.tiles.filter(t=>t.shared && !t.denied && t.nearViewport!==false &&
         t.tile.isConnected && t.tile.getClientRects().length).sort((a,b)=>rank(b)-rank(a));
-      for (const t of near.slice(0,3)) this.prepareFeed(t.entry,t.channel,"sub");
-      if (near.length) this.prepareFeed(near[0].entry,near[0].channel,"main");
-      this.feedTimer = setTimeout(renew,16000);
+      const queue = near.slice(0,7).map(t=>[t,"sub"]);
+      if (near.length && near.length < 7) queue.push([near[0],"main"]);
+      const prepareNext = () => {
+        if (!this.isConnected || document.hidden || this.grid.hidden || navigator.connection?.saveData) {
+          this.feedTimer = null;
+          return;
+        }
+        const next = queue.shift();
+        if (next) {
+          const [tile,quality] = next;
+          if (tile.tile.isConnected && !tile.denied && tile.nearViewport !== false)
+            this.prepareFeed(tile.entry,tile.channel,quality);
+        }
+        this.feedTimer = queue.length ? setTimeout(prepareNext,240) : setTimeout(renew,14000);
+      };
+      prepareNext();
     };
     this.feedTimer = setTimeout(renew,180);
   }
@@ -4813,6 +4826,8 @@ class HikAssistantPanel extends HTMLElement {
           return;
         }
         this.applyStreamQuality(stream);
+        if (stream.continuous && stream.hasSub)
+          this.prepareFeed(selection.entry,selection.channel,stream.quality==="main"?"sub":"main",true);
         this.liveCompatible = compatible === true;
         if (hd) clearTimeout(this.liveTimeout);
         this.subUnavailable = !hd && stream.quality === "main";
@@ -5112,7 +5127,6 @@ class HikAssistantPanel extends HTMLElement {
               if (this.token !== token || this.viewerKind !== "live" || !this.isConnected) return;
               this.prepareFeed(this.entry.value,Number(this.channel.value),this.liveQuality==="main"?"sub":"main",true);
             };
-            renew();
             this.otherFeedTimer = setInterval(renew,16000);
           }
           if (!monitoring && continuous && this.liveQuality === "main" && !this.qualityButton.disabled && !this.subUnavailable) {

@@ -210,11 +210,14 @@ async def test_shared_feed_boundaries_and_expiry(hass, monkeypatch):
         return pool.acquire(("nvr", ch), None, ch, None, False, False, False, warm=True, priority=priority)
     one = get(1)
     assert one is get(1)
-    for ch in range(2,5):
+    for ch in range(2,8):
         assert get(ch)
-    assert get(5) is None
-    assert get(5, True)
-    assert len(pool.feeds) == 4
+    assert get(8) is None
+    assert get(8, True)
+    assert len(pool.feeds) == 7
+    pending = pool.acquire(("nvr", 8), None, 8, None, False, False, False)
+    assert get(9, True)
+    assert pool.feeds[("nvr", 8)] is pending
     await pool.close_entry("nvr")
     assert not pool.feeds
 
@@ -247,3 +250,23 @@ async def test_shared_feed_checks_each_viewer(monkeypatch):
     assert first == [b"init", b"sync"]
     assert second == [b"init", b"sync", b"next"]
     assert not feed.readers
+
+async def test_active_viewer_keeps_tail_on_keyframe(monkeypatch):
+    from custom_components.hik_assistant.shared_video import Feed
+
+    feed = Feed()
+    feed.init, feed.codecs = b"init", "avc1.42c01e"
+    feed.publish(True, b"first")
+    sent = []
+
+    async def write(chunk):
+        sent.append(chunk)
+        if chunk == b"first":
+            feed.publish(False, b"last")
+            feed.publish(True, b"sync")
+
+    writer = Mock(prepare=AsyncMock(), write=write)
+    monkeypatch.setattr(web, "StreamResponse", Mock(return_value=writer))
+    await feed.serve(None, lambda: len(sent) < 4)
+    assert sent == [b"init", b"first", b"last", b"sync"]
+    assert [item[2] for item in feed.history] == [b"sync"]

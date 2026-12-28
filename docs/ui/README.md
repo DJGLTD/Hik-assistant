@@ -447,3 +447,25 @@ player fallback. [Desktop](screenshots/pipe-desktop.png) and
 [mobile](screenshots/pipe-mobile.png) use synthetic video. Verify cold and
 warm startup, ongoing delay and resource use on hardware separately. Restore
 v3.4.5 and restart Core to roll back.
+
+## NVR live startup - 3.4.8
+
+The visible grid prepares up to seven SD profiles, ordered by PTZ and linked
+events. Starts are staggered by 240 ms. Smaller grids can use a spare slot for
+the first HD profile. Opening a continuous stream prioritises the alternate
+quality while the selected player connects. The pool permits seven idle feeds
+and eight total. Preparation skips software video conversion. Idle leases expire
+after 25 seconds without renewal. A five-second reservation protects an issued
+ticket until the browser attaches.
+
+The live muxer requests 40 ms fragments. The continuous viewer seeks to 120 ms
+behind the local media edge and corrects a backlog above 340 ms. These settings
+do not measure sensor latency. Keep first presented frame, buffered duration
+and end-to-end delay separate. Check for stalls and quality fallback during
+sustained viewing. The last 16 fragments before a keyframe can be retained
+for existing readers within the shared 8 MiB cap.
+
+Run tests/test_live_pipe.py and the Home Assistant Playwright filters
+`visible camera grid|continuous live|stalled HD|SD panel`. Check the actual
+NVR under load, companion apps and remote networks separately. Restore
+3.4.7 and restart Core to roll back.
